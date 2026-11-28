@@ -126,7 +126,7 @@ def _privacy_eligibility(user, role_codes):
     }
 
 
-def get_privacy_capability_projection(user, *, role_codes=None):
+def get_privacy_capability_projection(user, *, role_codes=None, suspend_active_grant_codes=None):
     """Return a non-mutating, source-aware privacy projection for one User."""
     requested_role_codes = (
         set(role_codes)
@@ -134,6 +134,7 @@ def get_privacy_capability_projection(user, *, role_codes=None):
         else set(get_active_staff_role_codes_for_user(user))
     )
     requested_role_codes.intersection_update(StaffRole.canonical_codes())
+    simulated_suspensions = set(suspend_active_grant_codes or ())
     eligibility = _privacy_eligibility(user, requested_role_codes)
     ordinary_eligible = all(
         eligibility[key] for key in ("account_eligible", "staff_eligible", "active_role")
@@ -168,6 +169,7 @@ def get_privacy_capability_projection(user, *, role_codes=None):
     for capability in CapabilityDefinition.objects.filter(is_active=True).order_by("code"):
         assignment = assignments.get(capability.pk)
         restriction = restrictions.get(capability.pk)
+        simulated_suspended = assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE and capability.code in simulated_suspensions
         sources = []
         if bypass:
             effective = True
@@ -184,7 +186,7 @@ def get_privacy_capability_projection(user, *, role_codes=None):
         else:
             if capability.code in defaults:
                 sources.append("ROLE_DEFAULT")
-            if assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE:
+            if assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE and not simulated_suspended:
                 sources.append("INDIVIDUAL_GRANT")
             effective = bool(sources)
             if not effective and assignment is not None:
@@ -195,9 +197,9 @@ def get_privacy_capability_projection(user, *, role_codes=None):
             "effective": effective,
             "sources": sources,
             "role_default": capability.code in defaults,
-            "individual_grant_state": None if assignment is None else assignment.state,
+            "individual_grant_state": StaffCapabilityAssignment.State.SUSPENDED if simulated_suspended else (None if assignment is None else assignment.state),
             "individual_restriction_active": restriction is not None,
-            "suspended_grant": bool(assignment is not None and assignment.state == StaffCapabilityAssignment.State.SUSPENDED),
+            "suspended_grant": bool(assignment is not None and (assignment.state == StaffCapabilityAssignment.State.SUSPENDED or simulated_suspended)),
         })
     return {
         "eligible": eligible,

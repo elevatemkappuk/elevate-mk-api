@@ -134,6 +134,7 @@ class StaffActivitySerializer(serializers.Serializer):
     reason = serializers.CharField(allow_null=True)
     previous_role = serializers.CharField(allow_null=True)
     new_role = serializers.CharField(allow_null=True)
+    capability_code = serializers.CharField(allow_null=True, required=False)
 
 
 class StaffInvitationCreateSerializer(serializers.Serializer):

@@ -718,7 +718,15 @@ class StaffRolePreviewView(generics.GenericAPIView):
         except StaffRole.DoesNotExist:
             raise serializers.ValidationError({"role_code": "Only an active canonical CRM role is valid."})
         current = get_privacy_capability_projection(target)
-        proposed = get_privacy_capability_projection(target, role_codes={requested_role.code})
+        active_grant_codes = {
+            item["code"] for item in current["capabilities"]
+            if item["individual_grant_state"] == StaffCapabilityAssignment.State.ACTIVE
+        }
+        proposed = get_privacy_capability_projection(
+            target,
+            role_codes={requested_role.code},
+            suspend_active_grant_codes=active_grant_codes,
+        )
         current_by_code = {item["code"]: item for item in current["capabilities"]}
         proposed_by_code = {item["code"]: item for item in proposed["capabilities"]}
         return Response({
@@ -732,6 +740,7 @@ class StaffRolePreviewView(generics.GenericAPIView):
             "lost": sorted(code for code in current_by_code if current_by_code[code]["effective"] and not proposed_by_code[code]["effective"]),
             "retained_restrictions": sorted(item["code"] for item in proposed["capabilities"] if item["individual_restriction_active"]),
             "suspended_grants": sorted(item["code"] for item in proposed["capabilities"] if item["suspended_grant"]),
+            "grants_to_suspend": sorted(active_grant_codes),
         })
 
 
@@ -754,6 +763,15 @@ class StaffActivityHistoryView(generics.ListAPIView):
         events = self.filter_queryset(self.get_queryset())
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(events, request, view=self)
+        capability_ids = {
+            event.metadata.get("capability_id")
+            for event in page
+            if isinstance(event.metadata, dict) and event.metadata.get("capability_id") is not None
+        }
+        capability_codes = {
+            str(capability_id): code
+            for capability_id, code in CapabilityDefinition.objects.filter(pk__in=capability_ids).values_list("pk", "code")
+        }
         data = [{
             "id": event.pk,
             "event_type": event.action,
@@ -769,6 +787,7 @@ class StaffActivityHistoryView(generics.ListAPIView):
             "reason": event.metadata.get("reason") if isinstance(event.metadata, dict) else None,
             "previous_role": event.metadata.get("previous_role_code") if isinstance(event.metadata, dict) else None,
             "new_role": event.metadata.get("new_role_code") if isinstance(event.metadata, dict) else None,
+            "capability_code": capability_codes.get(str(event.metadata.get("capability_id"))) if isinstance(event.metadata, dict) else None,
         } for event in page]
         return paginator.get_paginated_response(StaffActivitySerializer(data, many=True).data)
 

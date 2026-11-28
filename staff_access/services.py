@@ -666,6 +666,37 @@ def assign_staff_role(*, user, role, assigned_by=None, audit=True, return_detail
         return assignment
 
 
+def suspend_active_staff_grants_for_role_change(*, target_user, actor_user, reason, previous_role_code=None, new_role_code=None):
+    grants = list(
+        StaffCapabilityAssignment.objects.select_for_update()
+        .filter(user=target_user, state=StaffCapabilityAssignment.State.ACTIVE)
+        .select_related("capability")
+        .order_by("pk")
+    )
+    for grant in grants:
+        grant.state = StaffCapabilityAssignment.State.SUSPENDED
+        grant.suspended_at = timezone.now()
+        grant.suspended_by = actor_user
+        grant.save(update_fields=["state", "suspended_at", "suspended_by", "updated_at"])
+        record_audit_event(
+            action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+            actor_user=actor_user,
+            entity_type="StaffCapabilityAssignment",
+            entity_id=grant.pk,
+            changes={"state": {"from": StaffCapabilityAssignment.State.ACTIVE, "to": StaffCapabilityAssignment.State.SUSPENDED}},
+            metadata={
+                "target_user_id": str(target_user.pk),
+                "capability_id": str(grant.capability_id),
+                "event_type": "STAFF_ROLE_CHANGE_GRANT_SUSPENDED",
+                "operation": "CRM_ROLE_REPLACED",
+                "reason": str(reason).strip(),
+                "previous_role_code": previous_role_code,
+                "new_role_code": new_role_code,
+            },
+        )
+    return grants
+
+
 def replace_staff_role(*, user, role, replaced_by, reason, request=None):
     """Atomically replace the target's active CRM role and preserve history."""
     from staff_access.authorization import authorize_staff_operation, StaffOperation
@@ -734,6 +765,14 @@ def replace_staff_role(*, user, role, replaced_by, reason, request=None):
             )
         else:
             replacement._reactivate_unchecked(assigned_by=replaced_by)
+
+        suspend_active_staff_grants_for_role_change(
+            target_user=locked_user,
+            actor_user=replaced_by,
+            reason=reason,
+            previous_role_code=current.role.code,
+            new_role_code=requested_role.code,
+        )
 
         locked_user.crm_session_version = F("crm_session_version") + 1
         locked_user.save(update_fields=["crm_session_version"])

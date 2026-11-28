@@ -17,6 +17,7 @@ from staff_access.models import (
     StaffRole,
     StaffRoleAssignment,
 )
+from staff_access.services import suspend_active_staff_grants_for_role_change
 
 
 PROPOSAL_EXPIRY = timedelta(days=30)
@@ -318,6 +319,13 @@ def _effect_existing_promotion(*, proposal, actor, request=None):
         )
     else:
         assignment._reactivate_unchecked(assigned_by=actor)
+    suspend_active_staff_grants_for_role_change(
+        target_user=target,
+        actor_user=actor,
+        reason=proposal.reason,
+        previous_role_code=current.role.code,
+        new_role_code=_CRM_ADMIN,
+    )
     target.crm_session_version = F("crm_session_version") + 1
     target.save(update_fields=["crm_session_version"])
     _audit(proposal=proposal, actor=actor, event_type="STAFF_ADMIN_PROMOTION_EFFECTED", reason=proposal.reason, changes={"previous_role": current.role.code, "new_role": _CRM_ADMIN}, request=request)

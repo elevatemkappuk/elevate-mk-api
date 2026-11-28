@@ -875,7 +875,9 @@ grants and role defaults; suspended and revoked grants remain ineffective.
 `POST /api/v1/staff/role-change/preview/` accepts the existing Staff lifecycle
 fields plus `role_code` and returns a `HYPOTHETICAL` response containing the
 current and proposed privacy projections, `gained`, `lost`,
-`retained_restrictions`, and `suspended_grants`. It performs no persistence,
+`retained_restrictions`, `suspended_grants`, and `grants_to_suspend`. The latter
+identifies active direct grants that would be suspended when the role change
+takes effect. It performs no persistence,
 does not change roles, and does not authorize the eventual role mutation.
 The preview uses the same backend evaluator and protected-target policy as the
 role-change workflow.

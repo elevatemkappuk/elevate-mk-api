@@ -108,6 +108,40 @@ class GovernanceApiTests(TestCase):
         self.assertNotIn("phone", row)
         self.assertNotIn("demographics", row)
 
+    def test_role_preview_and_execution_suspend_active_grants_without_mutating_preview(self):
+        demographic = CapabilityDefinition.objects.get(code=CapabilityDefinition.PERSON_DEMOGRAPHIC_READ)
+        contact = CapabilityDefinition.objects.get(code=CapabilityDefinition.PERSON_CONTACT_READ)
+        grant = StaffCapabilityAssignment.objects.create(user=self.target, capability=demographic, granted_by=self.admin)
+        StaffCapabilityRestriction.objects.create(user=self.target, capability=contact, restricted_by=self.admin)
+
+        preview = self.admin_client.post(
+            "/api/v1/staff/role-change/preview/",
+            {"user_id": self.target.pk, "role_code": StaffRole.CRM_VIEWER, "reason": "Preview role impact"},
+            format="json",
+        )
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertIn(demographic.code, preview.data["lost"])
+        self.assertIn(demographic.code, preview.data["grants_to_suspend"])
+        self.assertIn(contact.code, preview.data["retained_restrictions"])
+        grant.refresh_from_db()
+        self.assertEqual(grant.state, StaffCapabilityAssignment.State.ACTIVE)
+
+        changed = self.admin_client.post(
+            "/api/v1/staff/role-change/",
+            {"user_id": self.target.pk, "role_code": StaffRole.CRM_VIEWER, "reason": "Apply role impact"},
+            format="json",
+        )
+        self.assertEqual(changed.status_code, 200, changed.data)
+        grant.refresh_from_db()
+        self.assertEqual(grant.state, StaffCapabilityAssignment.State.SUSPENDED)
+        self.assertTrue(AuditEvent.objects.filter(entity_id=str(grant.pk), metadata__event_type="STAFF_ROLE_CHANGE_GRANT_SUSPENDED").exists())
+        activity = self.admin_client.get(f"/api/v1/staff/directory/{self.target.pk}/activity/")
+        self.assertEqual(activity.status_code, 200, activity.data)
+        suspension = next(item for item in activity.data["results"] if item["event_code"] == "STAFF_ROLE_CHANGE_GRANT_SUSPENDED")
+        self.assertEqual(suspension["capability_code"], demographic.code)
+        self.assertEqual(suspension["previous_role"], StaffRole.CRM_MANAGER)
+        self.assertEqual(suspension["new_role"], StaffRole.CRM_VIEWER)
+
     def test_ordinary_admin_can_create_and_approve_role_default_proposal(self):
         role = StaffRole.objects.get(code=StaffRole.CRM_VIEWER)
         response = self.admin_client.post(
