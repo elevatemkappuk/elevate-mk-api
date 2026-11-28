@@ -203,6 +203,7 @@ class StaffInvitationTests(TestCase):
                 "first_name": "API",
                 "last_name": "Staff",
                 "role_codes": [StaffRole.CRM_VIEWER],
+                "reason": "API invitation acceptance coverage.",
             },
             format="json",
         )
@@ -242,7 +243,7 @@ class StaffInvitationTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data["usable"])
         self.assertEqual(response.data["display_name"], "Inspect Endpoint")
-        self.assertEqual(response.data["login_email"], "inspect-endpoint@example.com")
+        self.assertIsNone(response.data["login_email"])
         self.assertEqual(response.data["role_code"], StaffRole.CRM_VIEWER)
         invitation.refresh_from_db()
         self.assertEqual(invitation.token_hash, _invitation_token_hash(raw_token))
@@ -337,7 +338,7 @@ class StaffInvitationTests(TestCase):
 
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "staff-email-security")
-    def test_verified_staff_email_change_updates_login_only_and_revokes_credentials(self, _security_template, _verification_template):
+    def test_verified_staff_email_change_updates_login_only_and_revokes_credentials(self):
         target = User.objects.create_user(
             email="old.staff@example.com",
             password="Strong-password-123!",
@@ -365,7 +366,7 @@ class StaffInvitationTests(TestCase):
             confirm_staff_email_change(request_id=change.pk, raw_token=token, current_password="Strong-password-123!", authenticated_user=target)
 
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
-    def test_staff_email_change_confirmation_requires_the_current_password(self, _verification_template):
+    def test_staff_email_change_confirmation_requires_the_current_password(self):
         target = User.objects.create_user(
             email="password-check.staff@example.com", password="Strong-password-123!",
             person=Person.objects.create(first_name="Password", last_name="Check", primary_email="password-check.staff@example.com", record_type=Person.RecordType.STAFF),

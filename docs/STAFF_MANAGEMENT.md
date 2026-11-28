@@ -234,6 +234,27 @@ complete lifecycle audit coverage, and mutation workflows remain planned.
 `STAFF-001`, `STAFF-002` and `STAFF-003` remain unresolved according to their
 documented scope.
 
+Current security remediation status: authenticated failures at the
+`StaffAdminPermission` route boundary are recorded as privacy-safe
+`STAFF_AUTHORIZATION_DENIED` events with fixed operation/source metadata;
+anonymous denials are not persisted. Mutation-service denials remain audited
+at their service boundary and are not duplicated by the route audit. The
+legacy public invitation redemption endpoint uses the existing
+`staff_invitation_accept` scoped throttle at `10/hour`; token digest,
+expiration, single-use and privacy-safe error behavior are unchanged.
+
+The Django Admin password-mutation limitation tracked by `STAFF-AUTH-001` is
+intentionally retained under the explicit project-owner exception. It is not
+remediated by this feature. FE-002 Exceptional Account Recovery and FE-003
+Django Admin Password Security Hardening remain Deferred — Post V1.
+
+Focused invitation regression verification is **Verified**: the complete
+`staff_access.invitation_tests` module passed **14/14**, and the directly
+affected authorization, onboarding and lifecycle groups passed **36/36** in
+isolated test databases. This evidence covers legacy redemption, throttling,
+invalid and replayed credentials, acceptance compatibility, and immediate
+reactivation; it does not replace final full-suite hardening.
+
 ## CRM role integrity and Administrator continuity
 
 The canonical CRM roles have explicit `StaffRole.family = "CRM"` metadata.

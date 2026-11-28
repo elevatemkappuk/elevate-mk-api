@@ -608,6 +608,33 @@ attributable `STAFF_AUTHORIZATION_DENIED` audit event. No passwords, tokens,
 emails, raw payloads or unnecessary personal data are recorded. Audit failure
 remains fail-closed. This is not complete lifecycle audit coverage.
 
+The `StaffAdminPermission` route boundary now records the same event for
+authenticated operators who fail the Staff Management admission predicate.
+Anonymous denials are intentionally not persisted to avoid audit amplification
+from ordinary public traffic. Route denials use a fixed operation and source
+and do not include request bodies, query values, credentials, tokens or target
+identifiers. Mutation-service denials remain independently audited at their
+authoritative service boundary, so a single denied request is not recorded by
+both layers.
+
+The legacy public
+`POST /api/v1/staff/invitations/<invitation_id>/<token>/redeem/` endpoint uses
+the configured `staff_invitation_accept` scoped throttle (`10/hour`). Token
+digest verification, expiry, single-use and privacy-safe error behavior remain
+unchanged. The newer public inspection and acceptance endpoints retain their
+existing separate throttle scopes.
+
+Security finding status: **STAFF-AUTH-002 Implemented / Verified (focused)**
+for route-boundary denial auditing, with focused regression coverage prepared
+and executed for authenticated, anonymous and audit-persistence-failure paths.
+**STAFF-AUTH-003 Implemented / Verified (scope/configuration)** for legacy invitation
+redemption throttling; the throttle-scope regression is covered, while broader
+legacy redemption compatibility remains limited by pre-existing invitation
+activation test failures. **STAFF-AUTH-001 remains Confirmed / Intentionally
+Retained by explicit project-owner exception**: Django Admin password mutation
+behavior is unchanged, and this exception is not security remediation. FE-002
+and FE-003 remain Deferred — Post V1.
+
 Historical authorization-foundation verification: the focused Staff Management authorization, staff
 lifecycle and invitation regression set passed **79/79**; the affected
 authentication, session-revocation, GDPR privacy-governance and audit set

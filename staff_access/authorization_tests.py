@@ -1,5 +1,8 @@
+from django.core.cache import cache
 from django.test import TestCase
 from django.core.exceptions import PermissionDenied
+from unittest.mock import patch
+from rest_framework.test import APIClient
 
 from accounts.models import User
 from audit.models import AuditEvent
@@ -11,6 +14,7 @@ from staff_access.authorization import (
     can_access_staff_management,
     is_protected_staff_target,
 )
+from staff_access.views import StaffInvitationRedeemView
 from staff_access.models import StaffRole, StaffRoleAssignment
 
 
@@ -150,3 +154,58 @@ class StaffAuthorizationPolicyTests(TestCase):
                 target=self.bootstrap,
                 operation=StaffOperation.ACCOUNT_DISABLE,
             )
+
+    def test_staff_management_route_denial_is_audited_once_without_request_data(self):
+        client = APIClient()
+        client.force_authenticate(user=self.manager)
+
+        response = client.get("/api/v1/staff/directory/")
+
+        self.assertEqual(response.status_code, 403)
+        denial = AuditEvent.objects.get(
+            action=STAFF_AUTHORIZATION_DENIED_ACTION,
+            metadata__event_type="STAFF_AUTHORIZATION_DENIED",
+            metadata__source="route_permission",
+        )
+        self.assertEqual(denial.actor_user_id, self.manager.pk)
+        self.assertEqual(denial.metadata["operation"], "STAFF_MANAGEMENT_ROUTE_ACCESS")
+        self.assertNotIn("body", denial.metadata)
+        self.assertNotIn("token", denial.metadata)
+        self.assertNotIn("password", denial.metadata)
+
+    def test_anonymous_staff_management_denial_is_not_audited(self):
+        response = APIClient().get("/api/v1/staff/directory/")
+
+        self.assertIn(response.status_code, (401, 403))
+        self.assertFalse(
+            AuditEvent.objects.filter(
+                action=STAFF_AUTHORIZATION_DENIED_ACTION,
+                metadata__event_type="STAFF_AUTHORIZATION_DENIED",
+                metadata__source="route_permission",
+            ).exists()
+        )
+
+    def test_denial_remains_denied_when_route_audit_persistence_fails(self):
+        client = APIClient()
+        client.force_authenticate(user=self.manager)
+        with patch("staff_access.authorization.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            response = client.get("/api/v1/staff/directory/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_legacy_invitation_redeem_uses_configured_throttle_scope(self):
+        self.assertEqual(StaffInvitationRedeemView.throttle_scope, "staff_invitation_accept")
+        self.assertEqual(len(StaffInvitationRedeemView.throttle_classes), 1)
+
+    def test_legacy_invitation_redeem_throttles_excessive_requests(self):
+        cache.clear()
+        url = "/api/v1/staff/invitations/00000000-0000-0000-0000-000000000000/not-a-token/redeem/"
+        payload = {"password": "Strong-password-123!", "confirm_password": "Strong-password-123!"}
+
+        with patch("rest_framework.throttling.ScopedRateThrottle.get_rate", return_value="1/minute"):
+            client = APIClient()
+            first = client.post(url, payload, format="json")
+            second = client.post(url, payload, format="json")
+
+        self.assertEqual(first.status_code, 400)
+        self.assertEqual(second.status_code, 429)

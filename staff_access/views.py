@@ -97,6 +97,7 @@ from staff_access.services import (
     inspect_staff_email_change,
     cancel_staff_email_change,
 )
+from staff_access.authorization import record_staff_route_authorization_failure
 from staff_access.governance import (
     apply_capability_proposal,
     apply_individual_capability_change,
@@ -112,7 +113,11 @@ from accounts.models import User
 
 
 class StaffAdminPermission(HasStaffManagementAccess):
-    pass
+    def has_permission(self, request, view):
+        allowed = super().has_permission(request, view)
+        if not allowed:
+            record_staff_route_authorization_failure(request=request)
+        return allowed
 
 
 class StaffOnboardingRoleOptionsView(APIView):
@@ -1522,6 +1527,8 @@ class StaffInvitationCancelView(generics.GenericAPIView):
 class StaffInvitationRedeemView(generics.GenericAPIView):
     permission_classes = [AllowAny]
     serializer_class = StaffInvitationRedeemSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "staff_invitation_accept"
 
     def post(self, request, invitation_id, token):
         input_serializer = self.get_serializer(data=request.data)

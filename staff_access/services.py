@@ -1157,8 +1157,14 @@ def redeem_staff_invitation(*, public_id, raw_token, password=None, authenticate
                 last_name=invitation.last_name,
                 primary_email=invitation.intended_email,
             )
-            user = User.objects.create_user(email=invitation.intended_email, password=None, person=person, is_active=False, account_lifecycle_state=User.AccountLifecycleState.PENDING_ACTIVATION)
-            user.set_unusable_password()
+            user = User.objects.create_user(
+                email=invitation.intended_email,
+                password=None,
+                person=person,
+                is_active=True,
+                account_lifecycle_state=User.AccountLifecycleState.ACTIVE,
+            )
+            user.set_password(password)
             user.save(update_fields=["password", "is_active", "account_lifecycle_state"])
         else:
             user = existing_user

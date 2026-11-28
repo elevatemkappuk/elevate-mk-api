@@ -1,5 +1,6 @@
 """Backend-authoritative authorization predicates for Staff Management."""
 
+import logging
 from enum import StrEnum
 
 from django.core.exceptions import PermissionDenied
@@ -11,6 +12,7 @@ from staff_access.models import StaffRoleAssignment
 from staff_access.permissions import user_has_any_active_staff_role
 
 STAFF_AUTHORIZATION_DENIED_ACTION = AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED
+logger = logging.getLogger(__name__)
 
 
 class StaffOperation(StrEnum):
@@ -120,6 +122,31 @@ def _record_denial(*, actor, target, operation, denial_code, request=None):
         request_id=request_id,
         ip_address=ip_address,
     )
+
+
+def record_staff_route_authorization_failure(*, request, operation="STAFF_MANAGEMENT_ROUTE_ACCESS"):
+    """Record an authenticated Staff Management route denial without request data."""
+    actor = getattr(request, "user", None)
+    if not getattr(actor, "is_authenticated", False):
+        return
+    try:
+        record_audit_event(
+            action=STAFF_AUTHORIZATION_DENIED_ACTION,
+            actor_user=actor,
+            entity_type="StaffAuthorization",
+            entity_id="staff-management",
+            metadata={
+                "event_type": "STAFF_AUTHORIZATION_DENIED",
+                "operation": operation,
+                "outcome": "DENIED",
+                "denial_code": "STAFF_MANAGEMENT_AUTHORITY_REQUIRED",
+                "source": "route_permission",
+            },
+        )
+    except Exception:
+        # Never turn a denied request into an allowed request because audit
+        # persistence is unavailable; retain a privacy-safe operational trace.
+        logger.exception("Failed to persist Staff Management route denial audit event.")
 
 
 def authorize_staff_operation(*, actor, operation, target=None, request=None):
