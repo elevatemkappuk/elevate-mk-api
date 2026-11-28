@@ -4,6 +4,7 @@ from unittest.mock import patch
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from accounts.models import User
 from audit.models import AuditEvent
@@ -15,6 +16,7 @@ from staff_access.administrator_governance import (
     create_administrator_proposal,
     resolve_administrator_proposal,
     consume_administrator_proposal,
+    can_propose_existing_administrator,
 )
 from staff_access.models import (
     StaffAdministratorProposal,
@@ -43,6 +45,7 @@ class AdministratorProposalTests(TestCase):
         return user
 
     def setUp(self):
+        self.client = APIClient()
         self.bootstrap = test_actor()
         self.proposer = self.user("proposal-admin@example.com")
         self.approver = self.user("approval-admin@example.com")
@@ -57,6 +60,35 @@ class AdministratorProposalTests(TestCase):
         StaffRoleAssignment.objects.assign_role(
             user=self.target, role=StaffRole.CRM_MANAGER, assigned_by=self.bootstrap
         )
+
+    def test_staff_detail_returns_complete_contract_and_promotion_eligibility(self):
+        self.client.force_authenticate(self.proposer)
+        response = self.client.get(f"/api/v1/staff/directory/{self.target.pk}/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        for field in (
+            "person", "role_assignments", "invitations", "administrator_proposals",
+            "email_change_requests", "can_propose_administrator_promotion", "can_change_role",
+            "can_deactivate", "can_reactivate", "can_disable_account", "can_enable_account",
+            "can_send_password_reset", "can_change_login_email", "privacy_summary",
+        ):
+            self.assertIn(field, response.data)
+        self.assertTrue(response.data["can_propose_administrator_promotion"])
+        self.assertTrue(can_propose_existing_administrator(actor_user=self.proposer, target_user=self.target))
+
+        StaffRoleAssignment.objects.assign_role(
+            user=self.target, role=StaffRole.CRM_ADMIN, assigned_by=self.bootstrap,
+        )
+        response = self.client.get(f"/api/v1/staff/directory/{self.target.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_propose_administrator_promotion"])
+
+    def test_staff_detail_promotion_flag_denies_self_target(self):
+        self.client.force_authenticate(self.proposer)
+        response = self.client.get(f"/api/v1/staff/directory/{self.proposer.pk}/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_propose_administrator_promotion"])
 
     def test_existing_promotion_requires_distinct_approver_and_effects_atomically(self):
         proposal = create_administrator_proposal(

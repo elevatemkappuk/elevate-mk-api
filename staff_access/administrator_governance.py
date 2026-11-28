@@ -107,6 +107,26 @@ def _validate_target(*, operation, target):
         raise ValidationError("Unsupported Administrator proposal operation.")
 
 
+def can_propose_existing_administrator(*, actor_user, target_user):
+    """Project the same eligibility rules used by promotion proposal creation."""
+    from staff_access.authorization import can_access_staff_management
+
+    if not can_access_staff_management(actor_user) or actor_user.pk == target_user.pk:
+        return False
+    try:
+        _validate_target(
+            operation=StaffAdministratorProposal.Operation.PROMOTE_EXISTING,
+            target=target_user,
+        )
+    except ValidationError:
+        return False
+    return not StaffAdministratorProposal.objects.filter(
+        target_user=target_user,
+        operation=StaffAdministratorProposal.Operation.PROMOTE_EXISTING,
+        status__in=(StaffAdministratorProposal.Status.PENDING, StaffAdministratorProposal.Status.APPROVED),
+    ).exists()
+
+
 def create_administrator_proposal(*, actor_user, operation, target_user, reason, request=None):
     _authorized(actor_user)
     reason = _reason(reason)

@@ -72,6 +72,7 @@ from staff_access.serializers import (
 )
 from staff_access.onboarding import validate_onboarding_request, submit_onboarding_request
 from staff_access.administrator_governance import (
+    can_propose_existing_administrator,
     create_administrator_proposal,
     approve_administrator_proposal,
     resolve_administrator_proposal,
@@ -639,6 +640,10 @@ def _staff_detail(user, request):
         and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
         and user.has_usable_password()
     )
+    row["can_propose_administrator_promotion"] = can_propose_existing_administrator(
+        actor_user=request.user,
+        target_user=user,
+    )
     row["can_change_login_email"] = safe_target and user.person.record_type == Person.RecordType.STAFF and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
     if can_read_privacy_administration(request.user):
         row["privacy_summary"] = {"status": "AVAILABLE", **get_privacy_capability_projection(user)}
@@ -849,19 +854,6 @@ def _is_security_relevant_validation(error):
         "acting user", "active staff", "canonical crm role", "eligible",
         "restricted", "self-approval", "self administration",
     ))
-    active_role_codes = set(StaffRoleAssignment.objects.active().filter(user=user, role__family=StaffRole.CRM_ROLE_FAMILY).values_list("role__code", flat=True))
-    row["can_propose_administrator_promotion"] = bool(
-        user.is_active
-        and active_role_codes.intersection({StaffRole.CRM_MANAGER, StaffRole.CRM_VIEWER})
-        and user.pk != request.user.pk
-        and not user.is_staff
-        and not user.is_superuser
-        and not StaffAdministratorProposal.objects.filter(
-            target_user=user,
-            operation=StaffAdministratorProposal.Operation.PROMOTE_EXISTING,
-            status__in=(StaffAdministratorProposal.Status.PENDING, StaffAdministratorProposal.Status.APPROVED),
-        ).exists()
-    )
 
 
 def _pending_proposal_conflict(*, target_user=None, role=None, capability=None):
