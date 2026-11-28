@@ -1012,7 +1012,7 @@ def cancel_staff_email_change(*, request_id, actor_user, reason, request=None):
         return change
 
 
-def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
+def confirm_staff_email_change(*, request_id, raw_token, current_password, authenticated_user):
     from accounts.models import User
     from accounts.revocation import revoke_user_credentials
     from audit.models import AuditEvent
@@ -1032,6 +1032,8 @@ def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
         user = User.objects.select_for_update().select_related("person").get(pk=change.user_id)
         if authenticated_user is None or authenticated_user.pk != user.pk:
             raise ValidationError("The authenticated account does not match this email change request.")
+        if not current_password or not user.check_password(current_password):
+            raise ValidationError("The current password is incorrect.")
         if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE or user.email != change.existing_email:
             raise ValidationError("This email change request is no longer valid for the account.")
         if User.objects.filter(email=change.requested_email).exclude(pk=user.pk).exists():

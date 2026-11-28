@@ -356,10 +356,24 @@ class StaffInvitationTests(TestCase):
         with patch("notifications.jobs.send_transactional_email", return_value=SimpleNamespace(provider_message_id="test-id")) as send:
             process_next_transactional_email_job()
         token = urlparse(send.call_args.kwargs["template_params"]["verification_url"]).path.rstrip("/").split("/")[-1]
-        confirm_staff_email_change(request_id=change.pk, raw_token=token, authenticated_user=target)
+        confirm_staff_email_change(request_id=change.pk, raw_token=token, current_password="Strong-password-123!", authenticated_user=target)
         target.refresh_from_db()
         self.assertEqual(target.email, "new.staff@example.com")
         self.assertEqual(target.person.primary_email, "old.staff@example.com")
         self.assertGreater(target.auth_version, previous_version)
         with self.assertRaises(ValidationError):
-            confirm_staff_email_change(request_id=change.pk, raw_token=token, authenticated_user=target)
+            confirm_staff_email_change(request_id=change.pk, raw_token=token, current_password="Strong-password-123!", authenticated_user=target)
+
+    @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
+    def test_staff_email_change_confirmation_requires_the_current_password(self, _verification_template):
+        target = User.objects.create_user(
+            email="password-check.staff@example.com", password="Strong-password-123!",
+            person=Person.objects.create(first_name="Password", last_name="Check", primary_email="password-check.staff@example.com", record_type=Person.RecordType.STAFF),
+        )
+        change = request_staff_email_change(
+            actor_user=self.actor, user_id=target.pk, requested_email="password-check.new@example.com", reason="Require password confirmation.",
+        )
+        change.token_hash = _invitation_token_hash("test-token")
+        change.save(update_fields=["token_hash"])
+        with self.assertRaises(ValidationError):
+            confirm_staff_email_change(request_id=change.pk, raw_token="test-token", current_password="wrong", authenticated_user=target)

@@ -201,6 +201,7 @@ class StaffEmailChangeRequestSerializer(serializers.Serializer):
 
 class StaffEmailChangeConfirmSerializer(serializers.Serializer):
     token = serializers.CharField()
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class StaffEmailChangeCancelSerializer(serializers.Serializer):

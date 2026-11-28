@@ -1560,6 +1560,7 @@ class StaffEmailChangeConfirmView(generics.GenericAPIView):
             user = confirm_staff_email_change(
                 request_id=request_id,
                 raw_token=input_serializer.validated_data["token"],
+                current_password=input_serializer.validated_data["current_password"],
                 authenticated_user=request.user,
             )
         except (StaffEmailChangeRequest.DoesNotExist, DjangoValidationError):
