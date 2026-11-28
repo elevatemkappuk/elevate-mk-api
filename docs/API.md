@@ -847,6 +847,35 @@ Lifecycle foundation:
 - global account disablement/enablement are internal service foundations only;
   no new public lifecycle endpoints were added in this foundation
 
+### Staff Detail privacy summary
+
+`GET /api/v1/staff/directory/{user_id}/` retains its existing Staff Detail
+fields and adds `privacy_summary`. The summary is available only to the
+existing governed privacy-read authority (`GovernanceReadPermission`); Staff
+Management access alone does not expose capability assignments or permission
+sources. Unauthorized readers receive only:
+
+```json
+{"status": "UNAVAILABLE", "reason": "PRIVACY_AUTHORIZATION_REQUIRED"}
+```
+
+An available summary is a read-only projection from the centralized evaluator
+and includes `eligible`, account/Staff/role eligibility, `role_codes`, and
+per-capability `code`, `name`, `effective`, `sources`, `role_default`,
+`individual_grant_state`, `individual_restriction_active`, and
+`suspended_grant` fields. Active restrictions override active grants and role
+defaults; suspended and revoked grants remain ineffective.
+
+### Staff role privacy preview
+
+`POST /api/v1/staff/role-change/preview/` accepts the existing Staff lifecycle
+fields plus `role_code` and returns a `HYPOTHETICAL` response containing the
+current and proposed privacy projections, `gained`, `lost`,
+`retained_restrictions`, and `suspended_grants`. It performs no persistence,
+does not change roles, and does not authorize the eventual role mutation.
+The preview uses the same backend evaluator and protected-target policy as the
+role-change workflow.
+
 ## Endpoint: `GET /api/v1/staff/access/me/`
 
 Purpose:

@@ -952,6 +952,15 @@ restoration remains owned by Privacy Administration and requires its existing
 authorization, reason and audit controls. Runtime lifecycle verification is
 deferred.
 
+Staff Detail privacy visibility is a read-only projection of the same
+centralized evaluator. It does not create a second privacy administration
+surface or expose capability assignments to operators who lack the existing
+governed privacy-read authority. Account lifecycle eligibility, Staff identity,
+active CRM role, restrictions, grants, suspended grants and the audited
+superuser exception are evaluated server-side. The role-change preview is
+hypothetical and non-mutating. This integration is Implemented / Pending
+Verification until final hardening.
+
 The Staff lifecycle foundation preserves the separation between Staff Management authority and
 discretionary Privacy Administration. Automatic protective suspension is the
 only privacy mutation performed by staff deactivation; it does not grant

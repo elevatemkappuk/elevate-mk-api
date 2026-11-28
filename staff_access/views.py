@@ -5,6 +5,7 @@ from django.utils import timezone
 import hashlib
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 from rest_framework import generics, serializers, status
+from rest_framework.exceptions import PermissionDenied as DrfPermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
@@ -33,6 +34,9 @@ from staff_access.permissions import (
     HasActiveStaffRoleCodes,
     HasCrmOperationalAccess,
     get_effective_capability_codes_for_user,
+    get_privacy_capability_projection,
+    can_read_privacy_administration,
+    is_eligible_privacy_superuser,
     record_governance_authorization_failure,
     user_has_any_active_staff_role,
     HasStaffManagementAccess,
@@ -54,6 +58,7 @@ from staff_access.serializers import (
     StaffDirectoryQuerySerializer,
     StaffDirectorySerializer,
     StaffDirectoryDetailSerializer,
+    StaffRolePreviewSerializer,
     StaffActivitySerializer,
     StaffOnboardingValidationSerializer,
     StaffOnboardingSubmissionSerializer,
@@ -499,6 +504,13 @@ def _staff_detail(user, request):
         and user.has_usable_password()
     )
     row["can_change_login_email"] = safe_target and user.person.record_type == Person.RecordType.STAFF and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
+    if can_read_privacy_administration(request.user):
+        row["privacy_summary"] = {"status": "AVAILABLE", **get_privacy_capability_projection(user)}
+    else:
+        row["privacy_summary"] = {
+            "status": "UNAVAILABLE",
+            "reason": "PRIVACY_AUTHORIZATION_REQUIRED",
+        }
     return row
 
 
@@ -511,6 +523,62 @@ class StaffDirectoryDetailView(APIView):
         if user is None:
             return Response({"detail": "Staff record not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(StaffDirectoryDetailSerializer(_staff_detail(user, request)).data)
+
+
+class StaffRolePreviewView(generics.GenericAPIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [IsAuthenticated, StaffAdminPermission]
+    serializer_class = StaffRolePreviewSerializer
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            target = User.objects.select_related("person").get(pk=serializer.validated_data["user_id"])
+            requested_role = StaffRole.objects.get(
+                code=serializer.validated_data["role_code"],
+                family=StaffRole.CRM_ROLE_FAMILY,
+                is_active=True,
+            )
+            from staff_access.authorization import authorize_staff_operation, StaffOperation
+            authorize_staff_operation(
+                actor=request.user,
+                target=target,
+                operation=StaffOperation.ROLE_CHANGE,
+                request=request,
+            )
+            if not can_read_privacy_administration(request.user):
+                raise DrfPermissionDenied("An authorized privacy administrator is required.")
+            if target.person.record_type != Person.RecordType.STAFF or not target.is_active:
+                raise DjangoValidationError("Role previews require an active STAFF user.")
+            if not any(
+                assignment.is_active
+                and assignment.revoked_at is None
+                and assignment.role.is_active
+                and assignment.role.family == StaffRole.CRM_ROLE_FAMILY
+                for assignment in target.staff_role_assignments.select_related("role")
+            ):
+                raise DjangoValidationError("Role previews require an existing active CRM role.")
+        except User.DoesNotExist:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        except StaffRole.DoesNotExist:
+            raise serializers.ValidationError({"role_code": "Only an active canonical CRM role is valid."})
+        current = get_privacy_capability_projection(target)
+        proposed = get_privacy_capability_projection(target, role_codes={requested_role.code})
+        current_by_code = {item["code"]: item for item in current["capabilities"]}
+        proposed_by_code = {item["code"]: item for item in proposed["capabilities"]}
+        return Response({
+            "status": "HYPOTHETICAL",
+            "target_user_id": target.pk,
+            "current_role_codes": current["role_codes"],
+            "proposed_role_code": requested_role.code,
+            "current": current,
+            "proposed": proposed,
+            "gained": sorted(code for code in proposed_by_code if proposed_by_code[code]["effective"] and not current_by_code[code]["effective"]),
+            "lost": sorted(code for code in current_by_code if current_by_code[code]["effective"] and not proposed_by_code[code]["effective"]),
+            "retained_restrictions": sorted(item["code"] for item in proposed["capabilities"] if item["individual_restriction_active"]),
+            "suspended_grants": sorted(item["code"] for item in proposed["capabilities"] if item["suspended_grant"]),
+        })
 
 
 class StaffActivityHistoryView(generics.ListAPIView):
@@ -588,7 +656,10 @@ class GovernanceReadPermission(IsAuthenticated):
             record_governance_authorization_failure(request=request, denial_code="INACTIVE_ACCOUNT")
             return False
         if request.user.is_superuser:
-            allowed = user_has_any_active_staff_role(request.user, StaffRole.canonical_codes())
+            allowed = is_eligible_privacy_superuser(request.user) and user_has_any_active_staff_role(
+                request.user,
+                StaffRole.canonical_codes(),
+            )
             if not allowed:
                 record_governance_authorization_failure(request=request, denial_code="CRM_ROLE_REQUIRED")
             return allowed
@@ -848,13 +919,8 @@ class GovernanceTargetDetailView(APIView):
             item.role.code for item in role_assignments
             if item.is_active and item.role.is_active and item.role.code in StaffRole.canonical_codes()
         }
-        enabled_role_default_codes = set(
-            RoleCapabilityDefault.objects.filter(
-                role__code__in=active_role_codes,
-                role__is_active=True,
-                is_enabled=True,
-            ).values_list("capability__code", flat=True)
-        )
+        projection = get_privacy_capability_projection(target)
+        projection_by_code = {item["code"]: item for item in projection["capabilities"]}
         pending_target_proposals = {
             item.capability_id: item for item in CapabilityProposal.objects.filter(
                 target_user=target,
@@ -872,31 +938,18 @@ class GovernanceTargetDetailView(APIView):
             assignment = next((item for item in assignments if item.capability_id == capability.pk), None)
             restriction = next((item for item in restrictions if item.capability_id == capability.pk and item.is_active), None)
             pending = pending_target_proposals.get(capability.pk)
-            target_can_evaluate = bool(target.is_active and active_role_codes)
-            if target.is_superuser and target.is_active:
-                effective = True
-                effective_sources = ["SUPERUSER_BYPASS"]
-                effective_reason = "Effective through the audited Django superuser bypass."
-            elif not target_can_evaluate:
-                effective = False
-                effective_sources = []
-                effective_reason = "The target is inactive or has no active operational CRM role."
-            elif restriction is not None:
-                effective = False
-                effective_sources = ["EXPLICIT_RESTRICTION"]
+            projected = projection_by_code[capability.code]
+            effective = projected["effective"]
+            effective_sources = projected["sources"]
+            effective_reason = "Effective through the centralized privacy evaluator."
+            if "INDIVIDUAL_RESTRICTION" in effective_sources:
                 effective_reason = "Explicit restriction overrides grants and role defaults."
-            elif capability.code in enabled_role_default_codes or (assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE):
-                effective = True
-                effective_sources = (["ROLE_DEFAULT"] if capability.code in enabled_role_default_codes else []) + (["INDIVIDUAL_GRANT"] if assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE else [])
-                effective_reason = "Effective from an active role default or individual grant."
-            elif assignment is not None and assignment.state in (StaffCapabilityAssignment.State.SUSPENDED, StaffCapabilityAssignment.State.REVOKED):
-                effective = False
-                effective_sources = [assignment.state]
-                effective_reason = f"The individual assignment is {assignment.state.lower()}; no active role default grants this capability."
-            else:
-                effective = False
-                effective_sources = []
-                effective_reason = "No active role default or individual grant is present."
+            elif not projection["account_eligible"]:
+                effective_reason = "The target account is not eligible for ordinary privacy permissions."
+            elif not projection["staff_eligible"] or not projection["active_role"]:
+                effective_reason = "The target is not an eligible active Staff user."
+            elif projected["suspended_grant"]:
+                effective_reason = "The individual assignment is suspended and remains ineffective."
             explanation = {
                 "effective": effective,
                 "sources": effective_sources,

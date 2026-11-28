@@ -358,6 +358,24 @@ delivery. The configured template is `BREVO_PASSWORD_RESET_TEMPLATE_ID` (local
 configuration currently identifies template `10`) with the existing
 `reset_url` parameter. No provider call is made by the API endpoint.
 
+## Read-only privacy administration visibility
+
+Staff Detail includes a `privacy_summary` only when the requesting operator
+passes the existing governed privacy-read boundary. Staff Management access by
+itself is insufficient. The summary is derived by the centralized privacy
+evaluator and is not a second permission-management system; it distinguishes
+role defaults, active individual grants, active restrictions, suspended grants,
+account eligibility, and effective permission sources. Unauthorized readers
+receive an explicit unavailable status without hidden assignment data.
+
+The role-change privacy preview at
+`POST /api/v1/staff/role-change/preview/` is non-mutating and hypothetical. It
+uses the same role-default, grant, restriction, account-lifecycle and identity
+eligibility rules to compare current and proposed permissions, including gained
+and lost capabilities. It never authorizes or persists the eventual role
+change. This integration is **Implemented / Pending Verification** until final
+hardening executes the prepared regression coverage.
+
 The endpoint is throttled at `5/hour` per existing DRF scoped-throttle
 configuration, and a second pending request for the same target within one
 hour is rejected. A successful request does not change the password or revoke

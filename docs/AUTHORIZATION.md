@@ -638,3 +638,15 @@ Django Admin role assignment, reactivation and revocation actions invoke the
 same protected-target and self-target policy before calling the authoritative
 services. Direct unrestricted database administration remains outside the
 application trust boundary.
+
+### Privacy permission projections
+
+The reusable privacy projection is read-only and derives from the centralized
+evaluator. Ordinary permissions require an active account in `ACTIVE` lifecycle
+state, `STAFF` identity and an active canonical CRM role. Active restrictions
+override active grants and role defaults; suspended and revoked grants remain
+ineffective. The audited superuser bypass additionally requires an active,
+non-archived Person and `ACTIVE` account lifecycle state. Staff Detail uses the
+existing governed privacy-read boundary; Staff Management access alone does not
+disclose capability assignments or permission sources. Role previews are
+hypothetical and never authorize or persist the eventual role change.

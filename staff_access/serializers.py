@@ -88,6 +88,7 @@ class StaffDirectoryDetailSerializer(StaffDirectorySerializer):
     can_enable_account = serializers.BooleanField()
     can_send_password_reset = serializers.BooleanField()
     can_change_login_email = serializers.BooleanField()
+    privacy_summary = serializers.DictField()
 
 
 class StaffActivitySerializer(serializers.Serializer):
@@ -173,6 +174,10 @@ class StaffLifecycleSerializer(serializers.Serializer):
 
 
 class StaffRoleChangeSerializer(StaffLifecycleSerializer):
+    role_code = serializers.ChoiceField(choices=StaffRole.CANONICAL_ROLES)
+
+
+class StaffRolePreviewSerializer(StaffLifecycleSerializer):
     role_code = serializers.ChoiceField(choices=StaffRole.CANONICAL_ROLES)
 
 

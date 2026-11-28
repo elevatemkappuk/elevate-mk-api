@@ -577,3 +577,10 @@ retains role history while revoking global and CRM credentials, and enablement
 requires a disabled lifecycle state plus fresh authentication. Enablement does
 not resurrect invalidated sessions, revoked staff assignments or suspended
 privacy grants. Runtime verification remains deferred.
+
+Privacy capability evaluation also requires an active `User` in the `ACTIVE`
+account lifecycle state. Disabled and pending-activation accounts, archived
+Persons, and ordinary identities without an active CRM Staff role receive no
+ordinary privacy permissions. The audited superuser privacy bypass requires an
+active, non-archived linked Person and an active account; it does not change
+session or credential semantics.
