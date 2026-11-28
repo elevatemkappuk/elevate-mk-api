@@ -107,6 +107,19 @@ def _validate_target(*, operation, target):
         raise ValidationError("Unsupported Administrator proposal operation.")
 
 
+def _eligible_immediate_reactivation(target):
+    from staff_access.services import has_prior_operational_staff_access
+
+    return (
+        target.person.record_type == Person.RecordType.STAFF
+        and target.is_active
+        and target.has_usable_password()
+        and target.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
+        and not StaffRoleAssignment.objects.active().filter(user=target, role__family=StaffRole.CRM_ROLE_FAMILY).exists()
+        and has_prior_operational_staff_access(target)
+    )
+
+
 def can_propose_existing_administrator(*, actor_user, target_user):
     """Project the same eligibility rules used by promotion proposal creation."""
     from staff_access.authorization import can_access_staff_management
@@ -221,7 +234,9 @@ def approve_administrator_proposal(*, proposal, actor_user, request=None):
         StaffAdministratorProposalDecision.objects.create(
             proposal=proposal, outcome=proposal.status, decided_by=actor_user, reason=""
         )
-        if proposal.operation in (StaffAdministratorProposal.Operation.ONBOARD, StaffAdministratorProposal.Operation.REACTIVATE):
+        if proposal.operation == StaffAdministratorProposal.Operation.REACTIVATE and _eligible_immediate_reactivation(target):
+            _effect_existing_reactivation(proposal=proposal, actor=actor_user, request=request)
+        elif proposal.operation in (StaffAdministratorProposal.Operation.ONBOARD, StaffAdministratorProposal.Operation.REACTIVATE):
             from django.conf import settings
             from staff_access.models import StaffInvitation
             from staff_access.services import _queue_staff_invitation_email
@@ -248,6 +263,53 @@ def approve_administrator_proposal(*, proposal, actor_user, request=None):
         if proposal.operation == StaffAdministratorProposal.Operation.PROMOTE_EXISTING:
             _effect_existing_promotion(proposal=proposal, actor=actor_user, request=request)
         return proposal
+
+
+def _effect_existing_reactivation(*, proposal, actor, request=None):
+    from staff_access.services import _cancel_incompatible_invitations, assign_staff_role
+
+    target = User.objects.select_for_update().select_related("person").get(pk=proposal.target_user_id)
+    if not _eligible_immediate_reactivation(target):
+        raise ValidationError("The former Staff account is no longer eligible for immediate reactivation.")
+    assignment = assign_staff_role(user=target, role=proposal.requested_role, assigned_by=actor, audit=True)
+    User.objects.filter(pk=target.pk).update(crm_session_version=F("crm_session_version") + 1)
+    cancelled_invitations = _cancel_incompatible_invitations(
+        target_user=target,
+        actor_user=actor,
+        reason="Approved immediate Staff reactivation superseded the pending invitation.",
+        request=request,
+    )
+    _audit(
+        proposal=proposal,
+        actor=actor,
+        event_type="STAFF_ACCESS_REACTIVATED",
+        reason=proposal.reason,
+        changes={"new_role": assignment.role.code},
+        request=request,
+    )
+    record_audit_event(
+        action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+        actor_user=actor,
+        entity_type="User",
+        entity_id=target.pk,
+        metadata={
+            "event_type": "STAFF_ACCESS_REACTIVATED",
+            "target_user_id": str(target.pk),
+            "requested_role": assignment.role.code,
+            "existing_account_reused": True,
+            "crm_sessions_invalidated": True,
+            "fresh_authentication_required": True,
+            "invitations_cancelled": len(cancelled_invitations),
+            "reason": proposal.reason,
+        },
+        request_id=request.headers.get("X-Request-ID") if request is not None else None,
+        ip_address=request.META.get("REMOTE_ADDR") if request is not None else None,
+    )
+    proposal.status = StaffAdministratorProposal.Status.EFFECTED
+    proposal.effected_at = timezone.now()
+    proposal.resulting_assignment = assignment
+    proposal.save(update_fields=["status", "effected_at", "resulting_assignment"])
+    return assignment
 
 
 def _effect_existing_promotion(*, proposal, actor, request=None):

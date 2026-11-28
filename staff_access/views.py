@@ -89,6 +89,7 @@ from staff_access.services import (
     offboard_staff_user,
     deactivate_staff_access,
     reactivate_staff_user,
+    has_prior_operational_staff_access,
     replace_staff_role,
     disable_user_account,
     enable_user_account,
@@ -631,7 +632,14 @@ def _staff_detail(user, request):
     active_crm_role = bool(row["crm_role"])
     row["can_change_role"] = active_crm_role and safe_target
     row["can_deactivate"] = active_crm_role and safe_target
-    row["can_reactivate"] = not active_crm_role and safe_target and user.account_lifecycle_state != User.AccountLifecycleState.DISABLED
+    row["can_reactivate"] = (
+        not active_crm_role
+        and safe_target
+        and user.is_active
+        and user.has_usable_password()
+        and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
+        and has_prior_operational_staff_access(user)
+    )
     row["can_disable_account"] = safe_target and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
     row["can_enable_account"] = safe_target and user.account_lifecycle_state == User.AccountLifecycleState.DISABLED
     row["can_send_password_reset"] = (
@@ -1656,7 +1664,18 @@ class StaffReactivateView(generics.GenericAPIView):
             raise serializers.ValidationError(error.message_dict if hasattr(error, "message_dict") else error.messages)
         if isinstance(invitation, StaffAdministratorProposal):
             return Response(administrator_proposal_response(invitation, request.user), status=status.HTTP_201_CREATED)
-        return Response(invitation_response(invitation), status=status.HTTP_201_CREATED)
+        if isinstance(invitation, StaffRoleAssignment):
+            return Response({
+                "detail": "Staff access reactivated.",
+                "user_id": invitation.user_id,
+                "role_code": invitation.role.code,
+                "invitation_issued": False,
+                "fresh_authentication_required": True,
+            }, status=status.HTTP_201_CREATED)
+        legacy_response = invitation_response(invitation)
+        legacy_response["invitation_issued"] = True
+        legacy_response["fresh_authentication_required"] = True
+        return Response(legacy_response, status=status.HTTP_201_CREATED)
 
 
 class StaffAccountLifecycleView(generics.GenericAPIView):

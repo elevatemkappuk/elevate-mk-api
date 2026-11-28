@@ -584,3 +584,8 @@ Persons, and ordinary identities without an active CRM Staff role receive no
 ordinary privacy permissions. The audited superuser privacy bypass requires an
 active, non-archived linked Person and an active account; it does not change
 session or credential semantics.
+
+Former Staff reactivation does not reset passwords or change login emails. It
+requires an already activated eligible account and invalidates the CRM session
+version so fresh authentication is required. Pending-activation and globally
+disabled accounts cannot use immediate reactivation.

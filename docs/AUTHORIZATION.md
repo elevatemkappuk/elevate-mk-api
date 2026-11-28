@@ -650,3 +650,9 @@ non-archived Person and `ACTIVE` account lifecycle state. Staff Detail uses the
 existing governed privacy-read boundary; Staff Management access alone does not
 disclose capability assignments or permission sources. Role previews are
 hypothetical and never authorize or persist the eventual role change.
+
+Staff reactivation is backend-authoritative and requires evidence of prior
+operational Staff access. Viewer and Manager restoration is immediate only for
+an active eligible account; Administrator restoration remains independently
+approved. Existing pending invitation-backed reactivation requests are not
+automatically consumed or activated by this rule.

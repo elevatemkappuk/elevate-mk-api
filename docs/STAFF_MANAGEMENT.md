@@ -300,8 +300,10 @@ reason remains authoritative. Rejection and proposer cancellation require a
 non-blank decision reason. Existing active Manager/Viewer promotion is approved and
 effected atomically, preserving the prior assignment, invalidating the target
 CRM session generation and recording mandatory audit events. New onboarding
-and former-staff reactivation can be approved but are not effected until their
-onboarding and reactivation invitation workflows consume the approval.
+remains invitation-backed. Administrator reactivation for an already activated
+eligible former Staff account is effected after independent approval without
+issuing a new invitation; legacy pending unactivated requests retain their
+invitation-backed transition path.
 
 Target state and policy-version checks invalidate stale proposals. Approval,
 effecting, rejection, cancellation and invalidation are transactionally
@@ -475,7 +477,9 @@ Staff Management V1 preserves these approved requirements:
 5. Invitation validity is configurable, with a 72-hour default.
 6. Each staff member has one active CRM-family role.
 7. Staff access and global User-account lifecycles are independent.
-8. Reactivation requires a new invitation and current permission review.
+8. Eligible previously activated former Staff may be reactivated immediately
+with explicit role selection and current permission review; first-time and
+pending-unactivated accounts remain invitation-backed.
 9. CRM Administrator authority requires two distinct authorized administrators.
 10. Administrators cannot use Staff Management for prohibited self-management.
 11. Login-email changes require verification and preserve Person-email independence.
@@ -719,3 +723,20 @@ frontend cache invalidation.
 Deferred items include comprehensive Person record-access auditing
 (`GDPR-FUTURE-001`), a general exceptional recovery UI, and a permanent legacy
 reconciliation subsystem.
+
+## Former Staff reactivation
+
+Former Staff reactivation is separate from new Staff onboarding. The backend
+may immediately restore a selected Viewer or Manager role only when the linked
+STAFF account is active, has a usable previously established password, is not
+globally disabled, has no active CRM role, and has historical operational Staff
+role access. The existing User, Person, login email and password are reused;
+no invitation is issued. A reason, current Staff authorization and fresh sign-in
+are required, and incompatible pending invitations and queued delivery jobs are
+invalidated after successful restoration.
+
+Administrator reactivation continues through independent two-person approval.
+For an eligible previously activated account, approval effects the Administrator
+role directly; first-time onboarding and legacy pending unactivated requests
+remain invitation-backed. Suspended or revoked privacy assignments are never
+restored automatically, and the global account lifecycle state is not changed.

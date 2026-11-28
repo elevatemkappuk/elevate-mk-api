@@ -112,7 +112,7 @@ class StaffInvitationTests(TestCase):
         self.assertEqual(replacement.pending_role_codes, [StaffRole.CRM_MANAGER])
         self.assertEqual(StaffInvitation.objects.filter(intended_email="roles@example.com").count(), 2)
 
-    def test_reactivation_issues_a_role_bound_invitation(self):
+    def test_reactivation_reuses_an_eligible_activated_staff_account(self):
         target = User.objects.create_user(
             email="reactivate@example.com", password="Old-password-123!",
             person=Person.objects.create(first_name="Re", last_name="Activate", primary_email="reactivate@example.com", record_type=Person.RecordType.STAFF),
@@ -127,14 +127,55 @@ class StaffInvitationTests(TestCase):
             actor_user=self.actor,
             reason="Remove operational staff access before reactivation review.",
         )
-        invitation = reactivate_staff_user(
+        target.refresh_from_db()
+        previous_crm_session_version = target.crm_session_version
+        assignment = reactivate_staff_user(
             target_user=target,
             actor_user=self.actor,
             role_code=StaffRole.CRM_VIEWER,
             reason="Reactivation requires current role review.",
         )
-        self.assertEqual(invitation.operation, "REACTIVATE")
-        self.assertEqual(invitation.pending_role_codes, [StaffRole.CRM_VIEWER])
+        self.assertEqual(assignment.user_id, target.pk)
+        self.assertEqual(assignment.role.code, StaffRole.CRM_VIEWER)
+        target.refresh_from_db()
+        self.assertTrue(target.check_password("Old-password-123!"))
+        self.assertGreater(target.crm_session_version, previous_crm_session_version)
+        self.assertFalse(StaffInvitation.objects.filter(target_user=target, accepted_at__isnull=True, revoked_at__isnull=True, superseded_at__isnull=True).exists())
+
+    def test_reactivation_rejects_pending_activation_accounts(self):
+        target = User.objects.create_user(
+            email="pending-reactivate@example.com", password=None,
+            person=Person.objects.create(first_name="Pending", last_name="Staff", primary_email="pending-reactivate@example.com", record_type=Person.RecordType.STAFF),
+            is_active=False,
+            account_lifecycle_state=User.AccountLifecycleState.PENDING_ACTIVATION,
+        )
+        with self.assertRaises(ValidationError):
+            reactivate_staff_user(
+                target_user=target,
+                actor_user=self.actor,
+                role_code=StaffRole.CRM_VIEWER,
+                reason="Reject pending account reactivation.",
+            )
+
+    def test_reactivation_endpoint_returns_immediate_contract_and_rejects_repeat(self):
+        target = User.objects.create_user(
+            email="endpoint-reactivate@example.com", password="Old-password-123!",
+            person=Person.objects.create(first_name="Endpoint", last_name="Reactivate", primary_email="endpoint-reactivate@example.com", record_type=Person.RecordType.STAFF),
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=target, role=StaffRole.objects.get(code=StaffRole.CRM_VIEWER), assigned_by=self.actor,
+        )
+        offboard_staff_user(target_user=target, actor_user=self.actor, reason="Temporarily remove Staff access.")
+        self.client.force_authenticate(self.actor)
+        payload = {"user_id": target.pk, "role_code": StaffRole.CRM_MANAGER, "reason": "Restore current operational Staff access."}
+        response = self.client.post("/api/v1/staff/reactivate/", payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertFalse(response.data["invitation_issued"])
+        self.assertTrue(response.data["fresh_authentication_required"])
+        self.assertEqual(response.data["role_code"], StaffRole.CRM_MANAGER)
+        repeated = self.client.post("/api/v1/staff/reactivate/", payload, format="json")
+        self.assertEqual(repeated.status_code, 400, repeated.data)
+        self.assertEqual(StaffRoleAssignment.objects.active().filter(user=target).count(), 1)
 
     def test_invitation_rejects_passwords_that_fail_configured_validators(self):
         invitation = create_staff_invitation(

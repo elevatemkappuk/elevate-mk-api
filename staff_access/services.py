@@ -249,6 +249,16 @@ def _cancel_incompatible_invitations(*, target_user, actor_user, reason, request
     return cancelled
 
 
+def has_prior_operational_staff_access(user):
+    """Return whether the User previously held an operational CRM Staff role."""
+    return StaffRoleAssignment.objects.filter(
+        user=user,
+        role_family=StaffRole.CRM_ROLE_FAMILY,
+        is_active=False,
+        revoked_at__isnull=False,
+    ).exists()
+
+
 def deactivate_staff_access(*, target_user, actor_user, reason, request=None):
     """Remove CRM staff authority without disabling global authentication."""
     from staff_access.authorization import authorize_staff_operation, StaffOperation
@@ -799,7 +809,7 @@ def activate_staff_role(role, *, actor_user=None):
 
 
 def reactivate_staff_user(*, target_user, actor_user, role_code, reason, request=None):
-    """Start a fresh role-bound invitation or Administrator proposal."""
+    """Immediately restore eligible former Staff access or open Administrator approval."""
     from staff_access.authorization import authorize_staff_operation, StaffOperation
     authorize_staff_operation(actor=actor_user, target=target_user, operation=StaffOperation.ACCESS_REACTIVATION, request=request)
     reason = str(reason or "").strip()
@@ -808,22 +818,18 @@ def reactivate_staff_user(*, target_user, actor_user, role_code, reason, request
     role_code = str(role_code or "")
     if role_code not in {StaffRole.CRM_ADMIN, StaffRole.CRM_MANAGER, StaffRole.CRM_VIEWER}:
         raise ValidationError({"role_code": "A canonical CRM role is required for reactivation."})
-    target_user = User.objects.select_related("person").get(pk=target_user.pk)
-    if target_user.person.record_type != Person.RecordType.STAFF:
-        raise ValidationError("Only STAFF accounts can be reactivated through Staff lifecycle operations.")
-    if target_user.account_lifecycle_state == User.AccountLifecycleState.DISABLED:
-        raise ValidationError("Globally disabled accounts require separate account enablement before reactivation.")
-    if StaffRoleAssignment.objects.active().filter(user=target_user, role__family=StaffRole.CRM_ROLE_FAMILY).exists():
-        raise ValidationError("The target already has active CRM staff access.")
     with transaction.atomic():
-        if StaffInvitation.objects.select_for_update().filter(
-            target_user=target_user,
-            operation=StaffAdministratorProposal.Operation.REACTIVATE,
-            accepted_at__isnull=True,
-            revoked_at__isnull=True,
-            superseded_at__isnull=True,
-        ).exists():
-            raise ValidationError({"invitation": "A current reactivation invitation already exists."})
+        target_user = User.objects.select_for_update().select_related("person").get(pk=target_user.pk)
+        if target_user.person.record_type != Person.RecordType.STAFF:
+            raise ValidationError("Only STAFF accounts can be reactivated through Staff lifecycle operations.")
+        if target_user.account_lifecycle_state == User.AccountLifecycleState.DISABLED:
+            raise ValidationError("Globally disabled accounts require separate account enablement before reactivation.")
+        if not target_user.is_active or not target_user.has_usable_password():
+            raise ValidationError("Reactivation requires an active account that has previously completed activation.")
+        if StaffRoleAssignment.objects.active().filter(user=target_user, role__family=StaffRole.CRM_ROLE_FAMILY).exists():
+            raise ValidationError("The target already has active CRM staff access.")
+        if not has_prior_operational_staff_access(target_user):
+            raise ValidationError("Reactivation requires previously activated operational Staff access.")
         if role_code == StaffRole.CRM_ADMIN:
             from staff_access.administrator_governance import create_administrator_proposal
             return create_administrator_proposal(
@@ -834,29 +840,30 @@ def reactivate_staff_user(*, target_user, actor_user, role_code, reason, request
                 request=request,
             )
         role = StaffRole.objects.get(code=role_code, family=StaffRole.CRM_ROLE_FAMILY, is_active=True)
-        invitation = StaffInvitation.objects.create(
-            intended_email=target_user.email,
-            first_name=target_user.person.first_name,
-            last_name=target_user.person.last_name,
-            pending_role_codes=[role.code],
+        assignment = assign_staff_role(user=target_user, role=role, assigned_by=actor_user, audit=True)
+        User.objects.filter(pk=target_user.pk).update(crm_session_version=F("crm_session_version") + 1)
+        cancelled_invitations = _cancel_incompatible_invitations(
             target_user=target_user,
-            operation=StaffAdministratorProposal.Operation.REACTIVATE,
-            reason=reason,
-            token_hash=None,
-            expires_at=timezone.now() + timedelta(hours=settings.STAFF_INVITATION_EXPIRY_HOURS),
-            created_by=actor_user,
+            actor_user=actor_user,
+            reason="Immediate Staff reactivation superseded the pending invitation.",
+            request=request,
         )
-        _queue_staff_invitation_email(invitation)
         _lifecycle_audit(
             action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
             actor_user=actor_user,
             target_user=target_user,
-            event_type="STAFF_REACTIVATION_INVITATION_ISSUED",
+            event_type="STAFF_ACCESS_REACTIVATED",
             reason=reason,
-            metadata={"invitation_id": str(invitation.public_id), "requested_role": role.code},
+            metadata={
+                "requested_role": role.code,
+                "existing_account_reused": True,
+                "crm_sessions_invalidated": True,
+                "fresh_authentication_required": True,
+                "invitations_cancelled": len(cancelled_invitations),
+            },
             request=request,
         )
-        return invitation
+        return assignment
 
 
 def cancel_staff_invitation(*, invitation, actor_user, reason=""):
