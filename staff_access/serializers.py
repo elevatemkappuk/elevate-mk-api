@@ -130,6 +130,8 @@ class StaffActivitySerializer(serializers.Serializer):
     actor = serializers.DictField(allow_null=True)
     outcome = serializers.CharField(allow_null=True)
     reason = serializers.CharField(allow_null=True)
+    previous_role = serializers.CharField(allow_null=True)
+    new_role = serializers.CharField(allow_null=True)
 
 
 class StaffInvitationCreateSerializer(serializers.Serializer):

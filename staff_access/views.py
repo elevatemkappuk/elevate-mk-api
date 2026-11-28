@@ -734,8 +734,8 @@ class StaffActivityHistoryView(generics.ListAPIView):
             raise NotFound("Staff record not found.")
         staff_actions = STAFF_ACTIVITY_ACTIONS - {AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED}
         return AuditEvent.objects.filter(
-            (Q(action__in=staff_actions) | Q(action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED, metadata__event_type__startswith="STAFF_")),
-        ).filter(Q(entity_id=str(user.pk)) | Q(metadata__target_user_id=str(user.pk))).select_related("actor_user").order_by("-occurred_at", "-pk")
+            (Q(action__in=staff_actions) | Q(metadata__event_type__startswith="STAFF_") | Q(metadata__event_type__startswith="ADMINISTRATIVE_")),
+        ).filter(Q(entity_id=str(user.pk)) | Q(metadata__target_user_id=str(user.pk))).select_related("actor_user__person").order_by("-occurred_at", "-pk")
 
     def list(self, request, *args, **kwargs):
         events = self.filter_queryset(self.get_queryset())
@@ -745,9 +745,15 @@ class StaffActivityHistoryView(generics.ListAPIView):
             "id": event.pk,
             "event_type": event.action,
             "occurred_at": event.occurred_at,
-            "actor": {"id": event.actor_user_id, "email": event.actor_user.email} if event.actor_user else None,
+            "actor": ({
+                "id": event.actor_user_id,
+                "email": event.actor_user.email,
+                "display_name": event.actor_user.get_full_name() or None,
+            } if event.actor_user else None),
             "outcome": event.metadata.get("outcome") if isinstance(event.metadata, dict) else None,
             "reason": event.metadata.get("reason") if isinstance(event.metadata, dict) else None,
+            "previous_role": event.metadata.get("previous_role_code") if isinstance(event.metadata, dict) else None,
+            "new_role": event.metadata.get("new_role_code") if isinstance(event.metadata, dict) else None,
         } for event in page]
         return paginator.get_paginated_response(StaffActivitySerializer(data, many=True).data)
 
