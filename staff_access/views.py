@@ -752,6 +752,8 @@ class StaffActivityHistoryView(generics.ListAPIView):
         data = [{
             "id": event.pk,
             "event_type": event.action,
+            "event_code": event.metadata.get("event_type") if isinstance(event.metadata, dict) else None,
+            "operation": event.metadata.get("operation") if isinstance(event.metadata, dict) else None,
             "occurred_at": event.occurred_at,
             "actor": ({
                 "id": event.actor_user_id,

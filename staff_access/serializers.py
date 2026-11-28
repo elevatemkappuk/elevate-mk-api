@@ -126,6 +126,8 @@ class StaffDirectoryDetailSerializer(StaffDirectorySerializer):
 class StaffActivitySerializer(serializers.Serializer):
     id = serializers.IntegerField()
     event_type = serializers.CharField()
+    event_code = serializers.CharField(allow_null=True, required=False)
+    operation = serializers.CharField(allow_null=True, required=False)
     occurred_at = serializers.DateTimeField()
     actor = serializers.DictField(allow_null=True)
     outcome = serializers.CharField(allow_null=True)

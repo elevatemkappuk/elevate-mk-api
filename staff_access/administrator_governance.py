@@ -53,7 +53,7 @@ def _snapshot(user):
     }
 
 
-def _audit(*, proposal, actor, event_type, reason, changes=None, request=None):
+def _audit(*, proposal, actor, event_type, reason, changes=None, metadata=None, request=None):
     request_id = None
     ip_address = None
     if request is not None:
@@ -73,6 +73,7 @@ def _audit(*, proposal, actor, event_type, reason, changes=None, request=None):
             "proposer_user_id": str(proposal.proposed_by_id),
             "requested_role_code": proposal.requested_role.code,
             "reason": reason,
+            **(metadata or {}),
         },
         request_id=request_id,
         ip_address=ip_address,
@@ -285,25 +286,13 @@ def _effect_existing_reactivation(*, proposal, actor, request=None):
         event_type="STAFF_ACCESS_REACTIVATED",
         reason=proposal.reason,
         changes={"new_role": assignment.role.code},
-        request=request,
-    )
-    record_audit_event(
-        action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
-        actor_user=actor,
-        entity_type="User",
-        entity_id=target.pk,
         metadata={
-            "event_type": "STAFF_ACCESS_REACTIVATED",
-            "target_user_id": str(target.pk),
-            "requested_role": assignment.role.code,
             "existing_account_reused": True,
             "crm_sessions_invalidated": True,
             "fresh_authentication_required": True,
             "invitations_cancelled": len(cancelled_invitations),
-            "reason": proposal.reason,
         },
-        request_id=request.headers.get("X-Request-ID") if request is not None else None,
-        ip_address=request.META.get("REMOTE_ADDR") if request is not None else None,
+        request=request,
     )
     proposal.status = StaffAdministratorProposal.Status.EFFECTED
     proposal.effected_at = timezone.now()

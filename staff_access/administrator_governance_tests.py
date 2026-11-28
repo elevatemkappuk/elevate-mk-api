@@ -242,6 +242,14 @@ class AdministratorProposalTests(TestCase):
         self.assertEqual(approved.status, StaffAdministratorProposal.Status.EFFECTED)
         self.assertTrue(StaffRoleAssignment.objects.active().filter(user=self.target, role__code=StaffRole.CRM_ADMIN).exists())
         self.assertFalse(StaffInvitation.objects.filter(target_user=self.target, accepted_at__isnull=True, revoked_at__isnull=True, superseded_at__isnull=True).exists())
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                metadata__event_type="STAFF_ACCESS_REACTIVATED",
+                actor_user=self.approver,
+                metadata__reason="Restore Administrator access after independent review.",
+            ).count(),
+            1,
+        )
 
     def test_expired_proposal_is_not_approvable(self):
         proposal = create_administrator_proposal(
