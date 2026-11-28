@@ -861,10 +861,14 @@ sources. Unauthorized readers receive only:
 
 An available summary is a read-only projection from the centralized evaluator
 and includes `eligible`, account/Staff/role eligibility, `role_codes`, and
-per-capability `code`, `name`, `effective`, `sources`, `role_default`,
-`individual_grant_state`, `individual_restriction_active`, and
-`suspended_grant` fields. Active restrictions override active grants and role
-defaults; suspended and revoked grants remain ineffective.
+the presentation-only `superuser_access_state` (`NOT_APPLICABLE`, `ELIGIBLE`,
+or `INELIGIBLE`). It also includes per-capability `code`, `name`, `effective`,
+`sources`, `role_default`, `individual_grant_state`,
+`individual_restriction_active`, and `suspended_grant` fields. The state does
+not expose raw technical-account flags: it distinguishes ordinary accounts,
+currently eligible technical superusers, and technical superusers that fail
+the existing bypass eligibility rules. Active restrictions override active
+grants and role defaults; suspended and revoked grants remain ineffective.
 
 ### Staff role privacy preview
 

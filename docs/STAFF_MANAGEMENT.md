@@ -385,8 +385,10 @@ passes the existing governed privacy-read boundary. Staff Management access by
 itself is insufficient. The summary is derived by the centralized privacy
 evaluator and is not a second permission-management system; it distinguishes
 role defaults, active individual grants, active restrictions, suspended grants,
-account eligibility, and effective permission sources. Unauthorized readers
-receive an explicit unavailable status without hidden assignment data.
+account eligibility, effective permission sources, and the presentation-only
+`superuser_access_state` (`NOT_APPLICABLE`, `ELIGIBLE`, or `INELIGIBLE`). The
+state does not expose raw technical-account flags. Unauthorized readers receive
+an explicit unavailable status without hidden assignment data.
 
 The role-change privacy preview at
 `POST /api/v1/staff/role-change/preview/` is non-mutating and hypothetical. It

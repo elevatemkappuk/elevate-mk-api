@@ -140,6 +140,11 @@ def get_privacy_capability_projection(user, *, role_codes=None):
     )
     bypass = eligibility["superuser_eligible"]
     eligible = ordinary_eligible or bypass
+    superuser_access_state = (
+        "ELIGIBLE" if bypass
+        else "INELIGIBLE" if getattr(user, "is_superuser", False)
+        else "NOT_APPLICABLE"
+    )
 
     defaults = set(
         RoleCapabilityDefault.objects.filter(
@@ -200,6 +205,7 @@ def get_privacy_capability_projection(user, *, role_codes=None):
         "staff_eligible": eligibility["staff_eligible"],
         "active_role": eligibility["active_role"],
         "superuser_bypass_eligible": bypass,
+        "superuser_access_state": superuser_access_state,
         "role_codes": sorted(requested_role_codes),
         "capabilities": capabilities,
     }

@@ -59,6 +59,24 @@ class PrivacyProjectionTests(TestCase):
         self.actor.person.save(update_fields=["archived_at"])
         self.assertEqual(get_effective_capability_codes_for_user(self.actor), set())
 
+    def test_projection_exposes_narrow_superuser_access_presentation_state(self):
+        self.assertEqual(
+            get_privacy_capability_projection(self.target)["superuser_access_state"],
+            "NOT_APPLICABLE",
+        )
+        self.assertEqual(
+            get_privacy_capability_projection(self.actor)["superuser_access_state"],
+            "ELIGIBLE",
+        )
+
+        self.actor.account_lifecycle_state = User.AccountLifecycleState.DISABLED
+        self.actor.is_active = False
+        self.actor.save(update_fields=["account_lifecycle_state", "is_active"])
+        self.assertEqual(
+            get_privacy_capability_projection(self.actor)["superuser_access_state"],
+            "INELIGIBLE",
+        )
+
     def test_archived_staff_and_pending_activation_are_ineligible(self):
         self.target.person.archived_at = timezone.now()
         self.target.person.save(update_fields=["archived_at"])
