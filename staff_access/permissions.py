@@ -121,7 +121,10 @@ def _privacy_eligibility(user, role_codes):
     return {
         "account_eligible": account_eligible,
         "staff_eligible": staff_eligible,
-        "active_role": bool(role_codes),
+        # A CRM role family must resolve to exactly one active role. Treat any
+        # conflicting active assignments as ineligible rather than combining
+        # their defaults into an effective privacy projection.
+        "active_role": len(set(role_codes)) == 1,
         "superuser_eligible": is_eligible_privacy_superuser(user),
     }
 

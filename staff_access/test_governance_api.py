@@ -1,4 +1,5 @@
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -141,6 +142,19 @@ class GovernanceApiTests(TestCase):
         self.assertEqual(suspension["capability_code"], demographic.code)
         self.assertEqual(suspension["previous_role"], StaffRole.CRM_MANAGER)
         self.assertEqual(suspension["new_role"], StaffRole.CRM_VIEWER)
+
+    def test_privacy_target_role_projection_excludes_revoked_roles(self):
+        viewer = StaffRole.objects.get(code=StaffRole.CRM_VIEWER)
+        StaffRoleAssignment.objects.create(
+            user=self.target,
+            role=viewer,
+            role_family=viewer.family,
+            is_active=False,
+            revoked_at=timezone.now(),
+        )
+        response = self.admin_client.get(f"/api/v1/staff/governance/targets/{self.target.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([item["code"] for item in response.data["staff_roles"]], [StaffRole.CRM_MANAGER])
 
     def test_ordinary_admin_can_create_and_approve_role_default_proposal(self):
         role = StaffRole.objects.get(code=StaffRole.CRM_VIEWER)

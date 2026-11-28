@@ -1172,6 +1172,7 @@ class GovernanceTargetDetailView(APIView):
             "staff_roles": [
                 {"id": item.role_id, "code": item.role.code, "is_active": item.is_active and item.role.is_active}
                 for item in role_assignments
+                if item.is_active and item.revoked_at is None and item.role.is_active and item.role.code in StaffRole.canonical_codes()
             ],
             "capabilities": capability_state,
         })
@@ -1210,8 +1211,8 @@ class GovernanceStaffDirectoryView(APIView):
                 "record_type": target.person.record_type,
                 "is_active": target.is_active,
                 "role_codes": active_roles,
-                "eligible": bool(target.is_active and active_roles),
-                "can_manage_privacy_permissions": (request.user.is_superuser or target.pk != request.user.pk) and bool(target.is_active and active_roles),
+                "eligible": bool(target.is_active and len(active_roles) == 1),
+                "can_manage_privacy_permissions": (request.user.is_superuser or target.pk != request.user.pk) and bool(target.is_active and len(active_roles) == 1),
             })
         return Response({"count": total, "page": page, "page_size": page_size, "results": rows})
 
