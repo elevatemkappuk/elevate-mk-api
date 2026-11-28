@@ -93,16 +93,20 @@ The implemented contracts are:
 
 - `GET /api/v1/staff/onboarding/roles/` — active canonical CRM role options;
 - `POST /api/v1/staff/onboarding/validate/` — validates a new Staff identity,
-  Staff-domain duplicate signals, global login-email collision, requested role
-  and mandatory reason.
+  Staff-domain duplicate signals, global normalized email collision, requested
+  role and its conditional reason. The request contains one required `email` field.
+The onboarding `reason` is required only when `role_code` is `CRM_ADMIN`; it is
+optional for `CRM_MANAGER` and `CRM_VIEWER`.
 
-Validation is intentionally non-persistent. It reports whether an existing
-User can be reused or a new `PENDING_ACTIVATION` account would be appropriate,
-but `submission_available` is false. No Person, User, role assignment,
+Validation is intentionally non-persistent. It reports whether a new
+`PENDING_ACTIVATION` account can be created; it never authorizes reuse of an
+existing Person or User. No Person, User, role assignment,
 invitation, email job or Administrator proposal is created by this stage.
 The authoritative submission is `POST /api/v1/staff/onboarding/`. It independently
 revalidates identity, account state, duplicate signals, role and reason, then
-atomically reuses or creates the Person/User, creates a pending invitation and
+atomically creates a new STAFF Person and pending User. The one submitted email
+initially populates both `Person.primary_email` and `User.email`; those fields
+remain independently managed after onboarding. The operation then creates a pending invitation and
 durable `STAFF_INVITATION` email job, and records attribution. Manager and Viewer
 roles create invitations; CRM Administrator submission creates a separately
 approved governance proposal.
@@ -617,7 +621,9 @@ The following approved refinements remain explicit implementation requirements:
 - active Users retain credentials when accepting staff access;
 - new unactivated accounts must be distinguished from globally disabled existing accounts;
 - login-email confirmation requires token verification and authentication with the existing account;
-- `User.email` and `Person.primary_email` remain independent;
+- new Staff onboarding initially sets `User.email` and `Person.primary_email`
+  from one authoritative submitted email, after which both fields remain
+  independently managed;
 - account enablement must not restore invalidated sessions, revoked assignments or suspended grants;
 - global account disablement retains role assignments but prevents effective access through inactive authentication;
 - approved but unused Administrator proposals remain subject to expiry and invalidation;

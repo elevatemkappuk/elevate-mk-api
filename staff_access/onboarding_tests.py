@@ -33,7 +33,7 @@ class StaffOnboardingValidationTests(TestCase):
     def test_submission_rejects_existing_person_identifier(self):
         with self.assertRaisesMessage(Exception, "Existing Person selection is not supported"):
             submit_onboarding_request(
-                attrs={"person_id": self.person.pk, "first_name": "Bypass", "last_name": "Attempt", "login_email": "bypass@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Boundary test"},
+                attrs={"person_id": self.person.pk, "first_name": "Bypass", "last_name": "Attempt", "email": "bypass@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Boundary test"},
                 actor_user=self.actor,
                 request=self.request,
             )
@@ -45,8 +45,8 @@ class StaffOnboardingValidationTests(TestCase):
         )
         response = validate_onboarding_request(
             attrs={
-                "first_name": "New", "last_name": "Staff", "primary_email": "staff-duplicate@example.com",
-                "mobile": "07911112222", "login_email": "staff-new-login@example.com",
+                "first_name": "New", "last_name": "Staff", "email": "staff-duplicate@example.com",
+                "mobile": "07911112222",
                 "role_code": StaffRole.CRM_VIEWER, "reason": "Duplicate review",
             },
             request=self.request,
@@ -61,8 +61,8 @@ class StaffOnboardingValidationTests(TestCase):
         )
         response = validate_onboarding_request(
             attrs={
-                "first_name": "Shared", "last_name": "Identity", "primary_email": "shared-contact@example.com",
-                "mobile": "07911113333", "login_email": "new-staff-login@example.com",
+                "first_name": "Shared", "last_name": "Identity", "email": "shared-contact@example.com",
+                "mobile": "07911113333",
                 "role_code": StaffRole.CRM_VIEWER, "reason": "Separate Staff identity",
             },
             request=self.request,
@@ -74,8 +74,8 @@ class StaffOnboardingValidationTests(TestCase):
         before_users = User.objects.count()
         response = validate_onboarding_request(
             attrs={
-                "first_name": "New", "last_name": "Staff", "primary_email": "new-person@example.com",
-                "mobile": "", "login_email": "new-login@example.com", "role_code": StaffRole.CRM_MANAGER,
+                "first_name": "New", "last_name": "Staff", "email": "new-person@example.com",
+                "mobile": "", "role_code": StaffRole.CRM_MANAGER,
                 "reason": "New operational role",
             },
             request=self.request,
@@ -89,8 +89,8 @@ class StaffOnboardingValidationTests(TestCase):
         before_people = Person.objects.count()
         invitation = submit_onboarding_request(
             attrs={
-                "first_name": "New", "last_name": "Staff", "primary_email": "new-person@example.com",
-                "mobile": "", "login_email": "new-login@example.com", "role_code": StaffRole.CRM_MANAGER,
+                "first_name": "New", "last_name": "Staff", "email": "new-person@example.com",
+                "mobile": "", "role_code": StaffRole.CRM_MANAGER,
                 "reason": "Approved operational staffing",
             },
             actor_user=self.actor,
@@ -98,6 +98,7 @@ class StaffOnboardingValidationTests(TestCase):
         )
         self.assertEqual(Person.objects.count(), before_people + 1)
         self.assertEqual(invitation.target_user.person.record_type, Person.RecordType.STAFF)
+        self.assertEqual(invitation.target_user.email, invitation.target_user.person.primary_email)
         self.assertEqual(invitation.target_user.person.user.pk, invitation.target_user.pk)
         self.assertEqual(invitation.target_user.account_lifecycle_state, User.AccountLifecycleState.PENDING_ACTIVATION)
         self.assertFalse(invitation.target_user.has_usable_password())
@@ -106,7 +107,7 @@ class StaffOnboardingValidationTests(TestCase):
 
     def test_administrator_submission_creates_pending_governance_proposal_without_invitation(self):
         proposal = submit_onboarding_request(
-            attrs={"first_name": "Admin", "last_name": "Candidate", "primary_email": "admin-candidate@example.com", "login_email": "admin-candidate@example.com", "role_code": StaffRole.CRM_ADMIN, "reason": "Admin staffing"},
+            attrs={"first_name": "Admin", "last_name": "Candidate", "email": "admin-candidate@example.com", "role_code": StaffRole.CRM_ADMIN, "reason": "Admin staffing"},
             actor_user=self.actor,
             request=self.request,
         )
@@ -115,9 +116,35 @@ class StaffOnboardingValidationTests(TestCase):
         self.assertFalse(StaffInvitation.objects.filter(target_user=proposal.target_user).exists())
         self.assertFalse(TransactionalEmailJob.objects.filter(staff_invitation__target_user=proposal.target_user).exists())
 
+    def test_viewer_onboarding_does_not_require_an_optional_reason(self):
+        invitation = submit_onboarding_request(
+            attrs={"first_name": "Viewer", "last_name": "Without Reason", "email": "viewer-no-reason@example.com", "role_code": StaffRole.CRM_VIEWER},
+            actor_user=self.actor,
+            request=self.request,
+        )
+        self.assertEqual(invitation.reason, "")
+
+    def test_administrator_onboarding_requires_a_reason(self):
+        with self.assertRaisesMessage(Exception, "Administrator onboarding reason is required"):
+            submit_onboarding_request(
+                attrs={"first_name": "Admin", "last_name": "Without Reason", "email": "admin-no-reason@example.com", "role_code": StaffRole.CRM_ADMIN},
+                actor_user=self.actor,
+                request=self.request,
+            )
+
+    def test_submission_contract_rejects_conflicting_email_fields(self):
+        from staff_access.serializers import StaffOnboardingSubmissionSerializer
+
+        serializer = StaffOnboardingSubmissionSerializer(data={
+            "first_name": "Conflict", "last_name": "Email", "email": "one@example.com",
+            "primary_email": "two@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Contract boundary",
+        })
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("primary_email", serializer.errors)
+
     def test_invitation_inspection_does_not_consume_digest(self):
         invitation = submit_onboarding_request(
-            attrs={"first_name": "Another", "last_name": "Staff", "login_email": "another-staff@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Prepare staff access"},
+            attrs={"first_name": "Another", "last_name": "Staff", "email": "another-staff@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Prepare staff access"},
             actor_user=self.actor, request=self.request,
         )
         raw_token = "inspection-token-value-123456789"
@@ -130,7 +157,7 @@ class StaffOnboardingValidationTests(TestCase):
 
     def test_active_existing_user_must_authenticate_as_exact_target(self):
         invitation = submit_onboarding_request(
-            attrs={"first_name": "Another", "last_name": "Staff", "login_email": "another-staff@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Prepare staff access"},
+            attrs={"first_name": "Another", "last_name": "Staff", "email": "another-staff@example.com", "role_code": StaffRole.CRM_VIEWER, "reason": "Prepare staff access"},
             actor_user=self.actor, request=self.request,
         )
         raw_token = "active-account-token-value-123456"

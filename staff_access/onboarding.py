@@ -38,14 +38,14 @@ def validate_onboarding_request(*, attrs, request):
     if role is None:
         return {"eligible": False, "conflict": _conflict("ROLE_UNAVAILABLE", "The requested CRM role is unavailable.")}
 
-    login_email = str(attrs.get("login_email") or "").strip().lower()
-    if not login_email:
-        return {"eligible": False, "conflict": _conflict("LOGIN_EMAIL_REQUIRED", "A login email is required when preparing a new account.")}
-    existing_user = User.objects.select_related("person").filter(email=login_email).first()
+    onboarding_email = str(attrs.get("email") or "").strip().lower()
+    if not onboarding_email:
+        return {"eligible": False, "conflict": _conflict("EMAIL_REQUIRED", "An email address is required when preparing a new account.")}
+    existing_user = User.objects.select_related("person").filter(email=onboarding_email).first()
     if existing_user is not None:
-        return {"eligible": False, "conflict": _conflict("LOGIN_EMAIL_CONFLICT", "This login email is already associated with an account.")}
+        return {"eligible": False, "conflict": _conflict("EMAIL_CONFLICT", "This email is already associated with an account.")}
     identity_policy = evaluate_create_new_identity(
-        primary_email=attrs.get("primary_email") or "",
+        primary_email=onboarding_email,
         mobile=attrs.get("mobile") or "",
         record_type=Person.RecordType.STAFF,
     )
@@ -60,7 +60,7 @@ def validate_onboarding_request(*, attrs, request):
         "person": {
             "person_id": None,
             "display_name": f"{attrs['first_name']} {attrs['last_name']}".strip(),
-            "primary_email": _email_for_requester(attrs.get("primary_email"), request),
+            "primary_email": _email_for_requester(onboarding_email, request),
             "account_state": "NOT_PROVISIONED",
             "staff_role": None,
             "onboarding_eligibility": "ELIGIBLE_FOR_VALIDATION",
@@ -68,7 +68,7 @@ def validate_onboarding_request(*, attrs, request):
         "user": {
             "user_id": None,
             "account_resolution": "NEW_PENDING_ACCOUNT",
-            "login_email": _email_for_requester(login_email, request),
+            "login_email": _email_for_requester(onboarding_email, request),
             "credentials_preserved": False,
         },
         "requested_role": role_code,
@@ -89,17 +89,17 @@ def submit_onboarding_request(*, attrs, actor_user, request=None):
         raise ValidationError({"person_id": "Existing Person selection is not supported for new Staff onboarding."})
     role_code = attrs["role_code"]
     reason = str(attrs.get("reason") or "").strip()
-    if not reason:
-        raise ValidationError({"reason": "A reason is required for staff onboarding."})
-    login_email = _normalize_invitation_email(attrs.get("login_email") or attrs.get("primary_email"))
-    if not login_email:
-        raise ValidationError({"login_email": "A login email is required."})
+    if role_code == StaffRole.CRM_ADMIN and not reason:
+        raise ValidationError({"reason": "An Administrator onboarding reason is required."})
+    onboarding_email = _normalize_invitation_email(attrs.get("email"))
+    if not onboarding_email:
+        raise ValidationError({"email": "An email address is required."})
     with transaction.atomic():
         role = StaffRole.objects.select_for_update().filter(code=role_code, family=StaffRole.CRM_ROLE_FAMILY, is_active=True).first()
         if role is None:
             raise ValidationError({"role_code": "The requested role is unavailable."})
         existing_identity = evaluate_create_new_identity(
-            primary_email=attrs.get("primary_email") or login_email,
+            primary_email=onboarding_email,
             mobile=attrs.get("mobile") or "",
             record_type=Person.RecordType.STAFF,
         )
@@ -109,20 +109,22 @@ def submit_onboarding_request(*, attrs, actor_user, request=None):
             record_type=Person.RecordType.STAFF,
             first_name=attrs["first_name"].strip(),
             last_name=attrs["last_name"].strip(),
-            primary_email=attrs.get("primary_email") or login_email,
+            primary_email=onboarding_email,
             mobile=attrs.get("mobile") or "",
+            age_range=attrs.get("age_range") or "",
+            gender=attrs.get("gender") or "",
             location=attrs.get("location") or "",
         )
-        email_user = User.objects.select_for_update().filter(email=login_email).first()
+        email_user = User.objects.select_for_update().filter(email=onboarding_email).first()
         if email_user is not None:
-            raise ValidationError({"login_email": "This login email is already associated with another account."})
+            raise ValidationError({"email": "This email is already associated with another account."})
         try:
             user = User.objects.create_user(
-                email=login_email, password=None, person=person, is_active=False,
+                email=onboarding_email, password=None, person=person, is_active=False,
                 account_lifecycle_state=User.AccountLifecycleState.PENDING_ACTIVATION,
             )
         except IntegrityError as error:
-            raise ValidationError({"login_email": "This login email is already associated with another account."}) from error
+            raise ValidationError({"email": "This email is already associated with another account."}) from error
         user.set_unusable_password()
         user.save(update_fields=["password", "is_active", "account_lifecycle_state"])
         if role_code == StaffRole.CRM_ADMIN:

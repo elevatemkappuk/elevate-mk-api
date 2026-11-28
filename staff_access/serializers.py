@@ -7,14 +7,13 @@ from staff_access.models import CapabilityDefinition, CapabilityProposal, StaffR
 class StaffOnboardingValidationSerializer(serializers.Serializer):
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150)
-    primary_email = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
+    email = serializers.EmailField()
     mobile = serializers.CharField(required=False, allow_blank=True, max_length=50)
     location = serializers.CharField(required=False, allow_blank=True, max_length=255)
     age_range = serializers.ChoiceField(required=False, choices=(), allow_blank=True)
     gender = serializers.ChoiceField(required=False, choices=(), allow_blank=True)
-    login_email = serializers.EmailField(required=False, allow_blank=True)
     role_code = serializers.ChoiceField(choices=StaffRole.CANONICAL_ROLES)
-    reason = serializers.CharField(min_length=1, max_length=4000, trim_whitespace=True)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=4000, trim_whitespace=True)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
