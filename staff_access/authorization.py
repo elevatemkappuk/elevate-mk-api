@@ -41,6 +41,7 @@ def is_eligible_staff_superuser(actor):
 def is_active_crm_administrator(actor):
     return bool(
         _is_authenticated_active(actor)
+        and getattr(getattr(actor, "person", None), "record_type", None) == "STAFF"
         and user_has_any_active_staff_role(actor, (StaffRole.CRM_ADMIN,))
     )
 

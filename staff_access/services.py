@@ -10,8 +10,16 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from accounts.models import User
+from accounts.email_change import (
+    email_change_token_digest,
+    email_change_token_matches,
+    generate_email_change_token,
+    invalidate_other_email_change_requests,
+    normalize_login_email,
+)
 from audit.models import AuditEvent
 from audit.services import record_audit_event
+from notifications.email_change import email_change_template_id
 from people.models import Person
 from staff_access.exceptions import FinalCrmAdminProtectionError
 from staff_access.models import (
@@ -27,11 +35,11 @@ from staff_access.models import (
 
 
 def _normalize_invitation_email(email):
-    return str(email or "").strip().lower()
+    return normalize_login_email(email)
 
 
 def _invitation_token_hash(token):
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return email_change_token_digest(token)
 
 
 def _require_staff_role_mutation_actor(actor_user):
@@ -90,7 +98,6 @@ def create_staff_invitation(*, actor_user, email, first_name, last_name, role_co
 def _queue_staff_invitation_email(invitation):
     from django.conf import settings
     from notifications.models import TransactionalEmailJob
-
     return TransactionalEmailJob.objects.create(
         staff_invitation=invitation,
         template_id=settings.BREVO_STAFF_INVITATION_TEMPLATE_ID,
@@ -893,8 +900,8 @@ def request_staff_email_change(*, actor_user, user_id, requested_email, reason, 
         raise ValidationError({"reason": "A reason is required for an administrative email change."})
     from django.conf import settings
     from notifications.models import TransactionalEmailJob
-    verification_template = str(getattr(settings, "BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "") or "").strip()
-    security_template = str(getattr(settings, "BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "") or "").strip()
+    verification_template = email_change_template_id(domain="staff")
+    security_template = email_change_template_id(domain="staff", security=True)
     if not verification_template or not security_template:
         raise ValidationError("Staff email-change notification templates are not configured.")
     target = User.objects.select_related("person").get(pk=user_id)
@@ -972,7 +979,7 @@ def request_staff_email_change(*, actor_user, user_id, requested_email, reason, 
 
 def inspect_staff_email_change(*, request_id, raw_token):
     change = StaffEmailChangeRequest.objects.select_related("user").filter(pk=request_id).first()
-    if change is None or not change.token_hash or change.verified_at or change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now() or not secrets.compare_digest(change.token_hash, _invitation_token_hash(raw_token)):
+    if change is None or change.verified_at or change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now() or not email_change_token_matches(change.token_hash, raw_token):
         raise ValidationError("This email change request is invalid or has expired.")
     return {"usable": True, "expires_at": change.expires_at, "requested_email": change.requested_email}
 
@@ -1012,7 +1019,7 @@ def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
             or change.superseded_at is not None
             or change.expires_at <= timezone.now()
             or not change.token_hash
-            or not secrets.compare_digest(change.token_hash, _invitation_token_hash(raw_token))
+            or not email_change_token_matches(change.token_hash, raw_token)
         ):
             raise ValidationError("This email change request is invalid or has expired.")
         user = User.objects.select_for_update().select_related("person").get(pk=change.user_id)
@@ -1025,6 +1032,11 @@ def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
         previous_email = user.email
         user.email = change.requested_email
         user.save(update_fields=["email"])
+        invalidate_other_email_change_requests(
+            user_id=user.pk,
+            exclude_kind="staff",
+            exclude_id=change.pk,
+        )
         revoke_user_credentials(user=user, reason="staff_email_changed", actor_user=authenticated_user)
         change.verified_at = timezone.now()
         change.save(update_fields=["verified_at", "updated_at"])

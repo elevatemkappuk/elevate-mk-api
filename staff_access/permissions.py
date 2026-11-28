@@ -70,6 +70,9 @@ def record_governance_authorization_failure(*, request, denial_code, operation=N
 def get_active_staff_role_codes_for_user(user):
     if not getattr(user, "is_authenticated", False):
         return []
+    person = getattr(user, "person", None)
+    if getattr(person, "record_type", None) != "STAFF" and not getattr(user, "is_superuser", False):
+        return []
 
     return list(
         StaffRoleAssignment.objects.active()

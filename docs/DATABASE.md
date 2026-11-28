@@ -715,7 +715,7 @@ Purpose:
 | Field | Type | Null / Blank | Default / Automatic | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
-| `record_type` | `CharField(max_length=20)` | not null, `blank=False` | `BUSINESS` | Classification of business-domain versus technical/bootstrap identity |
+| `record_type` | `CharField(max_length=20)` | not null, `blank=False` | `COMMUNITY` | Permanent identity-domain classification: Community, Staff, or Technical |
 | `first_name` | `CharField(max_length=150)` | not null, `blank=False` | none | Required |
 | `last_name` | `CharField(max_length=150)` | not null, `blank=False` | none | Required |
 | `primary_email` | `EmailField` | `null=True`, `blank=True` | none | Optional, not unique |
@@ -732,7 +732,8 @@ Current implementation:
 
 - Default primary key on `id`
 - `record_type` choices:
-  - `BUSINESS`
+  - `COMMUNITY` (`BUSINESS` remains a source-compatibility alias)
+  - `STAFF`
   - `TECHNICAL`
 - No unique constraints beyond the primary key
 - Default model ordering is `last_name`, `first_name`, `id`
@@ -750,12 +751,22 @@ Currently implemented rules:
 - A person name is authoritative for display/name identity.
 - The CRM People directory derives relationship from the optional Membership row rather than storing a relationship column on Person.
 - Directory classification filters use canonical Industry, Interest, Skill, and Tag identifiers; active `PersonTag` state determines current Tag membership.
-- `record_type=BUSINESS` is the default for newly created people.
+- `record_type=COMMUNITY` is the default for newly created people.
+- `COMMUNITY` and `STAFF` are permanent identity boundaries. Supported
+  classification correction cannot convert one into the other or move either
+  identity into `TECHNICAL` as an intermediate state. A `TECHNICAL` identity
+  may still be explicitly corrected into a permanent domain identity through
+  the authorized correction workflow.
+- A person may have separate Community and Staff identities represented by
+  separate `Person` and `User` rows; automatic linking and merging are not
+  performed.
 - `record_type=TECHNICAL` is available for bootstrap or technical identities that still need a `Person`.
 - `record_type` and `archived_at` are independent.
 - `Person` owns the canonical demographic vocabulary. `age_range` records the supplied demographic band and is not an exact age or a value recalculated over time.
 - Membership Form ingestion maps its display labels and safe spacing/dash variants to Person's canonical demographic values. Unsupported nonblank values remain uncommitted staging evidence and make the import row invalid.
-- `record_type` does not determine whether a person has a `User`, future `Membership`, or `StaffRoleAssignment`.
+- `Membership` is restricted to Community People, and ordinary Staff roles are
+  restricted to Staff People. Classification remains distinct from the
+  authorization or Membership grant itself.
 - No hard-delete behavior is implemented at the application level.
 - Archiving is represented only by the optional `archived_at` field. No automatic archive workflow exists.
 
@@ -1709,3 +1720,8 @@ but not applied. The request is additive and does not rewrite existing
 `User.email` or `Person.primary_email` values. Completion updates only
 `User.email` after authenticated ownership and collision checks, under a row
 lock; the raw verification token is never stored.
+
+Shared token primitives live in `accounts.email_change`; they do not introduce
+a polymorphic request table. Staff and Community request rows remain
+domain-owned, while completion invalidates incompatible pending requests for
+the same User and cancels their queued verification jobs.

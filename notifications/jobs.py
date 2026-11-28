@@ -14,7 +14,12 @@ from django.utils import timezone
 from community.models import CommunityAccountInvitation, CommunityEmailChangeRequest
 from staff_access.models import StaffEmailChangeRequest, StaffInvitation
 from community.services import build_community_activation_url, build_community_email_change_verification_url
+from notifications.email_change import (
+    security_template_params,
+    verification_template_params,
+)
 from accounts.views import build_password_reset_url
+from accounts.email_change import email_change_token_digest, generate_email_change_token
 from notifications.exceptions import TransactionalEmailConfigurationError, TransactionalEmailError
 from notifications.models import TransactionalEmailJob
 from notifications.services import send_transactional_email
@@ -173,8 +178,8 @@ def _prepare_send(job_id):
         return None
 
     now = timezone.now()
-    raw_token = secrets.token_urlsafe(32)
-    invitation.token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    raw_token = generate_email_change_token()
+    invitation.token_hash = email_change_token_digest(raw_token)
     invitation.expires_at = now + timedelta(hours=settings.COMMUNITY_ACTIVATION_EXPIRY_HOURS)
     invitation.save(update_fields=["token_hash", "expires_at", "updated_at"])
     return {
@@ -200,18 +205,18 @@ def _prepare_email_change_send(job):
     if not change_request.user.is_active or not change_request.user.has_usable_password():
         _cancel_job(job, "EMAIL_CHANGE_NOT_ELIGIBLE")
         return None
-    raw_token = secrets.token_urlsafe(32)
-    change_request.token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    raw_token = generate_email_change_token()
+    change_request.token_hash = email_change_token_digest(raw_token)
     change_request.save(update_fields=["token_hash", "updated_at"])
     return {
         "recipient_email": job.recipient_email,
         "recipient_name": job.recipient_name,
         "template_id": job.template_id,
-        "template_params": {
-            "first_name": job.first_name,
-            "verification_url": build_community_email_change_verification_url(request=change_request, token=raw_token),
-            "expires_in_minutes": job.expires_in_minutes or 60,
-        },
+        "template_params": verification_template_params(
+            first_name=job.first_name,
+            verification_url=build_community_email_change_verification_url(request=change_request, token=raw_token),
+            expires_at=change_request.expires_at,
+        ),
     }
 
 
@@ -225,7 +230,11 @@ def _prepare_email_change_security_send(job):
         "recipient_email": job.recipient_email,
         "recipient_name": job.recipient_name,
         "template_id": job.template_id,
-        "template_params": {"first_name": job.first_name},
+        "template_params": security_template_params(
+            first_name=job.first_name,
+            change_completed=True,
+            requested_at=change_request.created_at,
+        ),
     }
 
 
@@ -236,7 +245,7 @@ def _prepare_staff_invitation_send(job):
         _cancel_job(job, "STAFF_INVITATION_NOT_CURRENT")
         return None
     raw_token = secrets.token_urlsafe(32)
-    invitation.token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    invitation.token_hash = email_change_token_digest(raw_token)
     invitation.save(update_fields=["token_hash", "updated_at"])
     from staff_access.models import StaffRole
     role = StaffRole.objects.filter(code=(invitation.pending_role_codes or [None])[0]).first()
@@ -260,17 +269,18 @@ def _prepare_staff_email_change_send(job):
         _cancel_job(job, "STAFF_EMAIL_CHANGE_NOT_CURRENT")
         return None
     raw_token = secrets.token_urlsafe(32)
-    change.token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    change.token_hash = email_change_token_digest(raw_token)
     change.save(update_fields=["token_hash", "updated_at"])
     return {
         "recipient_email": job.recipient_email,
         "recipient_name": job.recipient_name,
         "template_id": job.template_id,
-        "template_params": {
-            "first_name": job.first_name,
-            "verification_url": f"{settings.CRM_FRONTEND_URL.rstrip('/')}/staff/email-change/verify/{change.pk}/{raw_token}",
-            "expires_in_hours": job.expires_in_hours,
-        },
+        "template_params": verification_template_params(
+            first_name=job.first_name,
+            verification_url=f"{settings.CRM_FRONTEND_URL.rstrip('/')}/staff/email-change/verify/{change.pk}/{raw_token}",
+            expires_at=change.expires_at,
+            include_legacy_hours=True,
+        ),
     }
 
 
@@ -284,10 +294,11 @@ def _prepare_staff_email_change_security_send(job):
         "recipient_email": job.recipient_email,
         "recipient_name": job.recipient_name,
         "template_id": job.template_id,
-        "template_params": {
-            "first_name": job.first_name,
-            "requested_at": change.created_at.isoformat(),
-        },
+        "template_params": security_template_params(
+            first_name=job.first_name,
+            change_completed=False,
+            requested_at=change.created_at,
+        ),
     }
 
 

@@ -55,7 +55,6 @@ from staff_access.serializers import (
     StaffDirectorySerializer,
     StaffDirectoryDetailSerializer,
     StaffActivitySerializer,
-    StaffOnboardingPersonLookupSerializer,
     StaffOnboardingValidationSerializer,
     StaffOnboardingSubmissionSerializer,
     StaffInvitationInspectionSerializer,
@@ -64,7 +63,7 @@ from staff_access.serializers import (
     StaffAdministratorProposalSerializer,
     StaffAdministratorDecisionSerializer,
 )
-from staff_access.onboarding import search_onboarding_people, validate_onboarding_request, submit_onboarding_request
+from staff_access.onboarding import validate_onboarding_request, submit_onboarding_request
 from staff_access.administrator_governance import (
     create_administrator_proposal,
     approve_administrator_proposal,
@@ -127,16 +126,6 @@ class StaffOnboardingRoleOptionsView(APIView):
                 for role in roles
             ],
         })
-
-
-class StaffOnboardingPersonLookupView(APIView):
-    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
-    permission_classes = [StaffAdminPermission]
-
-    def get(self, request):
-        serializer = StaffOnboardingPersonLookupSerializer(data=request.query_params)
-        serializer.is_valid(raise_exception=True)
-        return Response(search_onboarding_people(query=serializer.validated_data["q"], request=request))
 
 
 class StaffOnboardingValidationView(APIView):

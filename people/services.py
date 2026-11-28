@@ -221,15 +221,16 @@ def evaluate_create_new_identity(
     *,
     primary_email="",
     mobile="",
+    record_type=Person.RecordType.COMMUNITY,
     staff_confirmed_different=False,
     confirm_identity_override=False,
     exclude_person_id=None,
     mobile_only_override=False,
 ):
-    """Apply the CRM identity policy for a proposed separate BUSINESS Person."""
+    """Apply within-domain identity policy for a proposed Person."""
     normalized_email = normalize_email(primary_email)
     normalized_mobile = normalize_mobile(mobile)
-    queryset = Person.objects.business()
+    queryset = Person.objects.filter(record_type=record_type)
     if exclude_person_id is not None:
         queryset = queryset.exclude(pk=exclude_person_id)
 
@@ -300,6 +301,32 @@ def reviewed_create_new_identity_evidence(match_candidates) -> dict | None:
     return {"collision": collision.value, "matched_person_ids": sorted(email_ids | mobile_ids)}
 
 
+def validate_person_classification_transition(*, previous_type, target_type):
+    """Protect permanent Staff/Community identity boundaries.
+
+    Technical identities remain administratively correctable into a domain
+    identity. A classified Community or Staff identity cannot be moved into
+    Technical, because that would allow a later conversion into the other
+    permanent domain.
+    """
+    if previous_type == target_type:
+        return
+    permanent_boundary = {
+        Person.RecordType.COMMUNITY.value,
+        Person.RecordType.STAFF.value,
+    }
+    if previous_type in permanent_boundary and target_type in permanent_boundary:
+        raise ValidationError(
+            "Community and Staff identities cannot be converted into one another. "
+            "Create or reactivate the identity in the correct domain instead."
+        )
+    if previous_type in permanent_boundary and target_type == Person.RecordType.TECHNICAL.value:
+        raise ValidationError(
+            "Community and Staff identities cannot be converted into Technical. "
+            "Create or correct the identity in its permanent domain instead."
+        )
+
+
 def correct_person_classification(*, person_id, target_record_type, actor_user, reason, request=None):
     """Apply the controlled CRM classification correction workflow.
 
@@ -328,6 +355,11 @@ def correct_person_classification(*, person_id, target_record_type, actor_user, 
         previous_type = person.record_type
         if previous_type == target_record_type:
             return person
+
+        validate_person_classification_transition(
+            previous_type=previous_type,
+            target_type=target_record_type,
+        )
 
         if target_record_type in {Person.RecordType.STAFF.value, Person.RecordType.TECHNICAL.value}:
             if Membership.objects.filter(person_id=person.pk).exists():

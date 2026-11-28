@@ -4,14 +4,9 @@ from rest_framework import serializers
 from staff_access.models import CapabilityDefinition, CapabilityProposal, StaffRole, StaffAdministratorProposal
 
 
-class StaffOnboardingPersonLookupSerializer(serializers.Serializer):
-    q = serializers.CharField(min_length=2, max_length=120, trim_whitespace=True)
-
-
 class StaffOnboardingValidationSerializer(serializers.Serializer):
-    person_id = serializers.IntegerField(required=False, min_value=1)
-    first_name = serializers.CharField(required=False, max_length=150)
-    last_name = serializers.CharField(required=False, max_length=150)
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150)
     primary_email = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
     mobile = serializers.CharField(required=False, allow_blank=True, max_length=50)
     location = serializers.CharField(required=False, allow_blank=True, max_length=255)
@@ -32,12 +27,6 @@ class StaffOnboardingValidationSerializer(serializers.Serializer):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
         if unknown_fields:
             raise serializers.ValidationError({field: ["This field is not allowed."] for field in sorted(unknown_fields)})
-        person_id = attrs.get("person_id")
-        has_new_identity = any(attrs.get(field) not in (None, "") for field in ("first_name", "last_name"))
-        if bool(person_id) == has_new_identity:
-            raise serializers.ValidationError("Provide either person_id or a new Person identity, not both.")
-        if not person_id and (not attrs.get("first_name", "").strip() or not attrs.get("last_name", "").strip()):
-            raise serializers.ValidationError({"first_name": "First name and last name are required for a new Person."})
         return attrs
 
 

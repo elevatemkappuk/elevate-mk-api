@@ -97,6 +97,7 @@ from community.services import (
     request_community_email_change,
     CommunityEmailChangeError,
     complete_community_email_change,
+    CommunityEmailChangeAuthenticationError,
     CommunityEmailChangeVerificationError,
 )
 from community.directory import (
@@ -1319,8 +1320,8 @@ class CommunityAccountEmailChangeView(CommunityAuthenticatedAPIView):
 
 
 @method_decorator(csrf_protect, name="dispatch")
-class CommunityAccountEmailChangeVerificationView(APIView):
-    permission_classes = [AllowAny]
+class CommunityAccountEmailChangeVerificationView(CommunityAuthenticatedAPIView):
+    permission_classes = [IsAuthenticated]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "community_account_email_change_verify"
 
@@ -1329,7 +1330,6 @@ class CommunityAccountEmailChangeVerificationView(APIView):
         summary="Verify and complete a Community email change",
         request=CommunityEmailChangeVerificationSerializer,
         responses={200: OpenApiResponse(description="Email address updated."), 400: OpenApiResponse(description="Generic invalid verification response."), 429: OpenApiResponse(description="Too many verification attempts.")},
-        auth=[],
         tags=["Community"],
     )
     def post(self, request):
@@ -1343,15 +1343,20 @@ class CommunityAccountEmailChangeVerificationView(APIView):
             result, changed_user = complete_community_email_change(
                 request_id=serializer.validated_data["request_id"],
                 token=serializer.validated_data["token"],
+                authenticated_user=request.user,
                 request=request,
+            )
+        except CommunityEmailChangeAuthenticationError:
+            return Response(
+                {"code": "EMAIL_CHANGE_AUTHENTICATION_REQUIRED", "detail": "Sign in as the account owner to complete this email change."},
+                status=status.HTTP_403_FORBIDDEN,
             )
         except (CommunityEmailChangeVerificationError, User.DoesNotExist, Person.DoesNotExist):
             return Response(
                 {"code": "EMAIL_CHANGE_VERIFICATION_INVALID", "detail": "We couldn't verify this email change. The link may be invalid or expired."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if getattr(request.user, "is_authenticated", False) and request.user.pk == changed_user.pk:
-            logout(request)
+        logout(request)
         return Response(result, status=status.HTTP_200_OK)
 
 

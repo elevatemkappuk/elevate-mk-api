@@ -13,6 +13,32 @@ invalidation. See [Authentication](AUTHENTICATION.md),
 [Authorization](AUTHORIZATION.md), [GDPR](GDPR.md), [API](API.md), and
 [Database](DATABASE.md) for existing contracts.
 
+## Staff and Community identity boundary
+
+Implementation status: **Implemented**. Verification status: **Pending
+Verification**; automated tests remain deferred until final hardening.
+
+`Person.record_type` is the permanent identity-domain classification. `COMMUNITY`
+and `STAFF` identities cannot be converted into one another through supported
+classification correction, onboarding, registration, Membership creation or
+role assignment paths, including through an intermediate `TECHNICAL` state.
+Staff deactivation preserves the Staff classification, and reactivation reuses
+the existing Staff `Person`/`User` identity. An explicitly managed
+`TECHNICAL` identity may still be corrected into a permanent domain identity.
+
+The same physical individual may have independent Community and Staff
+`Person`/`User` identities. The backend does not automatically link, merge or
+copy contact data between them. Community duplicate detection remains within
+the Community domain, while global normalized `User.email` uniqueness remains
+in force.
+
+Staff authorization still requires an active Staff role assignment; Staff
+classification alone grants no CRM access. Community authorization requires an
+eligible Community identity, active account and active Membership, and rejects
+protected Django technical-account flags and conflicting active CRM Staff
+roles. The approved narrow Django superuser exception remains separate from
+ordinary Staff identity authorization.
+
 ## Status vocabulary
 
 - **Approved** — accepted requirement or architecture decision; not proof of implementation.
@@ -54,10 +80,9 @@ disabled account may retain an active CRM role while its displayed access state
 is unavailable. Staff deactivation remains distinct from global account
 disablement.
 
-## Staff onboarding identity resolution
+## Staff onboarding and identity separation
 
-Implementation status: **Implemented** for source-reviewed lookup and
-validation boundaries. Verification status: **Pending Verification**.
+Implementation status: **Implemented**. Verification status: **Pending Verification**.
 
 The onboarding boundary is restricted to the same active CRM Administrator and
 eligible active Django Superuser policy as Staff Management. Managers, Viewers
@@ -67,11 +92,9 @@ does not grant the general People directory.
 The implemented contracts are:
 
 - `GET /api/v1/staff/onboarding/roles/` — active canonical CRM role options;
-- `GET /api/v1/staff/onboarding/people/?q=<name-or-permitted-contact>` — a
-  bounded privacy-safe Person candidate lookup without a general People count;
-- `POST /api/v1/staff/onboarding/validate/` — validates an existing Person or
-  new identity, login-email collision, account state, staff relationship,
-  duplicate identity signals, requested role and mandatory reason.
+- `POST /api/v1/staff/onboarding/validate/` — validates a new Staff identity,
+  Staff-domain duplicate signals, global login-email collision, requested role
+  and mandatory reason.
 
 Validation is intentionally non-persistent. It reports whether an existing
 User can be reused or a new `PENDING_ACTIVATION` account would be appropriate,
@@ -83,6 +106,14 @@ atomically reuses or creates the Person/User, creates a pending invitation and
 durable `STAFF_INVITATION` email job, and records attribution. Manager and Viewer
 roles create invitations; CRM Administrator submission creates a separately
 approved governance proposal.
+
+New onboarding always creates an independent STAFF Person and a new pending
+User. Existing Person/User identifiers are rejected by both the API serializer
+and service boundary. Staff duplicate warnings are restricted to STAFF records;
+matching Community identity signals do not block separate Staff creation. Global
+normalized `User.email` uniqueness remains cross-domain and privacy-safe.
+Former Staff reactivation reuses the existing Staff identity through its
+dedicated lifecycle workflow rather than new onboarding.
 
 ## Invitation lifecycle
 
@@ -127,7 +158,7 @@ Implementation status: **Implemented**. Verification status: **Pending
 Verification**.
 
 Administrator onboarding through `POST /api/v1/staff/onboarding/` creates an
-`ONBOARD` proposal when `CRM_ADMIN` is selected. It creates or reuses the
+`ONBOARD` proposal when `CRM_ADMIN` is selected. It creates a new STAFF
 Person/User transactionally but does not grant the role or issue an invitation.
 Existing active staff promotion is submitted through
 `POST /api/v1/staff/administrator-proposals/create/` with `PROMOTE_EXISTING`;
@@ -339,10 +370,11 @@ An authorized Administrator can queue a login-email change for an eligible
 active Staff account with a mandatory reason. The operation stores the current
 login email, requested email and reason, and creates two durable jobs: a
 verification message to the requested address and a security notice to the
-current address. The Staff-specific Brevo settings are
-`BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID` and
-`BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID`; both must be configured before
-requests can be created. No Community template ID is reused by this workflow.
+current address. Staff and Community use the shared Brevo settings
+`BREVO_EMAIL_CHANGE_TEMPLATE_ID` and
+`BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID`, effectively defaulting to templates
+`29` and `30`. The legacy Staff-specific settings remain temporary fallbacks
+when the corresponding shared setting is empty.
 
 The verification worker creates the raw token only in memory and sends a URL to
 `/staff/email-change/verify/<request_id>/<token>`. Public inspection validates
@@ -354,9 +386,23 @@ Administrator may cancel a pending request with a reason; superseded and
 cancelled requests invalidate their queued verification work.
 
 Status: **Implemented / Pending Verification**. Automated tests and live
-provider delivery remain deferred until final hardening. The current local
-configuration does not provide either Staff-specific template ID, so the
-workflow fails closed until approved templates are configured.
+provider delivery remain deferred until final hardening. Provider credentials
+and delivery remain deployment concerns.
+
+The shared verification contract is `first_name`, `verification_url`,
+`expiry_label`, and `expires_in_minutes`. Staff also supplies temporary legacy
+`expires_in_hours` data. The shared security contract is `first_name`,
+`change_completed`, and temporary compatibility `requested_at`. Staff sends
+`change_completed=false` at initiation; Community sends `true` only after
+successful completion.
+
+Shared account-security infrastructure now centralizes login-email
+normalization, one-time token generation/digest comparison, and invalidation of
+incompatible pending email-change requests across domain-owned Staff and
+Community request models. The domain models remain separate because Community
+self-service changes have different authorization and Person-contact ownership
+rules. Community and Mobile self-service initiation endpoints are not exposed by
+this implementation.
 
 Authentication compatibility was source-reviewed across the API's CRM and
 Community session boundaries, Django login/password-reset paths, and Mobile
@@ -589,7 +635,6 @@ GET  /api/v1/staff/directory/
 GET  /api/v1/staff/directory/{user_id}/
 GET  /api/v1/staff/directory/{user_id}/activity/
 GET  /api/v1/staff/onboarding/roles/
-GET  /api/v1/staff/onboarding/people/?q={query}
 POST /api/v1/staff/onboarding/validate/
 POST /api/v1/staff/onboarding/
 POST /api/v1/staff/role-change/

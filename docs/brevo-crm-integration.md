@@ -51,8 +51,10 @@ separate from marketing contact synchronization. Community activation and the
 A5.1 verified email-change request use the durable transactional queue and do
 not require marketing consent. The verified email-change email is sent only
 to the requested new address using template ID `29` by default, configured as
-`BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID`. Its exact template parameters are
-`first_name`, `verification_url`, and `expires_in_minutes`. The worker mints
+`BREVO_EMAIL_CHANGE_TEMPLATE_ID` (effective default `29`). Its exact shared
+template parameters are `first_name`, `verification_url`, `expiry_label`, and
+`expires_in_minutes`; Staff also receives temporary `expires_in_hours`
+compatibility data. The worker mints
 the raw token immediately before delivery; only its hash is persisted. No
 synchronous Brevo call is made by the account endpoint, and A5.1 does not
 change the canonical Person/User email or create a marketing sync job.
@@ -62,11 +64,25 @@ then queues the existing `PERSON_EMAIL_MIGRATION` job with immutable previous
 and requested email snapshots. It also queues a separate transactional
 security notification to the previous email address. That notification is
 independent of marketing consent and uses
-`BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` (default `30`). The required template is `Elevate MK — Your
+`BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` (effective default `30`). The required template is `Elevate MK — Your
 Email Address Was Changed`, subject `Your Elevate MK account email was changed`,
-and dynamic parameter `first_name` only. It contains no active verification
+and dynamic parameters `first_name`, `change_completed`, and temporary
+`requested_at`. It contains no active verification
 URL/token or password and should not unnecessarily expose the complete new
 email address. Both operations remain asynchronous.
+
+### Shared email-change template rollout
+
+The effective precedence is the shared setting, then the matching legacy
+domain-specific setting, then the built-in default (`29` for verification and
+`30` for security). Configure the shared settings first and leave legacy values
+in place during the compatibility window. Update template 29 to accept
+`expiry_label` while retaining `expires_in_minutes`; update template 30 to
+accept `change_completed` while retaining `first_name` and accepting legacy
+`requested_at`. Deploy the backend before changing template content, verify
+both domain payloads in a non-production Brevo workspace, then remove legacy
+variables only after queued jobs and delivery have been observed. Rollback is
+safe while the old parameters remain accepted.
 
 Mailchimp is frozen as a rollback/reference provider. `MAILCHIMP` jobs and
 references are not consumed by the automatic Brevo worker, and no new
@@ -221,10 +237,10 @@ Settings are loaded from the backend environment in `config/settings.py`.
 | `MARKETING_SYNC_PROVIDER` | Active marketing provider selector | `BREVO`; unsupported values fail checks/runtime | Web and worker |
 | `BREVO_MARKETING_WEBHOOK_USERNAME` | Inbound webhook Basic Auth username | Empty by default; required to accept webhook traffic | Web process |
 | `BREVO_MARKETING_WEBHOOK_PASSWORD` | Inbound webhook Basic Auth password | Empty by default; required to accept webhook traffic | Web process |
-| `BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID` | Brevo transactional template for verified Community email changes | `29` by default; approved template override only | Transactional email worker |
-| `BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Brevo transactional security notice sent to the previous email after verified completion | `30` by default; approved template override only | Transactional email worker |
-| `BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID` | Staff login-email verification template | Empty by default; approved Staff template required | Transactional email worker |
-| `BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Staff login-email change security notice to the previous address | Empty by default; approved Staff template required | Transactional email worker |
+| `BREVO_EMAIL_CHANGE_TEMPLATE_ID` | Shared Brevo transactional verification template | `29` effective default | Transactional email worker |
+| `BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Shared Brevo security notification template | `30` effective default | Transactional email worker |
+| `BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID` / `BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID` | Temporary domain-specific verification fallbacks | Empty by default; used only when shared setting is empty | Transactional email worker |
+| `BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` / `BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Temporary domain-specific security fallbacks | Empty by default; used only when shared setting is empty | Transactional email worker |
 | `BREVO_SYNC_WORKER_POLL_SECONDS` | Idle worker polling interval | Positive value; default `3.0` seconds | Worker |
 | `BREVO_SYNC_WORKER_BATCH_SIZE` | Maximum jobs claimed per polling batch | Positive value; default `20`, capped at `100` by worker validation | Worker |
 

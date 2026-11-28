@@ -27,7 +27,10 @@ Authentication and staff authorization are separate concerns:
 Current backend rule:
 
 - staff authorization is evaluated from active `StaffRoleAssignment` rows whose linked `StaffRole` is also active
-- `Person.record_type` does not determine staff authorization
+- ordinary CRM Staff access requires the linked `Person` to be classified
+  `STAFF`; Person classification alone never grants CRM authority
+- the separately approved eligible Django superuser exception remains narrow
+  and does not convert the technical identity into a Staff identity
 
 ## Canonical V1 Roles
 Currently implemented canonical roles:
@@ -125,11 +128,19 @@ Current rule:
 Client-provided role claims are not part of the current architecture.
 
 ## Authorization and Person Classification
-Current clarification:
+Current identity boundary:
 
-- CRM role assignment does not determine `Person.record_type`
-- a `CRM_ADMIN` user can be linked to either a `BUSINESS` or `TECHNICAL` person
-- staff access remains evaluated from active `StaffRoleAssignment` data rather than person classification
+- `COMMUNITY` and `STAFF` classifications are permanent domain boundaries
+- Community identities cannot receive ordinary CRM Staff roles
+- Staff identities cannot receive Community access or Memberships
+- classification alone never grants Staff authority; active Staff roles remain
+  required
+- classification correction cannot convert a Community identity into Staff or
+  a Staff identity into Community, including by moving through `TECHNICAL`
+- explicitly managed Technical identities may still be corrected into a
+  permanent domain identity through the authorized correction workflow
+- protected Django technical accounts remain governed by the narrow superuser
+  exception and protected-account safeguards
 
 ## Person Write Lifecycle
 

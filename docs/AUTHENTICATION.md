@@ -25,6 +25,12 @@ Current identity rules:
 - A `User` must have exactly one linked `Person`.
 - `Person` is authoritative for the person's name.
 - `User` does not store `username`, `first_name`, or `last_name`.
+- `Person.record_type=COMMUNITY` and `Person.record_type=STAFF` are permanent
+  identity boundaries. A Community identity is not converted into Staff and a
+  Staff identity is not converted into Community.
+- The same physical individual may have separate Community and Staff
+  `Person`/`User` identities; the application does not automatically link or
+  merge those identities.
 
 ## Authentication Identifier
 Current behavior:
@@ -89,8 +95,16 @@ The backend uses the Brevo Transactional Email API for server-to-server transact
 - `MARKETING_SYNC_PROVIDER` selects the active automatic marketing provider and currently must be `BREVO`
 - `BREVO_MARKETING_WEBHOOK_USERNAME` and `BREVO_MARKETING_WEBHOOK_PASSWORD` authenticate inbound Brevo marketing webhooks; they are separate from `BREVO_API_KEY` and must remain backend-only
 - feature code supplies the Brevo template ID and safe parameter names; template parameters may contain sensitive values and are not logged
+- verified email changes use shared `BREVO_EMAIL_CHANGE_TEMPLATE_ID` and `BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` settings, effectively defaulting to templates `29` and `30`; domain-specific Staff and Community settings are temporary fallbacks when the corresponding shared setting is empty
 - Brevo credentials are backend-only environment configuration and must never be committed, returned by APIs, sent to the frontend, or stored in audit metadata
 - administrative Staff password-reset jobs use the configured template with only the existing `params.reset_url` field; raw tokens are generated in memory by the worker and are never persisted
+
+The shared email-change verification template receives `first_name`,
+`verification_url`, `expiry_label`, and `expires_in_minutes`; Staff additionally
+receives temporary `expires_in_hours` compatibility data. The shared security
+template receives `first_name`, `change_completed`, and temporary `requested_at`
+compatibility data. Staff sends `change_completed=false` when the request is
+initiated, while Community sends `true` after completion.
 
 The Brevo marketing integration reuses `BREVO_API_KEY` and `BREVO_MARKETING_LIST_ID`, but is intentionally separate from `notifications.providers.brevo.BrevoTransactionalEmailProvider`. The inspection command remains read-only; the manual one-Person sync command is the only current marketing mutation path and does not print credentials or raw provider responses.
 
@@ -121,7 +135,9 @@ Membership. Community member endpoints accept either a versioned Django session
 or a mobile JWT whose account generation and device session remain valid. Django
 session requests continue to receive DRF CSRF enforcement for unsafe methods;
 JWT requests use bearer-token authentication instead. Community Users are not
-assigned staff roles and do not gain CRM authorization. Activation attempts use the dedicated
+assigned staff roles and do not gain CRM authorization. Community
+authorization also rejects protected Django technical-account flags and
+conflicting active CRM Staff roles. Activation attempts use the dedicated
 `COMMUNITY_ACTIVATION_THROTTLE_RATE` setting, defaulting to `10/hour`.
 
 The combined `process_background_jobs --watch` worker claims pending
@@ -150,7 +166,8 @@ Current product direction recorded in the codebase:
 - Elevate applications are intended to maintain independent login sessions at this stage
 - shared-login SSO is not currently implemented
 - some bootstrap or technical human accounts may still require a linked `Person`, and those can use `record_type=TECHNICAL`
-- `Person.record_type` does not control authentication; active and valid linked users can still authenticate
+- `Person.record_type` does not replace authentication, but it is an
+  authoritative domain boundary for Community and Staff authorization.
 
 ## Session Isolation Strategy
 Architectural decision:
@@ -546,6 +563,12 @@ tokens and transactional email jobs. Existing active Users retain their
 credentials when accepting staff access. Login-email changes require
 authentication with the existing account and verification at the new address;
 `User.email` remains independent from `Person.primary_email`.
+
+The shared account-security boundary centralizes normalized login-email
+comparison, cryptographically random in-memory verification tokens, constant-
+time digest comparison, and cross-domain invalidation of incompatible pending
+email-change requests. It does not expose Community or Mobile self-service
+email-change initiation in the current contract.
 
 Account disablement, password reset, email change and exceptional recovery must
 invalidate the appropriate sessions and outstanding tokens. The lifecycle foundation now

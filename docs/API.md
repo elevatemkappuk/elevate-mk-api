@@ -282,7 +282,7 @@ These endpoints are separate from the Staff CRM People API. Join, industry looku
 | `GET` | `/api/v1/community/account/` | Authenticated eligible Community member |
 | `POST` | `/api/v1/community/account/password/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `POST` | `/api/v1/community/account/email-change/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
-| `POST` | `/api/v1/community/account/email-change/verify/` | Public-capable; CSRF; scoped throttle; request ID and token required |
+| `POST` | `/api/v1/community/account/email-change/verify/` | Authenticated exact request User; CSRF; scoped throttle; request ID and token required |
 | `PATCH` | `/api/v1/community/account/mobile/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `PATCH` | `/api/v1/community/account/marketing-preference/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `GET` | `/api/v1/community/profile/` | Authenticated eligible Community member |
@@ -301,7 +301,7 @@ These endpoints are separate from the Staff CRM People API. Join, industry looku
 | `PATCH` | `/api/v1/community/posts/{post_id}/replies/{reply_id}/` | Authenticated reply owner; CSRF for session requests |
 | `DELETE` | `/api/v1/community/posts/{post_id}/replies/{reply_id}/` | Authenticated reply owner; CSRF for session requests |
 
-Community Join returns the generic `202 Accepted` representation documented in [Community Platform](community-platform.md). It does not expose CRM identity evidence or create a User account. Successful activation creates the Community User account and establishes the authenticated Community session; activation and password-reset failures remain enumeration-safe.
+Community Join returns the generic `202 Accepted` representation documented in [Community Platform](community-platform.md). It does not expose CRM identity evidence or create a User account. Successful activation creates the Community User account and establishes the authenticated Community session; activation and password-reset failures remain enumeration-safe. Community registration and activation operate only on Community identities and must not convert or reuse a Staff identity.
 
 ### Community Feed V1
 
@@ -404,8 +404,9 @@ Each member has one current request; a later request supersedes the previous
 one while historical rows remain. Only a hash of the raw verification token
 is persisted. The worker mints the raw token immediately before delivery and
 sends only to the requested new email. It uses
-`BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID`, default `29`, with exactly
-`first_name`, `verification_url`, and `expires_in_minutes` parameters. The
+the shared `BREVO_EMAIL_CHANGE_TEMPLATE_ID`, effective default `29`, with
+`first_name`, `verification_url`, `expiry_label`, and `expires_in_minutes`
+parameters. The
 default expiry is 60 minutes via `COMMUNITY_EMAIL_CHANGE_EXPIRY_MINUTES`.
 This security email is independent of marketing preference and is delivered
 asynchronously; no old-email notification is sent at request time, and no
@@ -413,13 +414,15 @@ canonical identity, marketing preference, or Brevo marketing state changes at
 request time.
 
 `POST /api/v1/community/account/email-change/verify/` accepts exactly
-`{"request_id": "<public UUID>", "token": "<raw token>"}` and is callable
-without an authenticated session. It is CSRF-protected and rate-limited by
-`community_account_email_change_verify` (default `10/hour`). A valid current
-request atomically updates both `Person.primary_email` and `User.email`, marks
-the request used, records `COMMUNITY_EMAIL_CHANGED`, and queues the existing
-asynchronous `PERSON_EMAIL_MIGRATION` synchronization job. It also queues a
-durable security notification to the previous email address.
+`{"request_id": "<public UUID>", "token": "<raw token>"}` and requires an
+authenticated session for the exact User associated with the request. It is
+CSRF-protected and rate-limited by `community_account_email_change_verify`
+(default `10/hour`). A valid current request atomically updates both
+`Person.primary_email` and `User.email`, marks the request used, revokes the
+affected User's browser, CRM, mobile and account-security credentials, records
+`COMMUNITY_EMAIL_CHANGED`, and queues the existing asynchronous
+`PERSON_EMAIL_MIGRATION` synchronization job. It also queues a durable security
+notification to the previous email address.
 
 The success response is:
 
@@ -427,14 +430,17 @@ The success response is:
 {"status":"EMAIL_UPDATED","detail":"Your email address has been verified and updated."}
 ```
 
-Malformed, unknown, wrong, expired, superseded, revoked, used, unprepared,
+Malformed, unknown, expired, superseded, revoked, used, unprepared,
 ineligible, stale-snapshot, and collision cases share the generic
-`EMAIL_CHANGE_VERIFICATION_INVALID` response. The endpoint never auto-logs in;
-if the current session belongs to the changed account it is logged out.
-The old-email notification is configured by
+`EMAIL_CHANGE_VERIFICATION_INVALID` response. An unauthenticated request is
+rejected, and an authenticated different User receives the safe
+`EMAIL_CHANGE_AUTHENTICATION_REQUIRED` response without account details. The
+endpoint never auto-logs in; the affected session is logged out after success.
+The old-email notification uses the shared security template setting
 `BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID`, default `30`. Required template: `Elevate MK — Your Email
 Address Was Changed`; subject: `Your Elevate MK account email was changed`;
-dynamic parameter: `first_name` only. It must not contain an active
+dynamic parameters: `first_name`, `change_completed`, and temporary
+`requested_at`. It must not contain an active
 verification URL/token or password and should not unnecessarily expose the
 complete new email address.
 

@@ -122,7 +122,8 @@ class CommunityAccountEmailChangeApiTests(TestCase):
         self.assertEqual(result.status, TransactionalEmailJob.Status.SENT)
         kwargs = send.call_args.kwargs
         self.assertEqual(kwargs["recipient_email"], "second@example.com")
-        self.assertEqual(set(kwargs["template_params"]), {"first_name", "verification_url", "expires_in_minutes"})
+        self.assertEqual(set(kwargs["template_params"]), {"first_name", "verification_url", "expiry_label", "expires_in_minutes"})
+        self.assertEqual(kwargs["template_params"]["expiry_label"], "1 hour")
         self.assertTrue(kwargs["template_params"]["verification_url"].startswith("http://localhost:4201/community/account/verify-email/"))
         second.refresh_from_db()
         self.assertIsNotNone(second.token_hash)
