@@ -3234,8 +3234,8 @@ hardening.
 ## Staff Management API status
 
 The Staff Management API is documented in [STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md).
-Directory/detail routes and the bounded onboarding role, Person lookup and
-validation contracts are implemented in source but remain **Pending
-Verification**. Persisted onboarding submission, invitation, Administrator
-approval, role, lifecycle, account-security and public token routes remain
-planned and must not be presented as available contracts.
+Directory/detail routes, onboarding, invitation, Administrator approval, role,
+lifecycle, account-security and verified login-email routes are implemented in
+source and remain **Pending Verification** until final hardening. Public token
+inspection is non-mutating; login-email completion requires authenticated exact
+target ownership.

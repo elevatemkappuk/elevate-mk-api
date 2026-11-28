@@ -837,10 +837,13 @@ class StaffEmailChangeRequest(models.Model):
         related_name="staff_email_change_requests",
     )
     requested_email = models.EmailField()
+    existing_email = models.EmailField()
+    reason = models.TextField()
     token_hash = models.CharField(max_length=64, null=True, blank=True, unique=True)
     expires_at = models.DateTimeField()
     verified_at = models.DateTimeField(null=True, blank=True)
     superseded_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

@@ -270,6 +270,10 @@ REST_FRAMEWORK = {
         "staff_invitation_issue": "30/hour",
         "staff_invitation_resend": "10/hour",
         "staff_administrative_password_reset": "5/hour",
+        "staff_email_change": "5/hour",
+        "staff_email_change_inspect": "10/hour",
+        "staff_email_change_confirm": "10/hour",
+        "staff_email_change_cancel": "10/hour",
     },
 }
 
@@ -317,6 +321,7 @@ COMMUNITY_FRONTEND_URL = env("COMMUNITY_FRONTEND_URL", default="http://localhost
 BREVO_COMMUNITY_ACTIVATION_TEMPLATE_ID = env("BREVO_COMMUNITY_ACTIVATION_TEMPLATE_ID", default="")
 BREVO_STAFF_INVITATION_TEMPLATE_ID = env("BREVO_STAFF_INVITATION_TEMPLATE_ID", default="")
 BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", default="")
+BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="")
 
 
 def _positive_float_setting(name, default):

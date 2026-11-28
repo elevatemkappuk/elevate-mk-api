@@ -1701,3 +1701,11 @@ complementary role families.
 These are **Implemented / Unverified for persistent deployment** changes. The
 current production/test data has not been reconciled in this documentation
 stage.
+
+`StaffEmailChangeRequest` adds `existing_email`, mandatory administrative
+`reason`, and `cancelled_at` to preserve the login-email workflow's immutable
+recipient snapshot and cancellation state. The associated migration is created
+but not applied. The request is additive and does not rewrite existing
+`User.email` or `Person.primary_email` values. Completion updates only
+`User.email` after authenticated ownership and collision checks, under a row
+lock; the raw verification token is never stored.

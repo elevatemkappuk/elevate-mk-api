@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from audit.models import AuditEvent
 
-from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
+from accounts.authentication import AuthenticatedSessionAuthentication, CRM_SESSION_AUTHENTICATION_CLASSES
 from staff_access.models import (
     CAPABILITY_POLICY_STATE_KEY,
     CapabilityPolicyState,
@@ -39,6 +39,7 @@ from staff_access.permissions import (
 )
 from staff_access.serializers import (
     StaffEmailChangeConfirmSerializer,
+    StaffEmailChangeCancelSerializer,
     StaffEmailChangeRequestSerializer,
     StaffInvitationCreateSerializer,
     StaffInvitationRedeemSerializer,
@@ -85,6 +86,8 @@ from staff_access.services import (
     disable_user_account,
     enable_user_account,
     request_administrative_password_reset,
+    inspect_staff_email_change,
+    cancel_staff_email_change,
 )
 from staff_access.governance import (
     apply_capability_proposal,
@@ -471,8 +474,30 @@ def _staff_detail(user, request):
     row["administrator_proposals"] = list(StaffAdministratorProposal.objects.filter(target_user=user).order_by("-created_at").values(
         "public_id", "operation", "status", "expires_at", "created_at", "decided_at", "effected_at",
     )[:20])
-    active_crm_role = bool(row["crm_role"])
     safe_target = user.pk != request.user.pk and not user.is_staff and not user.is_superuser
+    email_changes = []
+    for change in StaffEmailChangeRequest.objects.filter(user=user).select_related("created_by").order_by("-created_at")[:20]:
+        if change.verified_at:
+            state = "COMPLETED"
+        elif change.cancelled_at:
+            state = "CANCELLED"
+        elif change.superseded_at:
+            state = "SUPERSEDED"
+        elif change.expires_at <= timezone.now():
+            state = "EXPIRED"
+        else:
+            state = "PENDING"
+        email_changes.append({
+            "request_id": change.pk,
+            "requested_email": change.requested_email if user_has_capability(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request=request) else _mask_email(change.requested_email),
+            "status": state,
+            "created_at": change.created_at,
+            "expires_at": change.expires_at,
+            "created_by_id": change.created_by_id,
+            "can_cancel": state == "PENDING" and safe_target,
+        })
+    row["email_change_requests"] = email_changes
+    active_crm_role = bool(row["crm_role"])
     row["can_change_role"] = active_crm_role and safe_target
     row["can_deactivate"] = active_crm_role and safe_target
     row["can_reactivate"] = not active_crm_role and safe_target and user.account_lifecycle_state != User.AccountLifecycleState.DISABLED
@@ -484,6 +509,7 @@ def _staff_detail(user, request):
         and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
         and user.has_usable_password()
     )
+    row["can_change_login_email"] = safe_target and user.person.record_type == Person.RecordType.STAFF and user.account_lifecycle_state == User.AccountLifecycleState.ACTIVE
     return row
 
 
@@ -1305,6 +1331,8 @@ class StaffEmailChangeRequestView(generics.GenericAPIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [IsAuthenticated, StaffAdminPermission]
     serializer_class = StaffEmailChangeRequestSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "staff_email_change"
 
     def post(self, request):
         input_serializer = self.get_serializer(data=request.data)
@@ -1313,15 +1341,33 @@ class StaffEmailChangeRequestView(generics.GenericAPIView):
             change = request_staff_email_change(
                 actor_user=request.user,
                 **input_serializer.validated_data,
+                request=request,
             )
         except (DjangoValidationError, StaffEmailChangeRequest.DoesNotExist) as error:
             raise serializers.ValidationError(getattr(error, "message_dict", error.messages if hasattr(error, "messages") else str(error)))
         return Response({"request_id": change.pk, "expires_at": change.expires_at, "delivery": "queued"}, status=status.HTTP_201_CREATED)
 
 
-class StaffEmailChangeConfirmView(generics.GenericAPIView):
+class StaffEmailChangeInspectView(generics.GenericAPIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "staff_email_change_inspect"
+
+    def get(self, request, request_id, token):
+        try:
+            result = inspect_staff_email_change(request_id=request_id, raw_token=token)
+        except DjangoValidationError:
+            raise serializers.ValidationError({"detail": "This email change request is invalid or has expired."})
+        return Response(result)
+
+
+class StaffEmailChangeConfirmView(generics.GenericAPIView):
+    authentication_classes = (AuthenticatedSessionAuthentication,)
+    permission_classes = [IsAuthenticated]
     serializer_class = StaffEmailChangeConfirmSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "staff_email_change_confirm"
 
     def post(self, request, request_id):
         input_serializer = self.get_serializer(data=request.data)
@@ -1330,10 +1376,28 @@ class StaffEmailChangeConfirmView(generics.GenericAPIView):
             user = confirm_staff_email_change(
                 request_id=request_id,
                 raw_token=input_serializer.validated_data["token"],
+                authenticated_user=request.user,
             )
         except (StaffEmailChangeRequest.DoesNotExist, DjangoValidationError):
             raise serializers.ValidationError({"detail": "This email change request is invalid or has expired."})
         return Response({"detail": "Staff email changed and credentials revoked.", "user_id": user.pk})
+
+
+class StaffEmailChangeCancelView(generics.GenericAPIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [IsAuthenticated, StaffAdminPermission]
+    serializer_class = StaffEmailChangeCancelSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "staff_email_change_cancel"
+
+    def post(self, request, request_id):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            change = cancel_staff_email_change(request_id=request_id, actor_user=request.user, reason=serializer.validated_data["reason"], request=request)
+        except (StaffEmailChangeRequest.DoesNotExist, DjangoValidationError) as error:
+            raise serializers.ValidationError(getattr(error, "message_dict", error.messages if hasattr(error, "messages") else str(error)))
+        return Response({"detail": "Login-email change cancelled.", "request_id": change.pk})
 
 
 class StaffOffboardView(generics.GenericAPIView):

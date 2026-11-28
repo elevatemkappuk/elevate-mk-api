@@ -158,6 +158,8 @@ def _prepare_send(job_id):
         return _prepare_staff_invitation_send(job)
     if job.job_type == TransactionalEmailJob.JobType.STAFF_EMAIL_CHANGE:
         return _prepare_staff_email_change_send(job)
+    if job.job_type == TransactionalEmailJob.JobType.STAFF_EMAIL_CHANGE_SECURITY:
+        return _prepare_staff_email_change_security_send(job)
     if job.job_type == TransactionalEmailJob.JobType.ADMIN_PASSWORD_RESET:
         return _prepare_administrative_password_reset_send(job)
     invitation_id = job.invitation_id
@@ -254,7 +256,7 @@ def _prepare_staff_invitation_send(job):
 def _prepare_staff_email_change_send(job):
     change = StaffEmailChangeRequest.objects.select_for_update().select_related("user__person").get(pk=job.staff_email_change_request_id)
     job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
-    if change.verified_at or change.superseded_at or change.expires_at <= timezone.now():
+    if change.verified_at or change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now() or not change.user.is_active:
         _cancel_job(job, "STAFF_EMAIL_CHANGE_NOT_CURRENT")
         return None
     raw_token = secrets.token_urlsafe(32)
@@ -266,8 +268,25 @@ def _prepare_staff_email_change_send(job):
         "template_id": job.template_id,
         "template_params": {
             "first_name": job.first_name,
-            "verification_url": f"{settings.CRM_FRONTEND_URL.rstrip('/')}/staff/email-change/{change.pk}/{raw_token}",
+            "verification_url": f"{settings.CRM_FRONTEND_URL.rstrip('/')}/staff/email-change/verify/{change.pk}/{raw_token}",
             "expires_in_hours": job.expires_in_hours,
+        },
+    }
+
+
+def _prepare_staff_email_change_security_send(job):
+    change = StaffEmailChangeRequest.objects.select_for_update().select_related("user__person").get(pk=job.staff_email_change_request_id)
+    job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+    if change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now() or not change.user.is_active:
+        _cancel_job(job, "STAFF_EMAIL_CHANGE_NOT_CURRENT")
+        return None
+    return {
+        "recipient_email": job.recipient_email,
+        "recipient_name": job.recipient_name,
+        "template_id": job.template_id,
+        "template_params": {
+            "first_name": job.first_name,
+            "requested_at": change.created_at.isoformat(),
         },
     }
 

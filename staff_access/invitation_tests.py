@@ -176,7 +176,9 @@ class StaffInvitationTests(TestCase):
         self.assertEqual(redeemed.status_code, 200, redeemed.data)
         self.assertTrue(User.objects.filter(email="api.staff@example.com", person__record_type=Person.RecordType.STAFF).exists())
 
-    def test_verified_staff_email_change_updates_person_and_revokes_credentials(self):
+    @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
+    @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "staff-email-security")
+    def test_verified_staff_email_change_updates_login_only_and_revokes_credentials(self, _security_template, _verification_template):
         target = User.objects.create_user(
             email="old.staff@example.com",
             password="Strong-password-123!",
@@ -190,14 +192,15 @@ class StaffInvitationTests(TestCase):
             actor_user=self.actor,
             user_id=target.pk,
             requested_email="new.staff@example.com",
+            reason="Approved operational login-email update.",
         )
         with patch("notifications.jobs.send_transactional_email", return_value=SimpleNamespace(provider_message_id="test-id")) as send:
             process_next_transactional_email_job()
         token = urlparse(send.call_args.kwargs["template_params"]["verification_url"]).path.rstrip("/").split("/")[-1]
-        confirm_staff_email_change(request_id=change.pk, raw_token=token)
+        confirm_staff_email_change(request_id=change.pk, raw_token=token, authenticated_user=target)
         target.refresh_from_db()
         self.assertEqual(target.email, "new.staff@example.com")
-        self.assertEqual(target.person.primary_email, "new.staff@example.com")
+        self.assertEqual(target.person.primary_email, "old.staff@example.com")
         self.assertGreater(target.auth_version, previous_version)
         with self.assertRaises(ValidationError):
-            confirm_staff_email_change(request_id=change.pk, raw_token=token)
+            confirm_staff_email_change(request_id=change.pk, raw_token=token, authenticated_user=target)

@@ -883,47 +883,122 @@ def cancel_staff_invitation(*, invitation, actor_user, reason=""):
     return invitation
 
 
-def request_staff_email_change(*, actor_user, user_id, requested_email, expiry_hours=24):
+def request_staff_email_change(*, actor_user, user_id, requested_email, reason, expiry_hours=24, request=None):
     from accounts.models import User
     from staff_access.authorization import authorize_staff_operation, StaffOperation
 
     requested_email = _normalize_invitation_email(requested_email)
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValidationError({"reason": "A reason is required for an administrative email change."})
+    from django.conf import settings
+    from notifications.models import TransactionalEmailJob
+    verification_template = str(getattr(settings, "BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "") or "").strip()
+    security_template = str(getattr(settings, "BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "") or "").strip()
+    if not verification_template or not security_template:
+        raise ValidationError("Staff email-change notification templates are not configured.")
     target = User.objects.select_related("person").get(pk=user_id)
     authorize_staff_operation(
         actor=actor_user,
         target=target,
         operation=StaffOperation.ADMIN_EMAIL_CHANGE,
+        request=request,
     )
     if target.person.record_type != "STAFF":
         raise ValidationError({"user": "Only STAFF accounts may use the Staff email workflow."})
+    if not target.is_active or target.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+        raise ValidationError({"user": "Only active Staff accounts may use the Staff email workflow."})
+    if requested_email == target.email:
+        raise ValidationError({"email": "The new login email must differ from the current login email."})
     if User.objects.filter(email=requested_email).exclude(pk=target.pk).exists():
         raise ValidationError({"email": "An account already uses this email address."})
     with transaction.atomic():
-        StaffEmailChangeRequest.objects.filter(
-            user=target, verified_at__isnull=True, superseded_at__isnull=True,
-        ).update(superseded_at=timezone.now())
+        locked_target = User.objects.select_for_update().select_related("person").get(pk=target.pk)
+        if User.objects.filter(email=requested_email).exclude(pk=locked_target.pk).exists():
+            raise ValidationError({"email": "An account already uses this email address."})
+        now = timezone.now()
+        previous_requests = StaffEmailChangeRequest.objects.select_for_update().filter(
+            user=locked_target, verified_at__isnull=True, superseded_at__isnull=True,
+        )
+        previous_request_ids = list(previous_requests.values_list("pk", flat=True))
+        previous_requests.update(superseded_at=now, cancelled_at=now)
+        if previous_request_ids:
+            TransactionalEmailJob.objects.filter(
+                staff_email_change_request_id__in=previous_request_ids,
+                status__in=(TransactionalEmailJob.Status.PENDING, TransactionalEmailJob.Status.PROCESSING),
+            ).update(
+                status=TransactionalEmailJob.Status.CANCELLED,
+                completed_at=now,
+                last_error_code="STAFF_EMAIL_CHANGE_SUPERSEDED",
+            )
         change = StaffEmailChangeRequest.objects.create(
-            user=target,
+            user=locked_target,
             requested_email=requested_email,
+            existing_email=locked_target.email,
+            reason=reason,
             token_hash=None,
-            expires_at=timezone.now() + timedelta(hours=expiry_hours),
+            expires_at=now + timedelta(hours=expiry_hours),
             created_by=actor_user,
         )
-        from django.conf import settings
-        from notifications.models import TransactionalEmailJob
         TransactionalEmailJob.objects.create(
             staff_email_change_request=change,
-            template_id=settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID,
+            template_id=verification_template,
             recipient_email=change.requested_email,
-            recipient_name=f"{target.person.first_name} {target.person.last_name}".strip(),
-            first_name=target.person.first_name,
+            recipient_name=f"{locked_target.person.first_name} {locked_target.person.last_name}".strip(),
+            first_name=locked_target.person.first_name,
             expires_in_hours=max(1, expiry_hours),
             job_type=TransactionalEmailJob.JobType.STAFF_EMAIL_CHANGE,
+        )
+        TransactionalEmailJob.objects.create(
+            staff_email_change_request=change,
+            template_id=security_template,
+            recipient_email=change.existing_email,
+            recipient_name=f"{locked_target.person.first_name} {locked_target.person.last_name}".strip(),
+            first_name=locked_target.person.first_name,
+            expires_in_hours=max(1, expiry_hours),
+            job_type=TransactionalEmailJob.JobType.STAFF_EMAIL_CHANGE_SECURITY,
+        )
+        _lifecycle_audit(
+            action=AuditEvent.Action.PERSON_UPDATED,
+            actor_user=actor_user,
+            target_user=locked_target,
+            event_type="STAFF_EMAIL_CHANGE_REQUESTED",
+            reason=reason,
+            metadata={"operation": "ADMINISTRATIVE_LOGIN_EMAIL_CHANGE", "request_id": str(change.pk), "outcome": "QUEUED"},
+            request=request,
         )
     return change
 
 
-def confirm_staff_email_change(*, request_id, raw_token):
+def inspect_staff_email_change(*, request_id, raw_token):
+    change = StaffEmailChangeRequest.objects.select_related("user").filter(pk=request_id).first()
+    if change is None or not change.token_hash or change.verified_at or change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now() or not secrets.compare_digest(change.token_hash, _invitation_token_hash(raw_token)):
+        raise ValidationError("This email change request is invalid or has expired.")
+    return {"usable": True, "expires_at": change.expires_at, "requested_email": change.requested_email}
+
+
+def cancel_staff_email_change(*, request_id, actor_user, reason, request=None):
+    from staff_access.authorization import authorize_staff_operation, StaffOperation
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValidationError({"reason": "A reason is required to cancel an email change."})
+    with transaction.atomic():
+        change = StaffEmailChangeRequest.objects.select_for_update().select_related("user").get(pk=request_id)
+        authorize_staff_operation(actor=actor_user, target=change.user, operation=StaffOperation.ADMIN_EMAIL_CHANGE, request=request)
+        if change.verified_at or change.cancelled_at or change.superseded_at or change.expires_at <= timezone.now():
+            raise ValidationError("This email change request is no longer cancellable.")
+        from notifications.models import TransactionalEmailJob
+        TransactionalEmailJob.objects.filter(
+            staff_email_change_request=change,
+            status__in=(TransactionalEmailJob.Status.PENDING, TransactionalEmailJob.Status.PROCESSING),
+        ).update(status=TransactionalEmailJob.Status.CANCELLED, completed_at=timezone.now(), last_error_code="STAFF_EMAIL_CHANGE_CANCELLED")
+        change.cancelled_at = timezone.now()
+        change.save(update_fields=["cancelled_at", "updated_at"])
+        _lifecycle_audit(action=AuditEvent.Action.PERSON_UPDATED, actor_user=actor_user, target_user=change.user, event_type="STAFF_EMAIL_CHANGE_CANCELLED", reason=reason, metadata={"operation": "ADMINISTRATIVE_LOGIN_EMAIL_CHANGE", "request_id": str(change.pk)}, request=request)
+        return change
+
+
+def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
     from accounts.models import User
     from accounts.revocation import revoke_user_credentials
     from audit.models import AuditEvent
@@ -933,6 +1008,7 @@ def confirm_staff_email_change(*, request_id, raw_token):
         change = StaffEmailChangeRequest.objects.select_for_update().select_related("user").get(pk=request_id)
         if (
             change.verified_at is not None
+            or change.cancelled_at is not None
             or change.superseded_at is not None
             or change.expires_at <= timezone.now()
             or not change.token_hash
@@ -940,23 +1016,25 @@ def confirm_staff_email_change(*, request_id, raw_token):
         ):
             raise ValidationError("This email change request is invalid or has expired.")
         user = User.objects.select_for_update().select_related("person").get(pk=change.user_id)
+        if authenticated_user is None or authenticated_user.pk != user.pk:
+            raise ValidationError("The authenticated account does not match this email change request.")
+        if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE or user.email != change.existing_email:
+            raise ValidationError("This email change request is no longer valid for the account.")
         if User.objects.filter(email=change.requested_email).exclude(pk=user.pk).exists():
             raise ValidationError({"email": "An account already uses this email address."})
         previous_email = user.email
         user.email = change.requested_email
-        user.person.primary_email = change.requested_email
-        user.person.save(update_fields=["primary_email", "updated_at"])
         user.save(update_fields=["email"])
-        revoke_user_credentials(user=user, reason="staff_email_changed", actor_user=change.created_by)
+        revoke_user_credentials(user=user, reason="staff_email_changed", actor_user=authenticated_user)
         change.verified_at = timezone.now()
         change.save(update_fields=["verified_at", "updated_at"])
         record_audit_event(
             action=AuditEvent.Action.PERSON_UPDATED,
-            actor_user=change.created_by,
-            entity_type="Person",
-            entity_id=user.person_id,
-            changes={"primary_email": {"from": previous_email, "to": user.email}},
-            metadata={"source": "STAFF_EMAIL_VERIFICATION"},
+            actor_user=authenticated_user,
+            entity_type="User",
+            entity_id=user.pk,
+            changes={"login_email": {"from": previous_email, "to": user.email}},
+            metadata={"source": "STAFF_EMAIL_VERIFICATION", "operation": "ADMINISTRATIVE_LOGIN_EMAIL_CHANGE", "request_id": str(change.pk)},
         )
         return user
 

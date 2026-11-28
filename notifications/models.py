@@ -12,6 +12,7 @@ class TransactionalEmailJob(models.Model):
         STAFF_INVITATION = "STAFF_INVITATION", "Staff invitation"
         STAFF_EMAIL_CHANGE = "STAFF_EMAIL_CHANGE", "Staff email change verification"
         ADMIN_PASSWORD_RESET = "ADMIN_PASSWORD_RESET", "Administrative password reset"
+        STAFF_EMAIL_CHANGE_SECURITY = "STAFF_EMAIL_CHANGE_SECURITY", "Staff email change security notification"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"

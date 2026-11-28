@@ -90,6 +90,7 @@ class StaffDirectoryDetailSerializer(StaffDirectorySerializer):
     role_assignments = serializers.ListField()
     invitations = serializers.ListField()
     administrator_proposals = serializers.ListField()
+    email_change_requests = serializers.ListField()
     can_propose_administrator_promotion = serializers.BooleanField()
     can_change_role = serializers.BooleanField()
     can_deactivate = serializers.BooleanField()
@@ -97,6 +98,7 @@ class StaffDirectoryDetailSerializer(StaffDirectorySerializer):
     can_disable_account = serializers.BooleanField()
     can_enable_account = serializers.BooleanField()
     can_send_password_reset = serializers.BooleanField()
+    can_change_login_email = serializers.BooleanField()
 
 
 class StaffActivitySerializer(serializers.Serializer):
@@ -165,10 +167,15 @@ class StaffAdministratorDecisionSerializer(serializers.Serializer):
 class StaffEmailChangeRequestSerializer(serializers.Serializer):
     user_id = serializers.IntegerField(min_value=1)
     requested_email = serializers.EmailField()
+    reason = serializers.CharField(min_length=1, max_length=4000, trim_whitespace=True)
 
 
 class StaffEmailChangeConfirmSerializer(serializers.Serializer):
     token = serializers.CharField()
+
+
+class StaffEmailChangeCancelSerializer(serializers.Serializer):
+    reason = serializers.CharField(min_length=1, max_length=4000, trim_whitespace=True)
 
 
 class StaffLifecycleSerializer(serializers.Serializer):

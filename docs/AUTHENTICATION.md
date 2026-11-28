@@ -540,7 +540,7 @@ obsolete CRM sessions without revoking unrelated global account, Community or
 Mobile authentication. The new role is evaluated only after the transaction
 commits.
 
-The planned feature reuses Django CRM sessions, `auth_version`,
+The feature reuses Django CRM sessions, `auth_version`,
 `crm_session_version`, Django password validation, existing password-reset
 tokens and transactional email jobs. Existing active Users retain their
 credentials when accepting staff access. Login-email changes require

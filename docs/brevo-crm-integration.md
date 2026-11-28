@@ -223,6 +223,8 @@ Settings are loaded from the backend environment in `config/settings.py`.
 | `BREVO_MARKETING_WEBHOOK_PASSWORD` | Inbound webhook Basic Auth password | Empty by default; required to accept webhook traffic | Web process |
 | `BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID` | Brevo transactional template for verified Community email changes | `29` by default; approved template override only | Transactional email worker |
 | `BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Brevo transactional security notice sent to the previous email after verified completion | `30` by default; approved template override only | Transactional email worker |
+| `BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID` | Staff login-email verification template | Empty by default; approved Staff template required | Transactional email worker |
+| `BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Staff login-email change security notice to the previous address | Empty by default; approved Staff template required | Transactional email worker |
 | `BREVO_SYNC_WORKER_POLL_SECONDS` | Idle worker polling interval | Positive value; default `3.0` seconds | Worker |
 | `BREVO_SYNC_WORKER_BATCH_SIZE` | Maximum jobs claimed per polling batch | Positive value; default `20`, capped at `100` by worker validation | Worker |
 

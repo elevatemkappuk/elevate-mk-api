@@ -333,6 +333,31 @@ hour is rejected. A successful request does not change the password or revoke
 credentials; successful reset completion continues to use the shared public
 confirmation service and credential-revocation path.
 
+### Verified login-email changes
+
+An authorized Administrator can queue a login-email change for an eligible
+active Staff account with a mandatory reason. The operation stores the current
+login email, requested email and reason, and creates two durable jobs: a
+verification message to the requested address and a security notice to the
+current address. The Staff-specific Brevo settings are
+`BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID` and
+`BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID`; both must be configured before
+requests can be created. No Community template ID is reused by this workflow.
+
+The verification worker creates the raw token only in memory and sends a URL to
+`/staff/email-change/verify/<request_id>/<token>`. Public inspection validates
+the token without mutation. Completion requires the account owner to
+authenticate with the existing account and exact target User, then updates only
+`User.email`. `Person.primary_email`, roles, privacy state and Membership remain
+unchanged. Completion revokes credentials and records an audit event. An
+Administrator may cancel a pending request with a reason; superseded and
+cancelled requests invalidate their queued verification work.
+
+Status: **Implemented / Pending Verification**. Automated tests and live
+provider delivery remain deferred until final hardening. The current local
+configuration does not provide either Staff-specific template ID, so the
+workflow fails closed until approved templates are configured.
+
 Authentication compatibility was source-reviewed across the API's CRM and
 Community session boundaries, Django login/password-reset paths, and Mobile
 JWT refresh and credential-revocation paths. This confirms the intended
@@ -533,7 +558,7 @@ The following approved refinements remain explicit implementation requirements:
 - global account disablement retains role assignments but prevents effective access through inactive authentication;
 - approved but unused Administrator proposals remain subject to expiry and invalidation;
 - provider acceptance is not confirmed inbox delivery;
-- exceptional recovery is included in the account-security implementation work;
+- exceptional account recovery remains outside the normal verified login-email workflow;
 - Community and Mobile compatibility must be checked for global authentication changes;
 - Administrator approval queue list/detail contracts are required;
 - login-email change cancellation is required;
