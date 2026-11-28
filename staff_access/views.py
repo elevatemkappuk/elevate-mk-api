@@ -249,7 +249,7 @@ class AdministratorProposalActionView(APIView):
     def post(self, request, proposal_id, action):
         proposal = StaffAdministratorProposal.objects.filter(public_id=proposal_id).first()
         if proposal is None: return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        serializer = StaffAdministratorDecisionSerializer(data=request.data)
+        serializer = StaffAdministratorDecisionSerializer(data=request.data, context={"action": action})
         serializer.is_valid(raise_exception=True)
         try:
             if action == "approve": result = approve_administrator_proposal(proposal=proposal, actor_user=request.user, request=request)
@@ -269,7 +269,12 @@ class StaffInvitationInspectView(APIView):
         serializer = StaffInvitationInspectionSerializer(data=request.query_params)
         serializer.is_valid(raise_exception=True)
         try:
-            return Response(inspect_staff_invitation(**serializer.validated_data))
+            return Response(
+                inspect_staff_invitation(
+                    public_id=serializer.validated_data["invitation"],
+                    raw_token=serializer.validated_data["token"],
+                )
+            )
         except DjangoValidationError:
             raise serializers.ValidationError({"detail": "This invitation is invalid or has expired."})
 
@@ -331,25 +336,53 @@ def _staff_users_queryset():
     ).distinct()
 
 
+def _staff_invitation_for_user(user):
+    return StaffInvitation.objects.filter(
+        Q(target_user=user) | Q(intended_email=user.email),
+    ).order_by("-created_at").first()
+
+
+def _staff_access_state(*, user, assignments, invitation, proposal, now):
+    """Derive the directory state from authoritative lifecycle records."""
+    if user.account_lifecycle_state == User.AccountLifecycleState.DISABLED:
+        return "DISABLED"
+    if assignments:
+        return "ACTIVE"
+    if (
+        proposal
+        and proposal.operation == StaffAdministratorProposal.Operation.ONBOARD
+        and proposal.status == StaffAdministratorProposal.Status.PENDING
+        and proposal.expires_at > now
+    ):
+        return "AWAITING_APPROVAL"
+    if invitation:
+        invitation_state = _staff_invitation_status(invitation, now)
+        if invitation_state == "PENDING":
+            return "PENDING_INVITATION"
+        if invitation_state in {"EXPIRED", "CANCELLED"}:
+            return invitation_state
+    if StaffRoleAssignment.objects.filter(user=user).exists():
+        return "FORMER"
+    return "NO_ACCESS"
+
+
 def _staff_row(user, request):
     assignments = list(
         StaffRoleAssignment.objects.active().select_related("role").filter(user=user).order_by("role__code")
     )
     current_role = assignments[0].role.code if assignments else None
-    invitation = StaffInvitation.objects.filter(
-        intended_email=user.email, accepted_at__isnull=True, revoked_at__isnull=True, superseded_at__isnull=True,
-    ).order_by("-created_at").first()
+    invitation = _staff_invitation_for_user(user)
     proposal = StaffAdministratorProposal.objects.filter(
         target_user=user, status__in=(StaffAdministratorProposal.Status.PENDING, StaffAdministratorProposal.Status.APPROVED),
     ).order_by("-created_at").first()
-    if user.account_lifecycle_state == User.AccountLifecycleState.DISABLED:
-        staff_state = "DISABLED"
-    elif current_role:
-        staff_state = "ACTIVE"
-    elif invitation:
-        staff_state = "PENDING"
-    else:
-        staff_state = "FORMER"
+    now = timezone.now()
+    staff_state = _staff_access_state(
+        user=user,
+        assignments=assignments,
+        invitation=invitation,
+        proposal=proposal,
+        now=now,
+    )
     return {
         "user_id": user.pk,
         "person_id": getattr(user, "person_id", None),
@@ -358,7 +391,7 @@ def _staff_row(user, request):
         "crm_role": current_role,
         "staff_access_state": staff_state,
         "account_state": user.account_lifecycle_state,
-        "invitation_state": ("EXPIRED" if invitation and invitation.expires_at <= timezone.now() else "PENDING") if invitation else None,
+        "invitation_state": _staff_invitation_status(invitation, now) if invitation else None,
         "administrator_approval_state": proposal.status if proposal else None,
         "protected_account": bool(user.is_staff or user.is_superuser),
         "updated_at": getattr(user.person, "updated_at", user.date_joined),
@@ -399,9 +432,7 @@ class StaffDirectoryView(generics.ListAPIView):
         email_search_allowed = bool(request.user.is_superuser) or user_has_capability(
             request.user, CapabilityDefinition.PERSON_CONTACT_READ, request=request,
         )
-        for invitation in StaffInvitation.objects.filter(
-            accepted_at__isnull=True, revoked_at__isnull=True, superseded_at__isnull=True,
-        ).order_by("-created_at"):
+        for invitation in StaffInvitation.objects.filter(accepted_at__isnull=True).order_by("-created_at"):
             if invitation.intended_email in known_emails:
                 continue
             rows.append({
@@ -410,9 +441,9 @@ class StaffDirectoryView(generics.ListAPIView):
                 "display_name": f"{invitation.first_name} {invitation.last_name}".strip(),
                 "login_email": invitation.intended_email if email_search_allowed else _mask_email(invitation.intended_email),
                 "crm_role": (invitation.pending_role_codes or [None])[0],
-                "staff_access_state": "PENDING",
+                "staff_access_state": "PENDING_INVITATION" if _staff_invitation_status(invitation) == "PENDING" else _staff_invitation_status(invitation),
                 "account_state": None,
-                "invitation_state": "EXPIRED" if invitation.expires_at <= timezone.now() else "PENDING",
+                "invitation_state": _staff_invitation_status(invitation),
                 "administrator_approval_state": None,
                 "protected_account": False,
                 "updated_at": invitation.updated_at,

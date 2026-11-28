@@ -152,6 +152,8 @@ class StaffOnboardingValidationTests(TestCase):
         invitation.save(update_fields=["token_hash"])
         result = inspect_staff_invitation(public_id=invitation.public_id, raw_token=raw_token)
         self.assertTrue(result["usable"])
+        self.assertEqual(result["display_name"], "Another Staff")
+        self.assertEqual(result["role_code"], StaffRole.CRM_VIEWER)
         invitation.refresh_from_db()
         self.assertEqual(invitation.token_hash, _invitation_token_hash(raw_token))
 

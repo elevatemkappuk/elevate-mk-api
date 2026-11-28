@@ -103,6 +103,57 @@ class AdministratorProposalTests(TestCase):
         self.assertEqual(proposal.resulting_invitation_id, invitation.pk)
         self.assertEqual(TransactionalEmailJob.objects.get(staff_invitation=invitation).status, TransactionalEmailJob.Status.PENDING)
 
+    def test_approval_preserves_original_reason_without_creating_a_decision_reason(self):
+        proposal = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.ONBOARD,
+            target_user=self.onboard_target,
+            reason="Original appointment justification.",
+        )
+
+        approve_administrator_proposal(proposal=proposal, actor_user=self.approver)
+
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.reason, "Original appointment justification.")
+        self.assertEqual(proposal.decision.reason, "")
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                entity_type="StaffAdministratorProposal",
+                entity_id=str(proposal.public_id),
+                metadata__event_type="STAFF_ADMIN_PROPOSAL_APPROVED",
+                metadata__reason="Original appointment justification.",
+            ).exists()
+        )
+
+    def test_rejection_and_cancellation_require_decision_reasons(self):
+        rejected = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.ONBOARD,
+            target_user=self.onboard_target,
+            reason="Rejection reason test.",
+        )
+        with self.assertRaises(ValidationError):
+            resolve_administrator_proposal(
+                proposal=rejected,
+                actor_user=self.approver,
+                outcome=StaffAdministratorProposal.Status.REJECTED,
+                reason="",
+            )
+
+        cancelled = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.REACTIVATE,
+            target_user=self.onboard_target,
+            reason="Cancellation reason test.",
+        )
+        with self.assertRaises(ValidationError):
+            resolve_administrator_proposal(
+                proposal=cancelled,
+                actor_user=self.proposer,
+                outcome=StaffAdministratorProposal.Status.CANCELLED,
+                reason="   ",
+            )
+
     def test_consumption_requires_exact_approved_operation(self):
         proposal = create_administrator_proposal(
             actor_user=self.proposer,

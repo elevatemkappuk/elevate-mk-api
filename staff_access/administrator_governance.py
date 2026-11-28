@@ -199,7 +199,7 @@ def approve_administrator_proposal(*, proposal, actor_user, request=None):
         proposal.status = StaffAdministratorProposal.Status.APPROVED
         proposal.save(update_fields=["approved_by", "decided_at", "status"])
         StaffAdministratorProposalDecision.objects.create(
-            proposal=proposal, outcome=proposal.status, decided_by=actor_user, reason=proposal.reason
+            proposal=proposal, outcome=proposal.status, decided_by=actor_user, reason=""
         )
         if proposal.operation in (StaffAdministratorProposal.Operation.ONBOARD, StaffAdministratorProposal.Operation.REACTIVATE):
             from django.conf import settings

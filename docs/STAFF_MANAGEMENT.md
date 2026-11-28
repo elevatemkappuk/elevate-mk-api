@@ -293,7 +293,11 @@ Proposals expire after 30 days, matching the existing privacy-governance
 proposal convention. Expiry is enforced at approval time. Only an active
 operational CRM Administrator or eligible active Django Superuser may propose
 or approve; proposer and approver must be different Users, and the approver
-cannot be the target. Existing active Manager/Viewer promotion is approved and
+cannot be the target. The original proposal reason is mandatory and immutable.
+Approval does not require a second decision reason; its immutable decision
+record retains an empty decision-reason field while the original proposal
+reason remains authoritative. Rejection and proposer cancellation require a
+non-blank decision reason. Existing active Manager/Viewer promotion is approved and
 effected atomically, preserving the prior assignment, invalidating the target
 CRM session generation and recording mandatory audit events. New onboarding
 and former-staff reactivation can be approved but are not effected until their
@@ -477,7 +481,10 @@ Staff Management V1 preserves these approved requirements:
 11. Login-email changes require verification and preserve Person-email independence.
 12. Authorized administrators may initiate password recovery without seeing credentials.
 13. Django technical accounts are protected from ordinary CRM mutations.
-14. The directory covers active, former, pending, expired, cancelled and disabled states.
+14. The directory derives Active, Awaiting approval, Pending invitation, Expired invitation,
+    Cancelled invitation, Former staff, No active access and Disabled states from the
+    proposal, invitation, role-assignment and account-lifecycle records; account state
+    remains a separate field.
 15. Delivery failure preserves onboarding records and supports safe resend.
 16. Staff lifecycle operations use immutable, privacy-safe audit history.
 17. Privacy capability management remains within Privacy Administration.
@@ -563,7 +570,9 @@ Lifecycle summary:
 Invitation: PENDING -> SENT/DELIVERY_UNCERTAIN -> ACCEPTED
                       \-> CANCELLED or EXPIRED
 
-Staff access: NO_ACCESS -> PENDING_INVITATION -> ACTIVE
+Staff access: NO_ACCESS -> AWAITING_APPROVAL -> PENDING_INVITATION -> ACTIVE
+              NO_ACCESS -> PENDING_INVITATION -> ACTIVE
+              PENDING_INVITATION -> EXPIRED/CANCELLED
               ACTIVE -> DEACTIVATED -> PENDING_REACTIVATION -> ACTIVE
 
 User account: ACTIVE <-> DISABLED

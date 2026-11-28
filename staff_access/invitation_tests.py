@@ -1,5 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from django.utils import timezone
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -11,12 +13,14 @@ from staff_access.models import StaffEmailChangeRequest, StaffInvitation, StaffR
 from staff_access.services import (
     confirm_staff_email_change,
     create_staff_invitation,
+    _invitation_token_hash,
     redeem_staff_invitation,
     request_staff_email_change,
     update_pending_staff_invitation_roles,
     offboard_staff_user,
     reactivate_staff_user,
 )
+from staff_access.views import _staff_access_state
 from notifications.jobs import process_next_transactional_email_job
 
 
@@ -176,6 +180,62 @@ class StaffInvitationTests(TestCase):
         self.assertEqual(redeemed.status_code, 200, redeemed.data)
         self.assertTrue(User.objects.filter(email="api.staff@example.com", person__record_type=Person.RecordType.STAFF).exists())
 
+    def test_public_inspection_endpoint_maps_query_parameters_to_service_contract(self):
+        invitation = create_staff_invitation(
+            actor_user=self.actor,
+            email="inspect-endpoint@example.com",
+            first_name="Inspect",
+            last_name="Endpoint",
+            role_codes=[StaffRole.CRM_VIEWER],
+            reason="Public inspection endpoint coverage.",
+        )
+        raw_token = "public-inspection-token-123456789"
+        invitation.token_hash = _invitation_token_hash(raw_token)
+        invitation.save(update_fields=["token_hash"])
+
+        response = self.client.get(
+            "/api/v1/staff/invitations/inspect/",
+            {"invitation": str(invitation.public_id), "token": raw_token},
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["usable"])
+        self.assertEqual(response.data["display_name"], "Inspect Endpoint")
+        self.assertEqual(response.data["login_email"], "inspect-endpoint@example.com")
+        self.assertEqual(response.data["role_code"], StaffRole.CRM_VIEWER)
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.token_hash, _invitation_token_hash(raw_token))
+
+    def test_public_acceptance_endpoint_passes_invitation_credentials_to_redeem_service(self):
+        invitation = create_staff_invitation(
+            actor_user=self.actor,
+            email="accept-endpoint@example.com",
+            first_name="Accept",
+            last_name="Endpoint",
+            role_codes=[StaffRole.CRM_VIEWER],
+            reason="Public acceptance endpoint coverage.",
+        )
+        raw_token = "public-acceptance-token-123456789"
+        invitation.token_hash = _invitation_token_hash(raw_token)
+        invitation.save(update_fields=["token_hash"])
+
+        response = self.client.post(
+            "/api/v1/staff/invitations/accept/",
+            {
+                "invitation": str(invitation.public_id),
+                "token": raw_token,
+                "password": "Strong-password-123!",
+                "confirm_password": "Strong-password-123!",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        invitation.refresh_from_db()
+        self.assertIsNotNone(invitation.accepted_at)
+        self.assertIsNone(invitation.token_hash)
+        self.assertTrue(User.objects.get(email="accept-endpoint@example.com").check_password("Strong-password-123!"))
+
     def test_staff_invitation_directory_projects_safe_lifecycle_fields(self):
         invitation = create_staff_invitation(
             actor_user=self.actor,
@@ -198,6 +258,41 @@ class StaffInvitationTests(TestCase):
         self.assertNotIn("verification_url", row)
         self.assertTrue(row["can_resend"])
         self.assertTrue(row["can_cancel"])
+
+    def test_staff_directory_derives_pending_and_historical_invitation_states(self):
+        user = SimpleNamespace(account_lifecycle_state=User.AccountLifecycleState.ACTIVE, pk=999)
+        now = timezone.now()
+        pending_proposal = SimpleNamespace(
+            operation="ONBOARD", status="PENDING", expires_at=now + timedelta(hours=1),
+        )
+        self.assertEqual(
+            _staff_access_state(user=user, assignments=[], invitation=None, proposal=pending_proposal, now=now),
+            "AWAITING_APPROVAL",
+        )
+
+        pending_invitation = SimpleNamespace(
+            accepted_at=None, revoked_at=None, superseded_at=None, expires_at=now + timedelta(hours=1),
+        )
+        self.assertEqual(
+            _staff_access_state(user=user, assignments=[], invitation=pending_invitation, proposal=None, now=now),
+            "PENDING_INVITATION",
+        )
+
+        expired_invitation = SimpleNamespace(
+            accepted_at=None, revoked_at=None, superseded_at=None, expires_at=now - timedelta(seconds=1),
+        )
+        self.assertEqual(
+            _staff_access_state(user=user, assignments=[], invitation=expired_invitation, proposal=None, now=now),
+            "EXPIRED",
+        )
+
+        cancelled_invitation = SimpleNamespace(
+            accepted_at=None, revoked_at=now, superseded_at=None, expires_at=now + timedelta(hours=1),
+        )
+        self.assertEqual(
+            _staff_access_state(user=user, assignments=[], invitation=cancelled_invitation, proposal=None, now=now),
+            "CANCELLED",
+        )
 
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "staff-email-security")

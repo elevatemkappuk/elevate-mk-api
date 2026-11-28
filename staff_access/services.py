@@ -1052,15 +1052,23 @@ def confirm_staff_email_change(*, request_id, raw_token, authenticated_user):
 
 
 def inspect_staff_invitation(*, public_id, raw_token):
-    invitation = StaffInvitation.objects.select_related("target_user").filter(public_id=public_id).first()
+    invitation = StaffInvitation.objects.select_related("target_user__person").filter(public_id=public_id).first()
     if invitation is None or invitation.accepted_at or invitation.revoked_at or invitation.superseded_at or invitation.expires_at <= timezone.now() or not invitation.token_hash or not secrets.compare_digest(invitation.token_hash, _invitation_token_hash(raw_token)):
         raise ValidationError("This Staff invitation is invalid or has expired.")
     target = invitation.target_user
     existing_account = bool(target and target.is_active)
+    display_name = (
+        target.get_full_name()
+        if target is not None and getattr(target, "person", None) is not None
+        else f"{invitation.first_name} {invitation.last_name}".strip()
+    )
+    role = invitation.pending_role_codes[0] if len(invitation.pending_role_codes) == 1 else None
     return {
         "usable": True,
         "existing_account": existing_account,
-        "role_code": invitation.pending_role_codes[0] if len(invitation.pending_role_codes) == 1 else None,
+        "display_name": display_name,
+        "login_email": target.email if target is not None else None,
+        "role_code": role,
         "expires_at": invitation.expires_at,
     }
 

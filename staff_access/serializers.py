@@ -52,7 +52,14 @@ class StaffDirectoryQuerySerializer(serializers.Serializer):
     q = serializers.CharField(required=False, allow_blank=True, max_length=120)
     role = serializers.ChoiceField(required=False, choices=StaffRole.CANONICAL_ROLES)
     staff_state = serializers.ChoiceField(required=False, choices=[
-        ("ACTIVE", "Active"), ("FORMER", "Former"), ("PENDING", "Pending"), ("DISABLED", "Disabled"),
+        ("ACTIVE", "Active"),
+        ("AWAITING_APPROVAL", "Awaiting approval"),
+        ("PENDING_INVITATION", "Pending invitation"),
+        ("EXPIRED", "Expired invitation"),
+        ("CANCELLED", "Cancelled invitation"),
+        ("FORMER", "Former staff"),
+        ("NO_ACCESS", "No active access"),
+        ("DISABLED", "Disabled"),
     ])
     account_state = serializers.ChoiceField(required=False, choices=[("ACTIVE", "Active"), ("DISABLED", "Disabled"), ("PENDING_ACTIVATION", "Pending activation")])
     ordering = serializers.ChoiceField(required=False, choices=[("name", "Name"), ("-name", "Name descending"), ("updated_at", "Updated"), ("-updated_at", "Updated descending")])
@@ -176,7 +183,12 @@ class StaffAdministratorProposalSerializer(serializers.Serializer):
 
 
 class StaffAdministratorDecisionSerializer(serializers.Serializer):
-    reason = serializers.CharField(required=False, max_length=4000, trim_whitespace=True)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=4000, trim_whitespace=True)
+
+    def validate(self, attrs):
+        if self.context.get("action") in ("reject", "cancel") and not attrs.get("reason", "").strip():
+            raise serializers.ValidationError({"reason": "This field may not be blank."})
+        return attrs
 
 
 class StaffEmailChangeRequestSerializer(serializers.Serializer):
