@@ -140,6 +140,16 @@ cancellation revokes the invitation without deleting Person/User identity.
 Both require a reason and preserve historical records. Delivery status is kept
 separate from acceptance and is exposed only as safe queue/provider state.
 
+`GET /api/v1/staff/invitations/` provides the permission-aware paginated Staff
+invitation directory. It supports Staff name search, permitted email search,
+requested-role, invitation-status and delivery-status filters. Login email is
+masked unless the existing contact-read capability permits disclosure, and
+restricted email values are not searchable. The response includes lifecycle
+dates, safe delivery state and backend-derived `can_resend`/`can_cancel` flags;
+tokens, digests, verification URLs and provider details are never returned.
+The historical `POST /api/v1/staff/invitations/` creation contract remains
+backward compatible; GET is the read-only directory projection.
+
 The Brevo template setting is `BREVO_STAFF_INVITATION_TEMPLATE_ID` (ID `36`).
 The worker maps exactly `first_name`, `role_name`, `invitation_url` and
 `expires_at`; the URL is generated from configured `CRM_FRONTEND_URL` at the
@@ -658,6 +668,7 @@ with runtime verification pending:
 GET  /api/v1/staff/directory/
 GET  /api/v1/staff/directory/{user_id}/
 GET  /api/v1/staff/directory/{user_id}/activity/
+GET  /api/v1/staff/invitations/
 GET  /api/v1/staff/onboarding/roles/
 POST /api/v1/staff/onboarding/validate/
 POST /api/v1/staff/onboarding/

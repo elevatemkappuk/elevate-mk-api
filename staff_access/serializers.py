@@ -73,6 +73,32 @@ class StaffDirectorySerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField(allow_null=True)
 
 
+class StaffInvitationDirectoryQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    role = serializers.ChoiceField(required=False, choices=StaffRole.CANONICAL_ROLES)
+    status = serializers.ChoiceField(required=False, choices=[
+        ("PENDING", "Pending"), ("ACCEPTED", "Accepted"), ("EXPIRED", "Expired"),
+        ("CANCELLED", "Cancelled"), ("SUPERSEDED", "Superseded"),
+    ])
+    delivery_status = serializers.CharField(required=False, allow_blank=True, max_length=32)
+    page_size = serializers.IntegerField(required=False, min_value=1, max_value=100)
+
+
+class StaffInvitationDirectorySerializer(serializers.Serializer):
+    public_id = serializers.UUIDField()
+    target_user_id = serializers.IntegerField(allow_null=True)
+    display_name = serializers.CharField()
+    login_email = serializers.CharField(allow_null=True)
+    requested_role = serializers.CharField(allow_null=True)
+    status = serializers.CharField()
+    delivery_status = serializers.CharField(allow_null=True)
+    created_at = serializers.DateTimeField()
+    expires_at = serializers.DateTimeField()
+    accepted_at = serializers.DateTimeField(allow_null=True)
+    can_resend = serializers.BooleanField()
+    can_cancel = serializers.BooleanField()
+
+
 class StaffDirectoryDetailSerializer(StaffDirectorySerializer):
     person = serializers.DictField(allow_null=True)
     role_assignments = serializers.ListField()

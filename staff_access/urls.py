@@ -2,7 +2,7 @@ from django.urls import path
 
 from staff_access.views import (
     StaffInvitationCancelView,
-    StaffInvitationCreateView,
+    StaffInvitationDirectoryView,
     StaffInvitationRedeemView,
     StaffInvitationResendView,
     StaffInvitationRoleUpdateView,
@@ -62,7 +62,7 @@ urlpatterns = [
     path("staff/governance/proposals/<uuid:proposal_id>/<str:action>/", GovernanceProposalActionView.as_view(), name="staff-governance-proposal-action"),
     path("staff/governance/history/<str:history_type>/", GovernanceHistoryView.as_view(), name="staff-governance-history"),
     path("staff/governance/superuser-actions/", GovernanceSuperuserActionView.as_view(), name="staff-governance-superuser-action"),
-    path("staff/invitations/", StaffInvitationCreateView.as_view(), name="staff-invitation-create"),
+    path("staff/invitations/", StaffInvitationDirectoryView.as_view(), name="staff-invitation-directory"),
     path("staff/invitations/<uuid:invitation_id>/cancel/", StaffInvitationCancelView.as_view(), name="staff-invitation-cancel"),
     path("staff/invitations/<uuid:invitation_id>/resend/", StaffInvitationResendView.as_view(), name="staff-invitation-resend"),
     path("staff/invitations/<uuid:invitation_id>/roles/", StaffInvitationRoleUpdateView.as_view(), name="staff-invitation-role-update"),

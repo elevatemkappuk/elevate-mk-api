@@ -176,6 +176,29 @@ class StaffInvitationTests(TestCase):
         self.assertEqual(redeemed.status_code, 200, redeemed.data)
         self.assertTrue(User.objects.filter(email="api.staff@example.com", person__record_type=Person.RecordType.STAFF).exists())
 
+    def test_staff_invitation_directory_projects_safe_lifecycle_fields(self):
+        invitation = create_staff_invitation(
+            actor_user=self.actor,
+            email="directory@example.com",
+            first_name="Directory",
+            last_name="Staff",
+            role_codes=[StaffRole.CRM_VIEWER],
+            reason="Directory projection coverage.",
+        )
+        self.client.force_authenticate(self.actor)
+        response = self.client.get("/api/v1/staff/invitations/", {"status": "PENDING", "page_size": 10})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["count"], 1)
+        row = response.data["results"][0]
+        self.assertEqual(row["public_id"], str(invitation.public_id))
+        self.assertEqual(row["requested_role"], StaffRole.CRM_VIEWER)
+        self.assertEqual(row["status"], "PENDING")
+        self.assertIn("delivery_status", row)
+        self.assertNotIn("token_hash", row)
+        self.assertNotIn("verification_url", row)
+        self.assertTrue(row["can_resend"])
+        self.assertTrue(row["can_cancel"])
+
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", "staff-email-verification")
     @patch("django.conf.settings.BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", "staff-email-security")
     def test_verified_staff_email_change_updates_login_only_and_revokes_credentials(self, _security_template, _verification_template):

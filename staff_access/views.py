@@ -57,6 +57,8 @@ from staff_access.serializers import (
     CapabilityProposalDecisionSerializer,
     StaffDirectoryQuerySerializer,
     StaffDirectorySerializer,
+    StaffInvitationDirectoryQuerySerializer,
+    StaffInvitationDirectorySerializer,
     StaffDirectoryDetailSerializer,
     StaffRolePreviewSerializer,
     StaffActivitySerializer,
@@ -430,6 +432,109 @@ class StaffDirectoryView(generics.ListAPIView):
         page = paginator.paginate_queryset(rows, request, view=self)
         serializer = StaffDirectorySerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
+
+
+def _staff_invitation_status(invitation, now=None):
+    now = now or timezone.now()
+    if invitation.accepted_at:
+        return "ACCEPTED"
+    if invitation.revoked_at:
+        return "CANCELLED"
+    if invitation.superseded_at:
+        return "SUPERSEDED"
+    if invitation.expires_at <= now:
+        return "EXPIRED"
+    return "PENDING"
+
+
+def _staff_invitation_actions(invitation, actor):
+    actionable = not any((invitation.accepted_at, invitation.revoked_at, invitation.superseded_at))
+    protected_target = bool(
+        invitation.target_user_id
+        and (
+            invitation.target_user_id == actor.pk
+            or invitation.target_user.is_staff
+            or invitation.target_user.is_superuser
+        )
+    )
+    return actionable and not protected_target, actionable and not protected_target
+
+
+def _staff_invitation_row(invitation, request, now=None):
+    can_disclose_email = bool(
+        request.user.is_superuser
+        or user_has_capability(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request=request)
+    )
+    target = invitation.target_user
+    person = getattr(target, "person", None) if target else None
+    display_name = (
+        f"{person.first_name} {person.last_name}".strip()
+        if person else f"{invitation.first_name} {invitation.last_name}".strip()
+    )
+    try:
+        delivery_job = invitation.transactional_email_job
+    except TransactionalEmailJob.DoesNotExist:
+        delivery_job = None
+    can_resend, can_cancel = _staff_invitation_actions(invitation, request.user)
+    return {
+        "public_id": invitation.public_id,
+        "target_user_id": invitation.target_user_id,
+        "display_name": display_name,
+        "login_email": invitation.intended_email if can_disclose_email else _mask_email(invitation.intended_email),
+        "requested_role": (invitation.pending_role_codes or [None])[0],
+        "status": _staff_invitation_status(invitation, now),
+        "delivery_status": delivery_job.status if delivery_job else None,
+        "created_at": invitation.created_at,
+        "expires_at": invitation.expires_at,
+        "accepted_at": invitation.accepted_at,
+        "can_resend": can_resend,
+        "can_cancel": can_cancel,
+    }
+
+
+class StaffInvitationDirectoryView(generics.GenericAPIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [StaffAdminPermission]
+    pagination_class = StaffDirectoryPagination
+
+    def get(self, request):
+        params = StaffInvitationDirectoryQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        query = params.validated_data
+        can_search_email = bool(
+            request.user.is_superuser
+            or user_has_capability(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request=request)
+        )
+        queryset = StaffInvitation.objects.select_related("target_user__person").prefetch_related("transactional_email_job").order_by("-created_at", "-pk")
+        search = query.get("q", "").strip()
+        if search:
+            name_query = Q(first_name__icontains=search) | Q(last_name__icontains=search)
+            if can_search_email:
+                name_query |= Q(intended_email__icontains=search)
+            queryset = queryset.filter(name_query)
+        if query.get("role"):
+            queryset = queryset.filter(pending_role_codes__contains=[query["role"]])
+        if query.get("delivery_status"):
+            queryset = queryset.filter(transactional_email_job__status=query["delivery_status"])
+        now = timezone.now()
+        rows = [_staff_invitation_row(invitation, request, now) for invitation in queryset]
+        if query.get("status"):
+            rows = [row for row in rows if row["status"] == query["status"]]
+        if query.get("delivery_status"):
+            rows = [row for row in rows if row["delivery_status"] == query["delivery_status"]]
+        paginator = self.pagination_class()
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response(StaffInvitationDirectorySerializer(page, many=True).data)
+
+    def post(self, request):
+        # Preserve the historical create endpoint while GET serves the directory.
+        input_serializer = StaffInvitationCreateSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        try:
+            invitation = create_staff_invitation(actor_user=request.user, **input_serializer.validated_data)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.message_dict if hasattr(error, "message_dict") else error.messages)
+        return Response(invitation_response(invitation), status=status.HTTP_201_CREATED)
 
 
 def _staff_detail(user, request):
