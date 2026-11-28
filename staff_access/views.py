@@ -255,7 +255,12 @@ class AdministratorProposalActionView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             if action == "approve": result = approve_administrator_proposal(proposal=proposal, actor_user=request.user, request=request)
-            elif action in ("reject", "cancel"): result = resolve_administrator_proposal(proposal=proposal, actor_user=request.user, outcome=action.upper(), reason=serializer.validated_data.get("reason"), request=request)
+            elif action in ("reject", "cancel"):
+                outcome = {
+                    "reject": StaffAdministratorProposal.Status.REJECTED,
+                    "cancel": StaffAdministratorProposal.Status.CANCELLED,
+                }[action]
+                result = resolve_administrator_proposal(proposal=proposal, actor_user=request.user, outcome=outcome, reason=serializer.validated_data.get("reason"), request=request)
             else: return Response({"detail": "Unknown proposal action."}, status=status.HTTP_404_NOT_FOUND)
         except (DjangoValidationError, PermissionError) as error:
             raise serializers.ValidationError(error.message_dict if hasattr(error, "message_dict") else str(error))

@@ -186,6 +186,50 @@ class AdministratorProposalTests(TestCase):
                 reason="   ",
             )
 
+    def test_api_rejection_and_cancellation_map_actions_to_terminal_statuses(self):
+        rejected = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.ONBOARD,
+            target_user=self.onboard_target,
+            reason="Rejectable appointment.",
+        )
+        self.client.force_authenticate(self.approver)
+        response = self.client.post(
+            f"/api/v1/staff/administrator-proposals/{rejected.public_id}/reject/",
+            {"reason": "The appointment is no longer required."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        rejected.refresh_from_db()
+        self.assertEqual(rejected.status, StaffAdministratorProposal.Status.REJECTED)
+        self.assertEqual(rejected.decision.decided_by_id, self.approver.pk)
+        self.assertEqual(rejected.decision.reason, "The appointment is no longer required.")
+        self.assertTrue(AuditEvent.objects.filter(entity_id=str(rejected.public_id), metadata__event_type="STAFF_ADMIN_PROPOSAL_REJECTED").exists())
+        repeated = self.client.post(
+            f"/api/v1/staff/administrator-proposals/{rejected.public_id}/reject/",
+            {"reason": "Repeated decision."},
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 400)
+
+        cancelled = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.REACTIVATE,
+            target_user=self.onboard_target,
+            reason="Cancel-able appointment.",
+        )
+        self.client.force_authenticate(self.proposer)
+        response = self.client.post(
+            f"/api/v1/staff/administrator-proposals/{cancelled.public_id}/cancel/",
+            {"reason": "The reactivation request was withdrawn."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        cancelled.refresh_from_db()
+        self.assertEqual(cancelled.status, StaffAdministratorProposal.Status.CANCELLED)
+        self.assertEqual(cancelled.decision.decided_by_id, self.proposer.pk)
+        self.assertTrue(AuditEvent.objects.filter(entity_id=str(cancelled.public_id), metadata__event_type="STAFF_ADMIN_PROPOSAL_CANCELLED").exists())
+
     def test_consumption_requires_exact_approved_operation(self):
         proposal = create_administrator_proposal(
             actor_user=self.proposer,
