@@ -1,11 +1,11 @@
 # Elevate MK Database
 Status: Living Documentation
-Last Updated: 2026-11-24
+Last Updated: 2026-11-29
 
 ## Scope
 This document describes the Elevate-owned database/domain structures currently implemented in the Django API codebase.
 
-## Phase 1B.3 export persistence
+## People export persistence
 
 People exports use existing `Person`, role, capability, restriction, and audit
 tables. No export file, temporary storage, queue, or bulk-operation table was
@@ -17,7 +17,7 @@ The preceding `audit.0024_alter_auditevent_action` migration added the prior
 privacy-disclosure action. No `audit.0025` migration exists in repository
 history; the numbering gap is preserved and `0026` depends directly on `0024`
 rather than renumbering historical migrations. Migration application and
-runtime export verification remain pending for GDPR Phase 1C hardening.
+runtime export verification remain pending for final GDPR hardening.
 
 ## Current Domain Model
 The current Elevate-owned models are:
@@ -44,6 +44,10 @@ The current Elevate-owned models are:
 - `staff_access.CapabilityPolicyState`
 - `staff_access.CapabilityProposal`
 - `staff_access.CapabilityProposalDecision`
+- `staff_access.StaffAdministratorProposal`
+- `staff_access.StaffAdministratorProposalDecision`
+- `staff_access.StaffInvitation`
+- `staff_access.StaffEmailChangeRequest`
 - `data_imports.ImportBatch`
 - `data_imports.ImportRecord`
 - `events.Event`
@@ -52,6 +56,20 @@ The current Elevate-owned models are:
 - `community.JoinSubmissionReceipt`
 - `community.CommunityAccountInvitation`
 - `community.CommunityProfile`
+
+## Administrator approval persistence
+
+Migration `staff_access.0010_staff_administrator_proposals` adds the dedicated
+`StaffAdministratorProposal` and immutable `StaffAdministratorProposalDecision`
+tables. The proposal stores durable foreign keys to the target User, requested
+CRM role, proposer, optional approver, resulting assignment and future
+invitation reference; it also stores operation, mandatory reason, policy
+version, minimal expected target state, expiry and lifecycle timestamps.
+Submission fields are immutable and proposal rows are append-only. Lifecycle
+constraints prevent terminal proposals from returning to an actionable state,
+and indexes support status/expiry and target/status lookups. The migration is
+additive, has been validated through isolated test-database migration
+execution, and remains unapplied to the persistent database.
 
 ## Capability Foundation
 
@@ -66,8 +84,8 @@ not change existing API endpoint authorization.
 ### Capability tables
 
 - `CapabilityDefinition` stores the seven current capability identifiers and
-  their descriptions. The original six-capability Phase 1A.2 catalogue remains
-  represented by its historical baseline event; the Phase 1A.3 extension is
+  their descriptions. The original six-capability capability-foundation catalogue remains
+  represented by its historical baseline event; the capability-and-audit extension is
   separately audited. References to definitions use `PROTECT`, and definitions
   may be deactivated without deleting historical references.
 - `RoleCapabilityDefault` maps a role to an enabled or disabled capability.
@@ -140,9 +158,9 @@ The generated `audit.0024_alter_auditevent_action` migration appends
 disclosures. It changes the action-choice metadata only; it creates no table,
 index or data rows and has not been applied. Disclosure events reuse the
 existing `AuditEventSubject` association and privacy audit service. Applying
-the migration and runtime verification remain deferred to GDPR Phase 1C.
+the migration and runtime verification remain deferred to final GDPR hardening.
 
-Phase 1A.3 extends the catalogue through
+The capability-and-audit extension extends the catalogue through
 `staff_access.0008_legal_hold_admin`, which depends on both
 `staff_access.0007_capability_governance` and
 `audit.0022_auditeventsubject_legalhold_legalholdreleaserequest_and_more`.
@@ -241,7 +259,7 @@ Target: local PostgreSQL at `localhost:5432`, database `elevate`. No
 credentials or personal data are recorded here.
 
 The following recorded evidence includes the previously implemented capability
-foundation and the Phase 1A.2 governance verification. It does not verify
+foundation and the capability-foundation governance verification. It does not verify
 production, staging, deployment or cross-repository runtime behavior.
 
 - **Source-inspected:** capability models and migration definitions were
@@ -257,9 +275,9 @@ production, staging, deployment or cross-repository runtime behavior.
 - **Migration-validated:** isolated PostgreSQL test database creation applied
   the complete migration graph, including `audit.0021` and
   `staff_access.0007`, without unexpected operations or migration errors.
-- **Historical Phase 1A.2 data validation:** the isolated foundation database
+- **Historical capability-foundation data validation:** the isolated foundation database
   contained exactly six baseline capability definitions and the approved
-  role-default matrix. The current Phase 1A.3 catalogue contains seven
+  role-default matrix. The current capability-and-audit catalogue contains seven
   definitions; its extension and policy-version audit evidence are verified by
   the current focused migration tests.
 - **Verified:** `manage.py check --fail-level ERROR` passed, and
@@ -277,7 +295,7 @@ production, staging, deployment or cross-repository runtime behavior.
   transactional audit rollback, proposal lifecycle, concurrency and the
   documented authorization boundaries.
 
-## Final Phase 1A.2 validation status (authoritative)
+## Final capability-foundation validation status (authoritative)
 
 This status supersedes earlier intermediate 21-test and 35-test evidence and
 the incomplete intermediate run.
@@ -303,7 +321,7 @@ Historical source -> ImportBatch -> ImportRecord staging -> normalization
 - `READY_FOR_REVIEW` means unresolved identity decisions need CRM_ADMIN action
 - `READY_FOR_IMPORT` means all identity decisions are resolved and the batch is eligible for the future authoritative import operation
 - `IMPORTED` is reserved for the future terminal success state after that authoritative import operation completes
-- matching, review decisions, and the future authoritative import are separate phases
+- matching, review decisions, and the future authoritative import are separate responsibilities
 - future operational API/UI access will require `CRM_ADMIN`; Django Admin remains technical administration
 - future commit actions, rather than staging, will explicitly write relevant audit history
 
@@ -699,7 +717,7 @@ Purpose:
 | Field | Type | Null / Blank | Default / Automatic | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
-| `record_type` | `CharField(max_length=20)` | not null, `blank=False` | `BUSINESS` | Classification of business-domain versus technical/bootstrap identity |
+| `record_type` | `CharField(max_length=20)` | not null, `blank=False` | `COMMUNITY` | Permanent identity-domain classification: Community, Staff, or Technical |
 | `first_name` | `CharField(max_length=150)` | not null, `blank=False` | none | Required |
 | `last_name` | `CharField(max_length=150)` | not null, `blank=False` | none | Required |
 | `primary_email` | `EmailField` | `null=True`, `blank=True` | none | Optional, not unique |
@@ -716,7 +734,8 @@ Current implementation:
 
 - Default primary key on `id`
 - `record_type` choices:
-  - `BUSINESS`
+  - `COMMUNITY` (`BUSINESS` remains a source-compatibility alias)
+  - `STAFF`
   - `TECHNICAL`
 - No unique constraints beyond the primary key
 - Default model ordering is `last_name`, `first_name`, `id`
@@ -734,12 +753,22 @@ Currently implemented rules:
 - A person name is authoritative for display/name identity.
 - The CRM People directory derives relationship from the optional Membership row rather than storing a relationship column on Person.
 - Directory classification filters use canonical Industry, Interest, Skill, and Tag identifiers; active `PersonTag` state determines current Tag membership.
-- `record_type=BUSINESS` is the default for newly created people.
+- `record_type=COMMUNITY` is the default for newly created people.
+- `COMMUNITY` and `STAFF` are permanent identity boundaries. Supported
+  classification correction cannot convert one into the other or move either
+  identity into `TECHNICAL` as an intermediate state. A `TECHNICAL` identity
+  may still be explicitly corrected into a permanent domain identity through
+  the authorized correction workflow.
+- A person may have separate Community and Staff identities represented by
+  separate `Person` and `User` rows; automatic linking and merging are not
+  performed.
 - `record_type=TECHNICAL` is available for bootstrap or technical identities that still need a `Person`.
 - `record_type` and `archived_at` are independent.
 - `Person` owns the canonical demographic vocabulary. `age_range` records the supplied demographic band and is not an exact age or a value recalculated over time.
 - Membership Form ingestion maps its display labels and safe spacing/dash variants to Person's canonical demographic values. Unsupported nonblank values remain uncommitted staging evidence and make the import row invalid.
-- `record_type` does not determine whether a person has a `User`, future `Membership`, or `StaffRoleAssignment`.
+- `Membership` is restricted to Community People, and ordinary Staff roles are
+  restricted to Staff People. Classification remains distinct from the
+  authorization or Membership grant itself.
 - No hard-delete behavior is implemented at the application level.
 - Archiving is represented only by the optional `archived_at` field. No automatic archive workflow exists.
 
@@ -1203,6 +1232,7 @@ Purpose:
 | `is_superuser` | `BooleanField` | not null | `False` | Django framework/admin flag |
 | `is_staff` | `BooleanField` | not null | `False` | Django admin access flag |
 | `is_active` | `BooleanField` | not null | `True` | Active/inactive account flag |
+| `account_lifecycle_state` | `CharField(max_length=24)` | not null | `ACTIVE` | Explicit `ACTIVE`, `PENDING_ACTIVATION` or `DISABLED` lifecycle state |
 | `date_joined` | `DateTimeField` | not null | `django.utils.timezone.now` | Managed by Django account model |
 | `person` | `OneToOneField(Person)` | not null, `blank=False` | none | Required link to `Person` |
 | `groups` | `ManyToManyField(auth.Group)` | `blank=True` | none | Django auth framework relationship |
@@ -1224,6 +1254,9 @@ Current implementation:
 - `save()` normalizes email before persisting
 - `get_full_name()` and `get_short_name()` read from the linked `Person`
 - `__str__()` returns the normalized email
+- `account_lifecycle_state` distinguishes pending activation from an existing
+  globally disabled account; it does not replace `is_active` as Django's
+  authentication eligibility flag
 
 ### Relationships
 | Related Model | Relationship | Direction | on_delete | Notes |
@@ -1273,6 +1306,7 @@ Purpose:
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
 | `code` | `CharField(max_length=100, unique=True)` | not null, `blank=False` | none | Stable machine-readable authorization identifier |
 | `name` | `CharField(max_length=255)` | not null, `blank=False` | none | Human-readable role name |
+| `family` | `CharField(max_length=100)` | `null=True`, `blank=True` | none | Role-family integrity metadata; canonical CRM roles use `CRM` |
 | `is_active` | `BooleanField` | not null | `True` | Inactive roles are excluded from active authorization evaluation |
 | `created_at` | `DateTimeField` | not null | `auto_now_add=True` | Set automatically on create |
 | `updated_at` | `DateTimeField` | not null | `auto_now=True` | Updated automatically on save |
@@ -1286,6 +1320,8 @@ Current implementation:
   - `CRM_ADMIN`
   - `CRM_MANAGER`
   - `CRM_VIEWER`
+- canonical CRM roles have `family="CRM"`; role-family metadata is used by
+  the active-assignment integrity constraint and backend role services
 
 ### Relationships
 | Related Model | Relationship | Direction | on_delete | Notes |
@@ -1311,6 +1347,7 @@ Purpose:
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
 | `user` | `ForeignKey(accounts.User)` | not null, `blank=False` | none | Subject account receiving the role |
 | `role` | `ForeignKey(staff_access.StaffRole)` | not null, `blank=False` | none | Assigned canonical role |
+| `role_family` | `CharField(max_length=100)` | `null=True`, `blank=True` | derived from role | Denormalized role-family integrity metadata |
 | `is_active` | `BooleanField` | not null | `True` | Inactive assignment is excluded from authorization |
 | `assigned_at` | `DateTimeField` | not null | `timezone.now` | Assignment timestamp |
 | `assigned_by` | `ForeignKey(accounts.User)` | `null=True`, `blank=True` | none | Audit field for actor who assigned; nullable for bootstrap/system |
@@ -1323,6 +1360,9 @@ Purpose:
 Current implementation:
 
 - unique constraint on `user` + `role`
+- conditional unique constraint on `user` + `role_family` for active,
+  unrevoked, non-null families; this permits at most one active CRM-family
+  role while preserving historical assignments and future complementary families
 - default ordering is `user_id`, `role__code`, `id`
 - active authorization evaluation requires:
   - `is_active=True`
@@ -1345,7 +1385,8 @@ Currently implemented rules:
 - manager method `assign_role(...)` reuses an existing user-role row when reactivating
 - reactivation clears revocation state and restores `is_active=True`
 - assignments belong to `User`, not `Person`
-- a user may hold multiple different roles
+- a user may retain multiple historical or complementary-family roles, but may
+  hold only one active, unrevoked role in the CRM family
 - duplicate rows for the same `user` + `role` pair are prevented
 - current Django Admin lifecycle writes immutable audit history for successful grant, reactivation, and revocation
 
@@ -1586,9 +1627,9 @@ Purpose:
 - indexes support lookup by Event/reference type and Participation/reference type
 - future Eventbrite and Community adapters attach their source IDs here, leaving Event and EventParticipation provider-neutral
 
-## Phase 1A.3 audit, retention and legal-hold schema
+## Audit, retention and legal-hold schema
 
-Implemented and locally verified for the Phase 1A.3 migration chain.
+Implemented and locally verified for the audit, retention and legal-hold migration chain.
 `AuditEvent` carries immutable contract,
 provenance, audit-domain, retention-class, and retention-policy-version
 fields. `AuditEventSubject` normalizes zero-or-more Person associations per
@@ -1610,14 +1651,14 @@ No disposal or operational-database migration is enabled by this stage.
 Current targeted evidence: isolated PostgreSQL migration and schema checks
 passed, the remediation subset passed 9/9, and the broader authorized focused
 set passed 69/69. The configured operational database was not migrated.
-### Phase 1A.4D release rejection migration
+### Release rejection migration
 
 Migration `audit.0023_legalhold_release_rejection` adds the `REJECTED` release
 request state and immutable rejection actor, timestamp, and reason fields.
 Existing pending and approved records are preserved. The existing conditional
 unique constraint continues to allow one pending request per hold while
 permitting a new request after rejection. Migration application remains
-unverified in this implementation stage.
+unverified in this implementation.
 
 ### Legal-hold release-request cancellation
 
@@ -1633,9 +1674,9 @@ been applied to an operational database. Cancellation is available only to
 the original requester of a pending request while its hold remains active; it
 does not end retention protection and permits a later request.
 
-### Phase 1B.1 People privacy schema impact
+### People privacy schema impact
 
-Phase 1B.1 adds no model, index, or data constraint. Privacy capability
+The People privacy projection adds no model, index, or data constraint. Privacy capability
 evaluation is applied at the API projection, search, and write-validation
 boundaries over existing Person and related account data. No database values
 are rewritten or masked in storage. The two capability definitions and their
@@ -1645,3 +1686,51 @@ role defaults are existing capability-foundation data. The generated
 behavior is documented in `AUTHORIZATION.md`, `API.md`, and `GDPR.md`.
 
 Status: **Implemented / source-inspected; database checks and tests unexecuted**.
+
+## Staff Management V1 schema impact
+
+Role-family integrity adds migration `staff_access.0009_role_family_integrity` (created,
+not applied to any persistent database). It adds nullable `family` metadata to
+`StaffRole` and matching `role_family` metadata to `StaffRoleAssignment`.
+Canonical CRM roles are backfilled to the explicit `CRM` family; historical
+assignments are preserved. A conditional unique constraint enforces at most
+one active, unrevoked assignment per User and non-null role family while
+allowing future complementary families.
+
+The migration is additive and has a reverse data operation, but role-family
+metadata introduced by future roles must be reviewed before rollback. No
+destructive reconciliation or persistent data preparation was performed.
+
+The approved architecture is documented in
+[STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md). Staff Management migrations
+`0009_role_family_integrity` and `0010_staff_administrator_proposals` have
+been created and validated in isolated test databases, but have not been
+applied to the persistent database.
+
+Migration `accounts.0004_account_lifecycle_state` adds the explicit account
+lifecycle state and classifies existing inactive rows as `DISABLED`, because
+the previous schema could not distinguish pending activation from deliberate
+global disablement. The migration is additive, preserves User identity and is
+not applied to the persistent database.
+
+Migration `staff_access.0011_staffinvitation_target_and_reason` adds explicit
+target-User linkage, operation and reason fields to `StaffInvitation`, while
+preserving its single-use digest, expiry, cancellation and supersession
+lifecycle. Migration `staff_access.0012_staffemailchangerequest_integrity`
+adds the integrity constraints required by the Staff email-change workflow.
+Both migrations are additive and remain **unapplied to the operational
+database**; they were applied through the isolated test-database migration
+graph used for final hardening.
+
+`StaffEmailChangeRequest` adds `existing_email`, mandatory administrative
+`reason`, and `cancelled_at` to preserve the login-email workflow's immutable
+recipient snapshot and cancellation state. The associated migration is created
+but not applied. The request is additive and does not rewrite existing
+`User.email` or `Person.primary_email` values. Completion updates only
+`User.email` after authenticated ownership and collision checks, under a row
+lock; the raw verification token is never stored.
+
+Shared token primitives live in `accounts.email_change`; they do not introduce
+a polymorphic request table. Staff and Community request rows remain
+domain-owned, while completion invalidates incompatible pending requests for
+the same User and cancels their queued verification jobs.

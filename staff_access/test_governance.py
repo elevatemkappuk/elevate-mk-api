@@ -71,7 +71,11 @@ class CapabilityGovernanceTests(TransactionTestCase):
         for code, name in StaffRole.CANONICAL_ROLES:
             StaffRole.objects.update_or_create(
                 code=code,
-                defaults={"name": name, "is_active": True},
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
             )
         capabilities = {}
         for code, name, description in CapabilityDefinition.CANONICAL_CAPABILITIES:
@@ -643,7 +647,11 @@ class CapabilityGovernanceTests(TransactionTestCase):
             close_old_connections()
             try:
                 barrier.wait(timeout=10)
-                offboard_staff_user(target_user=self.target, actor_user=self.actor)
+                offboard_staff_user(
+                    target_user=self.target,
+                    actor_user=self.actor,
+                    reason="Remove operational staff access.",
+                )
                 outcomes.append(("offboarding", "completed"))
             except (ValidationError, PermissionError) as exc:
                 outcomes.append(("offboarding", type(exc).__name__))

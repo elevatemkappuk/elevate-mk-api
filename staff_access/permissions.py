@@ -70,6 +70,9 @@ def record_governance_authorization_failure(*, request, denial_code, operation=N
 def get_active_staff_role_codes_for_user(user):
     if not getattr(user, "is_authenticated", False):
         return []
+    person = getattr(user, "person", None)
+    if getattr(person, "record_type", None) != "STAFF" and not getattr(user, "is_superuser", False):
+        return []
 
     return list(
         StaffRoleAssignment.objects.active()
@@ -90,6 +93,140 @@ def user_has_any_active_staff_role(user, allowed_role_codes=None):
     return any(role_code in allowed_role_codes for role_code in role_codes)
 
 
+def is_eligible_privacy_superuser(user):
+    """Return whether the audited technical-superuser privacy bypass is usable."""
+    person = getattr(user, "person", None)
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and getattr(user, "is_active", False)
+        and getattr(user, "is_superuser", False)
+        and getattr(user, "account_lifecycle_state", None) == "ACTIVE"
+        and person is not None
+        and getattr(person, "archived_at", None) is None
+    )
+
+
+def _privacy_eligibility(user, role_codes):
+    person = getattr(user, "person", None)
+    account_eligible = bool(
+        getattr(user, "is_authenticated", False)
+        and getattr(user, "is_active", False)
+        and getattr(user, "account_lifecycle_state", None) == "ACTIVE"
+    )
+    staff_eligible = bool(
+        person is not None
+        and getattr(person, "record_type", None) == "STAFF"
+        and getattr(person, "archived_at", None) is None
+    )
+    return {
+        "account_eligible": account_eligible,
+        "staff_eligible": staff_eligible,
+        # A CRM role family must resolve to exactly one active role. Treat any
+        # conflicting active assignments as ineligible rather than combining
+        # their defaults into an effective privacy projection.
+        "active_role": len(set(role_codes)) == 1,
+        "superuser_eligible": is_eligible_privacy_superuser(user),
+    }
+
+
+def get_privacy_capability_projection(user, *, role_codes=None, suspend_active_grant_codes=None):
+    """Return a non-mutating, source-aware privacy projection for one User."""
+    requested_role_codes = (
+        set(role_codes)
+        if role_codes is not None
+        else set(get_active_staff_role_codes_for_user(user))
+    )
+    requested_role_codes.intersection_update(StaffRole.canonical_codes())
+    simulated_suspensions = set(suspend_active_grant_codes or ())
+    eligibility = _privacy_eligibility(user, requested_role_codes)
+    ordinary_eligible = all(
+        eligibility[key] for key in ("account_eligible", "staff_eligible", "active_role")
+    )
+    bypass = eligibility["superuser_eligible"]
+    eligible = ordinary_eligible or bypass
+    superuser_access_state = (
+        "ELIGIBLE" if bypass
+        else "INELIGIBLE" if getattr(user, "is_superuser", False)
+        else "NOT_APPLICABLE"
+    )
+
+    defaults = set(
+        RoleCapabilityDefault.objects.filter(
+            role__code__in=requested_role_codes,
+            role__is_active=True,
+            capability__is_active=True,
+            is_enabled=True,
+        ).values_list("capability__code", flat=True)
+    )
+    assignments = {}
+    for assignment in StaffCapabilityAssignment.objects.filter(
+            user=user,
+            state__in=StaffCapabilityAssignment.current_states() + [StaffCapabilityAssignment.State.REVOKED],
+        ).select_related("capability").order_by("capability_id", "-created_at", "-id"):
+        assignments.setdefault(assignment.capability_id, assignment)
+    restrictions = {
+        restriction.capability_id: restriction
+        for restriction in StaffCapabilityRestriction.objects.active().filter(user=user).select_related("capability")
+    }
+    capabilities = []
+    for capability in CapabilityDefinition.objects.filter(is_active=True).order_by("code"):
+        assignment = assignments.get(capability.pk)
+        restriction = restrictions.get(capability.pk)
+        simulated_suspended = assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE and capability.code in simulated_suspensions
+        sources = []
+        if bypass:
+            effective = True
+            sources = ["SUPERUSER_BYPASS"]
+        elif not eligibility["account_eligible"]:
+            effective = False
+            sources = ["ACCOUNT_INELIGIBLE"]
+        elif not ordinary_eligible:
+            effective = False
+            sources = ["STAFF_ROLE_INELIGIBLE"]
+        elif restriction is not None:
+            effective = False
+            sources = ["INDIVIDUAL_RESTRICTION"]
+        else:
+            if capability.code in defaults:
+                sources.append("ROLE_DEFAULT")
+            if assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE and not simulated_suspended:
+                sources.append("INDIVIDUAL_GRANT")
+            effective = bool(sources)
+            if not effective and assignment is not None:
+                sources = [assignment.state]
+        capabilities.append({
+            "code": capability.code,
+            "name": capability.name,
+            "effective": effective,
+            "sources": sources,
+            "role_default": capability.code in defaults,
+            "individual_grant_state": StaffCapabilityAssignment.State.SUSPENDED if simulated_suspended else (None if assignment is None else assignment.state),
+            "individual_restriction_active": restriction is not None,
+            "suspended_grant": bool(assignment is not None and (assignment.state == StaffCapabilityAssignment.State.SUSPENDED or simulated_suspended)),
+        })
+    return {
+        "eligible": eligible,
+        "account_eligible": eligibility["account_eligible"],
+        "staff_eligible": eligibility["staff_eligible"],
+        "active_role": eligibility["active_role"],
+        "superuser_bypass_eligible": bypass,
+        "superuser_access_state": superuser_access_state,
+        "role_codes": sorted(requested_role_codes),
+        "capabilities": capabilities,
+    }
+
+
+def can_read_privacy_administration(user):
+    """Check existing governed privacy-read authority without auditing a preview."""
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False
+    if is_eligible_privacy_superuser(user):
+        return user_has_any_active_staff_role(user, StaffRole.canonical_codes())
+    if getattr(getattr(user, "person", None), "record_type", None) != "STAFF":
+        return False
+    return CapabilityDefinition.STAFF_CAPABILITY_ADMIN in get_effective_capability_codes_for_user(user, requested_codes={CapabilityDefinition.STAFF_CAPABILITY_ADMIN})
+
+
 def get_effective_capability_codes_for_user(user, *, requested_codes=None, request=None):
     """Return backend-authoritative effective capability codes.
 
@@ -99,7 +236,11 @@ def get_effective_capability_codes_for_user(user, *, requested_codes=None, reque
     Django superusers receive the approved full privacy-capability bypass, which
     is transactionally audited before the result is returned.
     """
-    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+    if (
+        not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or getattr(user, "account_lifecycle_state", None) != "ACTIVE"
+    ):
         return set()
 
     requested = (
@@ -111,7 +252,7 @@ def get_effective_capability_codes_for_user(user, *, requested_codes=None, reque
     if invalid:
         raise ValueError(f"Unknown capability code(s): {', '.join(sorted(invalid))}")
 
-    if getattr(user, "is_superuser", False):
+    if is_eligible_privacy_superuser(user):
         request_id = None
         ip_address = None
         if request is not None:
@@ -132,29 +273,12 @@ def get_effective_capability_codes_for_user(user, *, requested_codes=None, reque
             )
         return requested
 
-    active_role_codes = get_active_staff_role_codes_for_user(user)
-    if not active_role_codes:
-        return set()
-    role_default_codes = set(
-        RoleCapabilityDefault.objects.filter(
-            role__code__in=active_role_codes,
-            role__is_active=True,
-            capability__is_active=True,
-            is_enabled=True,
-            capability__code__in=requested,
-        ).values_list("capability__code", flat=True)
-    )
-    active_grant_codes = set(
-        StaffCapabilityAssignment.objects.active()
-        .filter(user=user, capability__is_active=True, capability__code__in=requested)
-        .values_list("capability__code", flat=True)
-    )
-    restricted_codes = set(
-        StaffCapabilityRestriction.objects.active()
-        .filter(user=user, capability__code__in=requested)
-        .values_list("capability__code", flat=True)
-    )
-    return (role_default_codes | active_grant_codes) - restricted_codes
+    projection = get_privacy_capability_projection(user)
+    return {
+        item["code"]
+        for item in projection["capabilities"]
+        if item["effective"] and item["code"] in requested
+    }
 
 
 def user_has_capability(user, capability_code, *, request=None):
@@ -185,6 +309,15 @@ class HasActiveStaffRoleCodes(BasePermission):
 
 class HasCrmOperationalAccess(HasActiveStaffRoleCodes):
     required_role_codes = CRM_OPERATIONAL_ROLE_CODES
+
+
+class HasStaffManagementAccess(BasePermission):
+    message = "You do not have Staff Management authority."
+
+    def has_permission(self, request, view):
+        from staff_access.authorization import can_access_staff_management
+
+        return can_access_staff_management(request.user)
 
 
 class HasCapability(BasePermission):

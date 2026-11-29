@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-11-24
+Last Updated: 2026-11-29
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -26,7 +26,7 @@ explicitly configured, after which the same technical authorization applies.
 Invalid or missing environment configuration fails closed at startup. The
 schema route is protected independently of the HTML documentation interfaces.
 
-### Phase 1B.2 marketing privacy projections
+### Marketing privacy projections
 
 `POST /api/v1/marketing/audiences/preview/` retains its existing audience
 selection, consent classification, count, pagination, and CRM-role contract.
@@ -44,7 +44,7 @@ payloads and credentials are not part of the API contract. These controls are
 **Implemented / source-inspected**; added tests and runtime/provider
 verification are **Unexecuted / Unverified** under the deferred-test policy.
 
-### Phase 1B.3 People export
+### People export
 
 `GET /api/v1/people/export/?format=csv|xlsx` returns an authenticated direct
 download using the existing People directory filters and record scope. The
@@ -58,7 +58,7 @@ successful export response. Downloads are marked private and no-store. The
 `format` query parameter is handled explicitly by the endpoint and does not
 alter DRF renderer negotiation. No public download URL or asynchronous export
 storage is used. CSV/XLSX runtime behavior, Excel compatibility, export audit
-visibility, and capability-revocation behavior remain unverified pending Phase
+visibility, and capability-revocation behavior remain unverified pending final
 1C hardening.
 Current base path and versioning convention:
 
@@ -180,6 +180,7 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 | `GET` | `/api/v1/staff/access/me/` | Authenticated CRM session with an active `CRM_ADMIN`, `CRM_MANAGER`, or `CRM_VIEWER` role |
 | `POST` | `/api/v1/auth/password-reset/` | Public; generic response |
 | `POST` | `/api/v1/auth/password-reset/confirm/` | Public; uid/token required |
+| `POST` | `/api/v1/staff/account/password-reset/` | CRM Staff Administrator; target user and mandatory reason |
 
 ### Dashboard
 
@@ -281,7 +282,7 @@ These endpoints are separate from the Staff CRM People API. Join, industry looku
 | `GET` | `/api/v1/community/account/` | Authenticated eligible Community member |
 | `POST` | `/api/v1/community/account/password/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `POST` | `/api/v1/community/account/email-change/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
-| `POST` | `/api/v1/community/account/email-change/verify/` | Public-capable; CSRF; scoped throttle; request ID and token required |
+| `POST` | `/api/v1/community/account/email-change/verify/` | Authenticated exact request User; CSRF; scoped throttle; request ID and token required |
 | `PATCH` | `/api/v1/community/account/mobile/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `PATCH` | `/api/v1/community/account/marketing-preference/` | Authenticated eligible Community member; CSRF for session requests; scoped throttle |
 | `GET` | `/api/v1/community/profile/` | Authenticated eligible Community member |
@@ -300,7 +301,7 @@ These endpoints are separate from the Staff CRM People API. Join, industry looku
 | `PATCH` | `/api/v1/community/posts/{post_id}/replies/{reply_id}/` | Authenticated reply owner; CSRF for session requests |
 | `DELETE` | `/api/v1/community/posts/{post_id}/replies/{reply_id}/` | Authenticated reply owner; CSRF for session requests |
 
-Community Join returns the generic `202 Accepted` representation documented in [Community Platform](community-platform.md). It does not expose CRM identity evidence or create a User account. Successful activation creates the Community User account and establishes the authenticated Community session; activation and password-reset failures remain enumeration-safe.
+Community Join returns the generic `202 Accepted` representation documented in [Community Platform](community-platform.md). It does not expose CRM identity evidence or create a User account. Successful activation creates the Community User account and establishes the authenticated Community session; activation and password-reset failures remain enumeration-safe. Community registration and activation operate only on Community identities and must not convert or reuse a Staff identity.
 
 ### Community Feed V1
 
@@ -403,8 +404,9 @@ Each member has one current request; a later request supersedes the previous
 one while historical rows remain. Only a hash of the raw verification token
 is persisted. The worker mints the raw token immediately before delivery and
 sends only to the requested new email. It uses
-`BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID`, default `29`, with exactly
-`first_name`, `verification_url`, and `expires_in_minutes` parameters. The
+the shared `BREVO_EMAIL_CHANGE_TEMPLATE_ID`, effective default `29`, with
+`first_name`, `verification_url`, `expiry_label`, and `expires_in_minutes`
+parameters. The
 default expiry is 60 minutes via `COMMUNITY_EMAIL_CHANGE_EXPIRY_MINUTES`.
 This security email is independent of marketing preference and is delivered
 asynchronously; no old-email notification is sent at request time, and no
@@ -412,13 +414,15 @@ canonical identity, marketing preference, or Brevo marketing state changes at
 request time.
 
 `POST /api/v1/community/account/email-change/verify/` accepts exactly
-`{"request_id": "<public UUID>", "token": "<raw token>"}` and is callable
-without an authenticated session. It is CSRF-protected and rate-limited by
-`community_account_email_change_verify` (default `10/hour`). A valid current
-request atomically updates both `Person.primary_email` and `User.email`, marks
-the request used, records `COMMUNITY_EMAIL_CHANGED`, and queues the existing
-asynchronous `PERSON_EMAIL_MIGRATION` synchronization job. It also queues a
-durable security notification to the previous email address.
+`{"request_id": "<public UUID>", "token": "<raw token>"}` and requires an
+authenticated session for the exact User associated with the request. It is
+CSRF-protected and rate-limited by `community_account_email_change_verify`
+(default `10/hour`). A valid current request atomically updates both
+`Person.primary_email` and `User.email`, marks the request used, revokes the
+affected User's browser, CRM, mobile and account-security credentials, records
+`COMMUNITY_EMAIL_CHANGED`, and queues the existing asynchronous
+`PERSON_EMAIL_MIGRATION` synchronization job. It also queues a durable security
+notification to the previous email address.
 
 The success response is:
 
@@ -426,14 +430,17 @@ The success response is:
 {"status":"EMAIL_UPDATED","detail":"Your email address has been verified and updated."}
 ```
 
-Malformed, unknown, wrong, expired, superseded, revoked, used, unprepared,
+Malformed, unknown, expired, superseded, revoked, used, unprepared,
 ineligible, stale-snapshot, and collision cases share the generic
-`EMAIL_CHANGE_VERIFICATION_INVALID` response. The endpoint never auto-logs in;
-if the current session belongs to the changed account it is logged out.
-The old-email notification is configured by
+`EMAIL_CHANGE_VERIFICATION_INVALID` response. An unauthenticated request is
+rejected, and an authenticated different User receives the safe
+`EMAIL_CHANGE_AUTHENTICATION_REQUIRED` response without account details. The
+endpoint never auto-logs in; the affected session is logged out after success.
+The old-email notification uses the shared security template setting
 `BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID`, default `30`. Required template: `Elevate MK — Your Email
 Address Was Changed`; subject: `Your Elevate MK account email was changed`;
-dynamic parameter: `first_name` only. It must not contain an active
+dynamic parameters: `first_name`, `change_completed`, and temporary
+`requested_at`. It must not contain an active
 verification URL/token or password and should not unnecessarily expose the
 complete new email address.
 
@@ -447,7 +454,7 @@ complete new email address.
 
 ### Staff governance API
 
-The Phase 1A.4C.2B governance routes are CRM-session-only. Governance reads
+The governance routes are CRM-session-only. Governance reads
 require either an active effective `STAFF_CAPABILITY_ADMIN` capability or an
 active Django superuser with an operational CRM role. Ordinary mutation routes
 retain their existing eligibility and two-person rules; the dedicated audited
@@ -814,11 +821,12 @@ Staff authorization note:
 
 - authenticated non-staff users still receive `200 OK`
 - their `staff_roles` value is an empty list
-- no Staff CRUD endpoints are currently implemented
+- `/api/v1/auth/me/` is not a Staff CRUD endpoint; Staff Management routes are
+  documented separately below and require their own CRM authorization.
 
 Staff access lifecycle note:
 
-- the current Staff role grant, reactivation, and revocation workflows are managed through Django Admin rather than a public CRM API endpoint
+- Staff role grant, replacement, deactivation and eligible former-Staff reactivation are exposed through the authenticated Staff Management API; trusted Django Admin paths use the same lifecycle services where applicable
 - successful new role grant now writes immutable `AuditEvent` action `STAFF_ROLE_ASSIGNED`
 - successful reactivation of an existing revoked assignment row writes immutable `AuditEvent` action `STAFF_ROLE_REACTIVATED`
 - successful revocation writes immutable `AuditEvent` action `STAFF_ROLE_REVOKED`
@@ -827,6 +835,53 @@ Staff access lifecycle note:
 - revoking the final active `CRM_ADMIN` assignment, including through a Django Admin bulk action, is rejected atomically with no successful revocation audit event
 - the canonical `CRM_ADMIN` StaffRole cannot be deactivated
 - `/api/v1/auth/me/` response shape is unchanged
+
+Lifecycle foundation:
+
+- the existing Staff offboard operation now means staff-access deactivation
+  only and requires a reason; it preserves global User authentication
+  eligibility while revoking CRM-family roles, suspending individual grants,
+  cancelling incompatible invitations and invalidating applicable proposals
+- eligible previously activated former Staff may reactivate Viewer or Manager
+  access immediately; Administrator reactivation remains independently
+  approved, while first-time onboarding remains invitation-backed
+- global account disablement/enablement are internal service foundations only;
+  no new public lifecycle endpoints were added in this foundation
+
+### Staff Detail privacy summary
+
+`GET /api/v1/staff/directory/{user_id}/` retains its existing Staff Detail
+fields and adds `privacy_summary`. The summary is available only to the
+existing governed privacy-read authority (`GovernanceReadPermission`); Staff
+Management access alone does not expose capability assignments or permission
+sources. Unauthorized readers receive only:
+
+```json
+{"status": "UNAVAILABLE", "reason": "PRIVACY_AUTHORIZATION_REQUIRED"}
+```
+
+An available summary is a read-only projection from the centralized evaluator
+and includes `eligible`, account/Staff/role eligibility, `role_codes`, and
+the presentation-only `superuser_access_state` (`NOT_APPLICABLE`, `ELIGIBLE`,
+or `INELIGIBLE`). It also includes per-capability `code`, `name`, `effective`,
+`sources`, `role_default`, `individual_grant_state`,
+`individual_restriction_active`, and `suspended_grant` fields. The state does
+not expose raw technical-account flags: it distinguishes ordinary accounts,
+currently eligible technical superusers, and technical superusers that fail
+the existing bypass eligibility rules. Active restrictions override active
+grants and role defaults; suspended and revoked grants remain ineffective.
+
+### Staff role privacy preview
+
+`POST /api/v1/staff/role-change/preview/` accepts the existing Staff lifecycle
+fields plus `role_code` and returns a `HYPOTHETICAL` response containing the
+current and proposed privacy projections, `gained`, `lost`,
+`retained_restrictions`, `suspended_grants`, and `grants_to_suspend`. The latter
+identifies active direct grants that would be suspended when the role change
+takes effect. It performs no persistence,
+does not change roles, and does not authorize the eventual role mutation.
+The preview uses the same backend evaluator and protected-target policy as the
+role-change workflow.
 
 ## Endpoint: `GET /api/v1/staff/access/me/`
 
@@ -855,7 +910,7 @@ Successful response:
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The coordinated Phase 1A.4D allowlist contains `STAFF_CAPABILITY_ADMIN`, `PRIVACY_AUDIT_READ`, and `LEGAL_HOLD_ADMIN`; all other capability codes remain excluded.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The coordinated allowlist contains `STAFF_CAPABILITY_ADMIN`, `PRIVACY_AUDIT_READ`, and `LEGAL_HOLD_ADMIN`; all other capability codes remain excluded.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.
@@ -868,8 +923,8 @@ Superuser boundary:
 Evidence status:
 
 - **Implemented / Source-inspected:** route, view, serializer, CRM-session authentication, active-role permission, three-capability disclosure allowlist, transactional policy-state read, superuser boundary, and `private, no-store` response header were inspected in `staff_access/urls.py`, `staff_access/views.py`, `staff_access/serializers.py`, and `staff_access/permissions.py`.
-- **Verified / isolated local runtime (historical Phase 1A.4A evidence):** `http://localhost:8000` served the API against `elevate_gdpr_phase1a4c_manual`; synthetic admin and delegated manager sessions received the then-current `STAFF_CAPABILITY_ADMIN` projection, while an explicitly restricted account received no capability projection. The later three-capability allowlist rollout remains source-inspected and requires current isolated validation. The operational `elevate` database was not used.
-- **Verified — focused API evidence:** 34/34 Phase 1A.4A focused tests passed against isolated PostgreSQL database `test_elevate_gdpr_phase1a4a_20261124`; `manage.py check` passed; `makemigrations --check --dry-run` reported `No changes detected`; `migrate --plan` reported no planned migration operations; and `git diff --check` was clean. No schema or migration files changed, and no migrations were applied for Phase 1A.4A.
+- **Verified / isolated local runtime (historical effective-access evidence):** `http://localhost:8000` served the API against `elevate_gdpr_phase1a4c_manual`; synthetic admin and delegated manager sessions received the then-current `STAFF_CAPABILITY_ADMIN` projection, while an explicitly restricted account received no capability projection. The later three-capability allowlist rollout remains source-inspected and requires current isolated validation. The operational `elevate` database was not used.
+- **Verified — focused API evidence:** 34/34 effective-access focused tests passed against isolated PostgreSQL database `test_elevate_gdpr_phase1a4a_20261124`; `manage.py check` passed; `makemigrations --check --dry-run` reported `No changes detected`; `migrate --plan` reported no planned migration operations; and `git diff --check` was clean. No schema or migration files changed, and no migrations were applied for the effective-access contract.
 - **Unverified:** broader runtime behavior, deployment behavior, CRM tests/build/runtime, and cross-repository CRM consumption.
 
 ## Endpoint: `GET /api/v1/people/`
@@ -2591,7 +2646,7 @@ Planned, not yet implemented:
 
 - broader people/domain APIs around the `Person` model beyond the current read-only list endpoint
 - additional first-party authenticated application endpoints under the `/api/v1/` convention
-- broader capability-aware Staff CRM consumers and enforcement beyond the Phase 1A.4A projection
+- broader capability-aware Staff CRM consumers and enforcement beyond the effective-access projection
 
 
 ## Staff CRM Dashboard
@@ -3130,7 +3185,7 @@ approval workflow. Anonymous Join remains generic; an existing-record member
 is prompted to review the composed canonical profile after authentication.
 Review Profile followed by explicit acknowledgement and the My Profile
 Looks Good action both use this acknowledgement behavior.
-## Phase 1A.4D backend privacy contracts
+## Backend privacy contracts
 
 Implemented / isolated UAT runtime verified: the API now defines separate CRM-session
 routes for privacy audit history and legal-hold administration. Privacy audit
@@ -3176,7 +3231,7 @@ authorized decision-maker; the approved audited Django-superuser exception
 may perform direct self-approval or self-rejection. The direct release route
 is superuser-only and remains CRM-admitted and audited.
 
-### Phase 1B.1 People privacy projections
+### People privacy projections
 
 People list, detail, overview, create, update, archive, restore, and related
 Person response paths use the backend-authoritative privacy projection. The
@@ -3198,7 +3253,7 @@ rejected on writes without the corresponding capability, while unrelated
 permitted fields remain writable.
 
 Status: **Implemented / source-inspected; automated tests and runtime
-verification deferred to GDPR Phase 1C hardening**. The API and CRM must be
+verification deferred to final GDPR hardening**. The API and CRM must be
 released together for the expanded effective-capability disclosure contract;
 older strict CRM clients may not understand the two new capability codes.
 
@@ -3215,5 +3270,17 @@ unprotected reads do not generate blanket disclosure events. No new reveal
 workflow was introduced. Denial auditing remains on the existing
 authorization-failure contract, and comprehensive Person access auditing
 remains `GDPR-FUTURE-001`. The required audit-choice migration is generated but
-not applied; automated and runtime verification remain deferred to GDPR Phase 1C
+not applied; automated and runtime verification remain deferred to final GDPR hardening
 hardening.
+
+## Staff Management API status
+
+The Staff Management API is documented in [STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md).
+Directory/detail routes, onboarding, invitation, Administrator approval, role,
+lifecycle, account-security and verified login-email routes are implemented in
+source. The final serial hardening run passed 1,560/1,560 API tests, including
+the PostgreSQL role-concurrency coverage; Django checks and migration-drift
+checks also passed. Persistent-database migration application, Mobile browser
+E2E, and clean OpenAPI schema diagnostics remain separately unverified.
+Public token inspection is non-mutating; login-email completion requires
+authenticated exact target ownership.

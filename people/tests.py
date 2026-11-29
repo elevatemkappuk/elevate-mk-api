@@ -27,7 +27,14 @@ from tags.models import PersonTag, Tag
 def ensure_canonical_staff_roles():
     """Restore migration-seeded role fixtures after TransactionTestCase flushes."""
     for code, name in StaffRole.CANONICAL_ROLES:
-        StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+        StaffRole.objects.update_or_create(
+            code=code,
+            defaults={
+                "name": name,
+                "family": StaffRole.CRM_ROLE_FAMILY,
+                "is_active": True,
+            },
+        )
 
 
 @override_settings(ROOT_URLCONF="config.urls")
@@ -1198,7 +1205,7 @@ class PersonOverviewApiTests(TestCase):
         PersonTag.objects.create(person=self.active_member_person, tag=self.vip_tag, assigned_by=self.admin_user)
 
         self.authenticate(self.admin_user)
-        with self.assertNumQueries(18):
+        with self.assertNumQueries(19):
             response = self.client.get(self.get_url(self.active_member_person.id))
 
         self.assertEqual(response.status_code, 200)

@@ -1,6 +1,6 @@
 # Elevate MK Authorization
 Status: Living Documentation
-Last Updated: 2026-11-24
+Last Updated: 2026-11-27
 
 ## Scope
 This document describes the currently implemented staff authorization foundation for the Elevate MK Django API.
@@ -27,7 +27,10 @@ Authentication and staff authorization are separate concerns:
 Current backend rule:
 
 - staff authorization is evaluated from active `StaffRoleAssignment` rows whose linked `StaffRole` is also active
-- `Person.record_type` does not determine staff authorization
+- ordinary CRM Staff access requires the linked `Person` to be classified
+  `STAFF`; Person classification alone never grants CRM authority
+- the separately approved eligible Django superuser exception remains narrow
+  and does not convert the technical identity into a Staff identity
 
 ## Canonical V1 Roles
 Currently implemented canonical roles:
@@ -88,6 +91,22 @@ Currently implemented reusable backend helpers:
 
 These are intended to support future Staff CRM endpoints without introducing a large authorization framework.
 
+### Administrator approval foundation
+
+Operational CRM Administrator appointments use the dedicated
+`StaffAdministratorProposal` service boundary. Active CRM Administrators and
+eligible active Django Superusers may propose and approve, but approval must
+come from a different authorized User and never from the target. Existing
+Manager/Viewer promotion is effected atomically only after approval. New
+onboarding and reactivation approvals remain pending authority until their
+future invitation workflows consume them.
+
+Proposal expiry, proposer authorization, target eligibility, expected-state
+and policy-version checks are enforced on the server at approval time. Proposal
+submission fields are immutable, terminal rows are append-only, and each
+transition is transactionally audited. The workflow does not modify Django
+privilege flags, Membership, Community access or privacy grants.
+
 Example future usage shape:
 
 - any active staff role
@@ -109,11 +128,19 @@ Current rule:
 Client-provided role claims are not part of the current architecture.
 
 ## Authorization and Person Classification
-Current clarification:
+Current identity boundary:
 
-- CRM role assignment does not determine `Person.record_type`
-- a `CRM_ADMIN` user can be linked to either a `BUSINESS` or `TECHNICAL` person
-- staff access remains evaluated from active `StaffRoleAssignment` data rather than person classification
+- `COMMUNITY` and `STAFF` classifications are permanent domain boundaries
+- Community identities cannot receive ordinary CRM Staff roles
+- Staff identities cannot receive Community access or Memberships
+- classification alone never grants Staff authority; active Staff roles remain
+  required
+- classification correction cannot convert a Community identity into Staff or
+  a Staff identity into Community, including by moving through `TECHNICAL`
+- explicitly managed Technical identities may still be corrected into a
+  permanent domain identity through the authorized correction workflow
+- protected Django technical accounts remain governed by the narrow superuser
+  exception and protected-account safeguards
 
 ## Person Write Lifecycle
 
@@ -173,7 +200,7 @@ services are source-inspected, with focused PostgreSQL migration and runtime
 validation verified in isolation. Endpoint activation and field enforcement
 remain unverified or deferred.
 
-The original Phase 1A.2 baseline contained six capability codes:
+The original capability-foundation baseline contained six capability codes:
 
 - `PERSON_CONTACT_READ`
 - `PERSON_DEMOGRAPHIC_READ`
@@ -182,7 +209,7 @@ The original Phase 1A.2 baseline contained six capability codes:
 - `PRIVACY_AUDIT_READ`
 - `STAFF_CAPABILITY_ADMIN`
 
-The current Phase 1A.3 catalogue contains those six baseline capabilities plus
+The current capability-and-audit catalogue contains those six baseline capabilities plus
 `LEGAL_HOLD_ADMIN`. Migration `staff_access.0008_legal_hold_admin` advances the
 existing policy version and records one audited `CAPABILITY_CATALOG_EXTENDED`
 event with explicit migration provenance. It does not alter the original
@@ -317,7 +344,7 @@ establish public activation.
 
 ### Final validation status (authoritative)
 
-The final isolated Phase 1A.2 validation passed 41/41 tests, including revised
+The final isolated capability-foundation validation passed 41/41 tests, including revised
 superuser authority, governance, capability foundation, and concurrency
 coverage. Synthetic pre-`0007` migration verification also passed. Earlier
 intermediate validation counts are historical and superseded. Operational
@@ -362,7 +389,7 @@ one of those roles receive `403`. A mobile JWT, Django `is_staff`, or Django
 Historically, the CRM capability disclosure allowlist was intentionally empty
 at this stage. The endpoint therefore returned `capability_codes: []` for every
 admitted caller. This historical contract is superseded by the coordinated
-Phase 1A.4D disclosure described below.
+The coordinated capability disclosure described below.
 
 `policy_version` is the current capability-policy version observed for the
 evaluation. It is informational only: it is not a grant, token, client-controlled
@@ -431,7 +458,7 @@ Privacy audit history denies admitted CRM users without
 projection. Legal-hold list/detail responses expose only safe release-request
 summaries and backend-calculated approval/rejection actions; self-approval is
 denied for ordinary governed administrators, while the approved audited
-Django-superuser exception remains in force. Phase 1A.4D.4 also suppresses duplicate release-request
+Django-superuser exception remains in force. Release-request hardening also suppresses duplicate release-request
 actions while a request is pending and revalidates `LEGAL_HOLD_ADMIN` and
 target scope for contextual Person and event hold actions.
 
@@ -501,10 +528,10 @@ auditing remains the deferred `GDPR-FUTURE-001` enhancement.
 
 ### Security implementation and activation status
 
-The accepted Phase 1A.4E integration preserves the separation between Django
+The accepted authorization integration preserves the separation between Django
 Staff CRM sessions and mobile JWT authentication, with capability enforcement,
 revocation, privacy governance, and safe API projections remaining backend
-authoritative. Phase 1A.5 legacy reconciliation is explicitly skipped for the
+authoritative. Legacy reconciliation is explicitly skipped for the
 test-only dataset; new Staff role assignment is limited to active STAFF users,
 or the approved active Django superuser exception, and active canonical roles.
 
@@ -533,7 +560,7 @@ the audited service path. Trusted provenance now requires an internal
 server-bound authority marker; caller-constructed `trusted=True` provenance is
 rejected. Targeted endpoint coverage includes schema, Swagger, and ReDoc under
 the same session and technical-permission policy. These corrections have
-targeted evidence only; the complete Phase 1C security gate remains open for
+targeted evidence only; the complete GDPR security gate remains open for
 GOV-005 caller/scheduling verification, uncovered GOV-006 writers, and the
 remaining AUTH-001/AUTH-002 disposition work.
 
@@ -551,3 +578,105 @@ scheduler in this repository. It rejects actorless invocation and remains safe
 at its service boundary. No new scheduler is introduced; integrating a caller
 and its activation controls is a production prerequisite if future role-loss
 workflows require automatic reconciliation.
+
+## Staff Management V1 — Authorization foundation
+
+The authoritative feature contract is in [STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md).
+The reusable backend policy is implemented in
+`staff_access.authorization` and routes the existing Staff Admin permission,
+supported invitation/lifecycle service authority checks, and Django Admin
+Staff role-assignment boundary through it.
+
+The policy recognizes either an active CRM Administrator with a canonical active
+assignment or an authenticated, active Django Superuser with a non-archived
+linked Person. The Superuser exception is Staff Management-specific: it does
+not grant general CRM, People, Marketing, Moderation or Privacy Administration
+authority, create a CRM role, or alter Django privilege flags. Django
+`is_staff` alone remains insufficient.
+
+Reusable predicates include `can_access_staff_management`,
+`is_eligible_staff_superuser`, `is_protected_staff_target`, `is_self_target`,
+and operation-specific `authorize_staff_operation`. Current User privilege
+flags classify technical targets; Person classification alone does not.
+Ordinary CRM administrators are denied self-targeted administrative operations
+and prohibited mutations against `is_staff` or `is_superuser` targets. Eligible
+Superusers remain subject to self-target restrictions and later governance
+checks.
+
+Authorization denials at the policy boundary record a safe,
+attributable `STAFF_AUTHORIZATION_DENIED` audit event. No passwords, tokens,
+emails, raw payloads or unnecessary personal data are recorded. Audit failure
+remains fail-closed. This is not complete lifecycle audit coverage.
+
+The `StaffAdminPermission` route boundary now records the same event for
+authenticated operators who fail the Staff Management admission predicate.
+Anonymous denials are intentionally not persisted to avoid audit amplification
+from ordinary public traffic. Route denials use a fixed operation and source
+and do not include request bodies, query values, credentials, tokens or target
+identifiers. Mutation-service denials remain independently audited at their
+authoritative service boundary, so a single denied request is not recorded by
+both layers.
+
+The legacy public
+`POST /api/v1/staff/invitations/<invitation_id>/<token>/redeem/` endpoint uses
+the configured `staff_invitation_accept` scoped throttle (`10/hour`). Token
+digest verification, expiry, single-use and privacy-safe error behavior remain
+unchanged. The newer public inspection and acceptance endpoints retain their
+existing separate throttle scopes.
+
+Security finding status: **STAFF-AUTH-002 Implemented / Verified (focused)**
+for route-boundary denial auditing, with focused regression coverage prepared
+and executed for authenticated, anonymous and audit-persistence-failure paths.
+**STAFF-AUTH-003 Implemented / Verified (scope/configuration)** for legacy invitation
+redemption throttling; token, expiry, single-use and activation compatibility
+are covered by focused regression evidence. **STAFF-AUTH-001 remains Confirmed / Intentionally
+Retained by explicit project-owner exception**: Django Admin password mutation
+behavior is unchanged, and this exception is not security remediation. FE-002
+and FE-003 remain Deferred — Post V1.
+
+Historical authorization-foundation verification: the focused Staff Management authorization, staff
+lifecycle and invitation regression set passed **79/79**; the affected
+authentication, session-revocation, GDPR privacy-governance and audit set
+passed **39/39**. These results are local isolated test evidence only.
+
+The current implementation enforces one active CRM-family role, two-person
+approval for CRM Administrator authority, protected technical accounts,
+final-Administrator continuity, independent staff/account lifecycles, and
+automatic suspension of individual privacy grants on staff deactivation.
+Full-suite and deployment verification remain separate acceptance evidence.
+
+CRM role-family integrity adds explicit family metadata. Canonical CRM roles carry
+the `CRM` family; supported role assignment, reactivation, revocation and
+replacement paths use the authoritative services and preserve historical
+assignments. One active, unrevoked assignment per User and non-null role family
+is database-constrained by `staff_access_one_active_role_family` after
+`staff_access.0009_role_family_integrity` is applied.
+
+Final Administrator continuity uses active User state, non-archived Person
+linkage, active canonical CRM_ADMIN role and active unrevoked assignment.
+Superuser status alone is not sufficient. CRM_ADMIN row locking serializes
+supported continuity decisions. This does not implement Administrator approval
+or account lifecycle workflows.
+
+Django Admin role assignment, reactivation and revocation actions invoke the
+same protected-target and self-target policy before calling the authoritative
+services. Direct unrestricted database administration remains outside the
+application trust boundary.
+
+### Privacy permission projections
+
+The reusable privacy projection is read-only and derives from the centralized
+evaluator. Ordinary permissions require an active account in `ACTIVE` lifecycle
+state, `STAFF` identity and an active canonical CRM role. Active restrictions
+override active grants and role defaults; suspended and revoked grants remain
+ineffective. The audited superuser bypass additionally requires an active,
+non-archived Person and `ACTIVE` account lifecycle state. Staff Detail uses the
+existing governed privacy-read boundary; Staff Management access alone does not
+disclose capability assignments or permission sources. Role previews are
+hypothetical and never authorize or persist the eventual role change.
+
+Staff reactivation is backend-authoritative and requires evidence of prior
+operational Staff access. Viewer and Manager restoration is immediate only for
+an active eligible account; Administrator restoration remains independently
+approved. Existing pending invitation-backed reactivation requests are not
+automatically consumed or activated by this rule.

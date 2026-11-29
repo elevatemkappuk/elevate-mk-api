@@ -18,7 +18,14 @@ from staff_access.models import StaffRole, StaffRoleAssignment
 
 def ensure_canonical_staff_roles():
     for code, name in StaffRole.CANONICAL_ROLES:
-        StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+        StaffRole.objects.update_or_create(
+            code=code,
+            defaults={
+                "name": name,
+                "family": StaffRole.CRM_ROLE_FAMILY,
+                "is_active": True,
+            },
+        )
 
 
 class MembershipModelTests(TestCase):

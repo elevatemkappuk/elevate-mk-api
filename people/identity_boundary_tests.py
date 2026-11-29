@@ -10,13 +10,21 @@ from people.admin import PersonAdmin
 from people.models import Person
 from staff_access.models import StaffRole, StaffRoleAssignment
 from config.test_utils import test_actor
-from people.services import correct_person_classification
+from people.services import correct_person_classification, validate_person_classification_transition
+from community.services import is_community_eligible_user
 
 
 class IdentityBoundaryTests(TestCase):
     def setUp(self):
         for code, name in StaffRole.CANONICAL_ROLES:
-            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+            StaffRole.objects.update_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )
 
     def test_new_people_default_to_community(self):
         person = Person.objects.create(first_name="New", last_name="Member")
@@ -63,7 +71,7 @@ class IdentityBoundaryTests(TestCase):
         person.refresh_from_db()
         self.assertEqual(person.record_type, Person.RecordType.COMMUNITY)
 
-    def test_crm_admin_classification_correction_revokes_linked_credentials(self):
+    def test_crm_admin_cannot_convert_community_identity_into_staff(self):
         actor = User.objects.create_user(
             email="classification-admin@example.com",
             password="testpass123",
@@ -84,13 +92,114 @@ class IdentityBoundaryTests(TestCase):
         )
         previous_auth_version = target.auth_version
 
-        corrected = correct_person_classification(
-            person_id=target.person_id,
-            target_record_type=Person.RecordType.STAFF.value,
-            actor_user=actor,
-            reason="Verified separate Staff identity.",
+        with self.assertRaises(ValidationError):
+            correct_person_classification(
+                person_id=target.person_id,
+                target_record_type=Person.RecordType.STAFF.value,
+                actor_user=actor,
+                reason="Verified separate Staff identity.",
+            )
+        target.refresh_from_db()
+        self.assertEqual(target.person.record_type, Person.RecordType.COMMUNITY)
+        self.assertEqual(target.auth_version, previous_auth_version)
+
+    def test_classification_correction_cannot_convert_community_and_staff_identities(self):
+        actor = User.objects.create_user(
+            email="boundary-admin@example.com",
+            password="testpass123",
+            person=Person.objects.create(
+                first_name="Boundary", last_name="Admin", record_type=Person.RecordType.STAFF,
+            ),
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=actor,
+            role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN),
+            assigned_by=test_actor(),
+        )
+        community = Person.objects.create(first_name="Community", last_name="Identity")
+        staff = Person.objects.create(
+            first_name="Staff", last_name="Identity", record_type=Person.RecordType.STAFF,
         )
 
-        self.assertEqual(corrected.record_type, Person.RecordType.STAFF.value)
-        target.refresh_from_db()
-        self.assertGreater(target.auth_version, previous_auth_version)
+        with self.assertRaises(ValidationError):
+            correct_person_classification(
+                person_id=community.pk,
+                target_record_type=Person.RecordType.STAFF.value,
+                actor_user=actor,
+                reason="Boundary test",
+            )
+        with self.assertRaises(ValidationError):
+            correct_person_classification(
+                person_id=staff.pk,
+                target_record_type=Person.RecordType.COMMUNITY.value,
+                actor_user=actor,
+                reason="Boundary test",
+            )
+
+    def test_classification_correction_cannot_use_technical_as_an_identity_bridge(self):
+        with self.assertRaises(ValidationError):
+            validate_person_classification_transition(
+                previous_type=Person.RecordType.COMMUNITY.value,
+                target_type=Person.RecordType.TECHNICAL.value,
+            )
+        with self.assertRaises(ValidationError):
+            validate_person_classification_transition(
+                previous_type=Person.RecordType.STAFF.value,
+                target_type=Person.RecordType.TECHNICAL.value,
+            )
+
+    def test_technical_identity_can_still_be_corrected_into_a_domain_identity(self):
+        actor = User.objects.create_user(
+            email="technical-correction-admin@example.com",
+            password="testpass123",
+            person=Person.objects.create(
+                first_name="Technical", last_name="Correction Admin",
+                record_type=Person.RecordType.STAFF,
+            ),
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=actor,
+            role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN),
+            assigned_by=test_actor(),
+        )
+        technical_community = Person.objects.create(
+            first_name="Technical", last_name="Community",
+            record_type=Person.RecordType.TECHNICAL,
+        )
+        technical_staff = Person.objects.create(
+            first_name="Technical", last_name="Staff",
+            record_type=Person.RecordType.TECHNICAL,
+        )
+
+        corrected_community = correct_person_classification(
+            person_id=technical_community.pk,
+            target_record_type=Person.RecordType.COMMUNITY.value,
+            actor_user=actor,
+            reason="Approved technical identity correction.",
+        )
+        corrected_staff = correct_person_classification(
+            person_id=technical_staff.pk,
+            target_record_type=Person.RecordType.STAFF.value,
+            actor_user=actor,
+            reason="Approved technical identity correction.",
+        )
+
+        self.assertEqual(corrected_community.record_type, Person.RecordType.COMMUNITY.value)
+        self.assertEqual(corrected_staff.record_type, Person.RecordType.STAFF.value)
+
+    def test_community_authorization_rejects_protected_staff_authorized_account(self):
+        person = Person.objects.create(first_name="Protected", last_name="Member")
+        user = User.objects.create_user(
+            email="protected-member@example.com",
+            password="testpass123",
+            person=person,
+            is_staff=True,
+        )
+        Membership.objects.create(
+            person=person,
+            status=Membership.Status.ACTIVE,
+            joined_at=date(2026, 1, 1),
+            membership_source=Membership.Source.COMMUNITY_PLATFORM,
+        )
+
+        self.assertFalse(is_community_eligible_user(user))

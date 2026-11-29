@@ -5,6 +5,7 @@ from unittest import mock
 
 from django.core.management import call_command, get_commands
 from django.db import IntegrityError
+from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
@@ -706,9 +707,10 @@ class AuthenticationApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["staff_roles"], [StaffRole.CRM_ADMIN])
 
-    def test_multiple_active_roles_are_returned_deterministically(self):
+    def test_second_active_crm_role_is_rejected_and_current_role_is_returned(self):
         StaffRoleAssignment.objects.assign_role(user=self.staff_user, role=self.manager_role, assigned_by=self.bootstrap)
-        StaffRoleAssignment.objects.assign_role(user=self.staff_user, role=self.admin_role, assigned_by=self.bootstrap)
+        with self.assertRaises(ValidationError):
+            StaffRoleAssignment.objects.assign_role(user=self.staff_user, role=self.admin_role, assigned_by=self.bootstrap)
         self.client.post(
             self.login_url,
             {"email": "staff@example.com", "password": self.password},
@@ -717,10 +719,7 @@ class AuthenticationApiTests(TestCase):
 
         response = self.client.get(self.me_url)
 
-        self.assertEqual(
-            response.data["staff_roles"],
-            [StaffRole.CRM_ADMIN, StaffRole.CRM_MANAGER],
-        )
+        self.assertEqual(response.data["staff_roles"], [StaffRole.CRM_MANAGER])
 
     def test_revoked_roles_are_excluded_from_me(self):
         assignment = StaffRoleAssignment.objects.assign_role(user=self.staff_user, role=self.admin_role, assigned_by=self.bootstrap)

@@ -6,6 +6,13 @@ workspace and API `AGENTS.md` files establish policy and authority boundaries;
 this guide records the operational details without changing application or
 production security settings.
 
+During feature implementation, permanent tests may be created and maintained
+without execution. Final hardening execution is now authorized: disposable
+isolated test databases, complete API regression, cross-repository regression,
+static checks and builds may be used. Provider calls and operational databases
+remain excluded. Current acceptance evidence must identify the exact command,
+database isolation, count, duration, failures, skips and limitations.
+
 ## Automatic test infrastructure
 
 `config/settings.py` sets `TEST_RUNNER` to
@@ -87,12 +94,28 @@ PostgreSQL and the repository's automatic test runner. The faster
 `backend-validation.yml` workflow performs system, migration, OpenAPI, and
 selected contract checks; it does not replace the full backend suite.
 
-During implementation, run only authorized focused tests. At feature
-completion run affected application and integration groups. At milestone
-closure run the complete fresh isolated API suite. CI runs its established
-comprehensive workflows. Separate approval remains required for tests,
-migrations, scanners, operational data, or other restricted operations when
-required by the workspace policy.
+During implementation, write and maintain focused, security, concurrency and
+regression tests, but do not execute test suites. Test execution is deferred
+until final hardening after the complete authorized Staff Management
+implementation is finished. At that point execute the complete API, CRM,
+Community and Mobile regression suites plus the required security,
+authorization, migration and concurrency validation. Do not treat interim
+test execution as stage acceptance. CI runs its established comprehensive
+workflows. Separate approval remains required for tests, migrations, scanners,
+operational data, or other restricted operations when required by the
+workspace policy.
+
+## Current hardening evidence
+
+The current API acceptance run discovered 1,560 tests and passed 1,560/1,560,
+including the PostgreSQL concurrency coverage after correcting test-only role
+fixture metadata. Community verification passed 208/208 tests, CRM verification
+passed 522/522 tests, and Mobile unit verification passed 22/22 tests. The
+Mobile end-to-end check remains unexecuted because
+the Playwright browser binary is unavailable and dependency installation is
+outside the approved scope. API OpenAPI schema generation emits existing
+warnings/errors during tests; these do not cause test failures but remain a
+release-readiness limitation.
 
 ## Performance evidence and troubleshooting
 

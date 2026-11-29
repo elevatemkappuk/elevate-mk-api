@@ -293,7 +293,7 @@ class CommunityProfileApiTests(TestCase):
             response = self.client.get(self.profile_url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertLessEqual(len(queries), 8)
+        self.assertLessEqual(len(queries), 9)
         self.assertEqual(response.data["professional"], {
             "job_title": "",
             "company": "",

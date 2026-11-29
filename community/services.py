@@ -1,5 +1,4 @@
 import hashlib
-import hmac
 import json
 import logging
 from dataclasses import dataclass
@@ -27,8 +26,15 @@ from brevo_marketing.routing import BREVO_PROVIDER
 from external_references.services import enqueue_coalesced_person_sync_job, enqueue_person_sync_job
 
 from community.models import CommunityAccountInvitation, CommunityEmailChangeRequest, CommunityProfile, JoinSubmissionReceipt
+from accounts.email_change import (
+    email_change_token_matches,
+    invalidate_other_email_change_requests,
+    normalize_login_email,
+)
+from accounts.revocation import revoke_user_credentials
 from community.locking import acquire_community_email_change_lock, acquire_community_join_email_lock, acquire_community_mobile_lock
 from notifications.models import TransactionalEmailJob
+from notifications.email_change import email_change_template_id
 from django.core.files.base import ContentFile
 
 from community.photos import ProfilePhotoValidationError, normalize_profile_photo
@@ -73,15 +79,28 @@ class CommunityEmailChangeVerificationError(Exception):
     """Generic public failure for an unusable or unsafe verification request."""
 
 
+class CommunityEmailChangeAuthenticationError(Exception):
+    """The verification credential requires the exact request owner session."""
+
+
 def is_community_eligible_user(user):
     """Return whether an authenticated User currently has Community access."""
     person = getattr(user, "person", None)
+    if getattr(user, "is_staff", False) or getattr(user, "is_superuser", False):
+        return False
+    from staff_access.models import StaffRole, StaffRoleAssignment
+
+    has_staff_authorization = StaffRoleAssignment.objects.active().filter(
+        user=user,
+        role__family=StaffRole.CRM_ROLE_FAMILY,
+    ).exists()
     return bool(
         getattr(user, "is_authenticated", False)
         and getattr(user, "is_active", False)
         and person is not None
         and person.record_type == Person.RecordType.BUSINESS
         and person.archived_at is None
+        and not has_staff_authorization
         and Membership.objects.filter(person=person, status=Membership.Status.ACTIVE).exists()
     )
 
@@ -93,7 +112,14 @@ def community_eligible_person_queryset(*, require_community_profile=False):
         archived_at__isnull=True,
         membership__status=Membership.Status.ACTIVE,
         user__is_active=True,
-    )
+        user__is_staff=False,
+        user__is_superuser=False,
+    ).exclude(
+        user__staff_role_assignments__is_active=True,
+        user__staff_role_assignments__revoked_at__isnull=True,
+        user__staff_role_assignments__role__is_active=True,
+        user__staff_role_assignments__role__family="CRM",
+    ).distinct()
     if require_community_profile:
         queryset = queryset.filter(community_profile__isnull=False)
     return queryset
@@ -143,7 +169,7 @@ def build_community_email_change_verification_url(*, request, token):
 def request_community_email_change(*, user, new_email, current_password, request):
     """Create a request-only email change and durable verification delivery work."""
     user_model = get_user_model()
-    normalized_email = normalize_email(new_email)
+    normalized_email = normalize_login_email(new_email)
     with transaction.atomic():
         locked_user = user_model.objects.select_for_update().select_related("person").get(pk=user.pk)
         person = Person.objects.select_for_update().get(pk=locked_user.person_id)
@@ -170,7 +196,7 @@ def request_community_email_change(*, user, new_email, current_password, request
             expires_at=now + timedelta(minutes=settings.COMMUNITY_EMAIL_CHANGE_EXPIRY_MINUTES),
         )
         TransactionalEmailJob.objects.create(
-            email_change_request=change_request, template_id=settings.BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID,
+            email_change_request=change_request, template_id=email_change_template_id(domain="community"),
             recipient_email=normalized_email, recipient_name=f"{person.first_name} {person.last_name}".strip(),
             first_name=person.first_name, expires_in_hours=1,
             expires_in_minutes=settings.COMMUNITY_EMAIL_CHANGE_EXPIRY_MINUTES,
@@ -185,20 +211,24 @@ def request_community_email_change(*, user, new_email, current_password, request
         return {"status": "VERIFICATION_REQUIRED", "detail": "Check your new email address for a verification link."}
 
 
-def complete_community_email_change(*, request_id, token, request):
-    """Verify and atomically complete a Community email change while logged out."""
+def complete_community_email_change(*, request_id, token, authenticated_user, request):
+    """Verify and atomically complete a Community email change for its owner."""
     try:
         request_stub = CommunityEmailChangeRequest.objects.only("id", "person_id", "user_id").get(public_id=request_id)
     except CommunityEmailChangeRequest.DoesNotExist as error:
         raise CommunityEmailChangeVerificationError from error
 
     user_model = get_user_model()
-    supplied_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     try:
         with transaction.atomic():
             locked_user = user_model.objects.select_for_update().get(pk=request_stub.user_id)
             person = Person.objects.select_for_update().get(pk=request_stub.person_id)
             change_request = CommunityEmailChangeRequest.objects.select_for_update().get(pk=request_stub.pk)
+
+            if authenticated_user is None or not getattr(authenticated_user, "is_authenticated", False):
+                raise CommunityEmailChangeVerificationError
+            if authenticated_user.pk != locked_user.pk:
+                raise CommunityEmailChangeAuthenticationError
 
             if (
                 change_request.user_id != locked_user.pk
@@ -206,7 +236,7 @@ def complete_community_email_change(*, request_id, token, request):
                 or not change_request.is_current
                 or change_request.expires_at <= timezone.now()
                 or not change_request.token_hash
-                or not hmac.compare_digest(change_request.token_hash, supplied_hash)
+                or not email_change_token_matches(change_request.token_hash, token)
             ):
                 raise CommunityEmailChangeVerificationError
             if not is_community_eligible_user(locked_user):
@@ -228,8 +258,20 @@ def complete_community_email_change(*, request_id, token, request):
             person.save(update_fields=["primary_email", "updated_at"])
             locked_user.email = requested_email
             locked_user.save(update_fields=["email"])
+            invalidate_other_email_change_requests(
+                user_id=locked_user.pk,
+                exclude_kind="community",
+                exclude_id=change_request.pk,
+            )
             change_request.used_at = timezone.now()
             change_request.save(update_fields=["used_at", "updated_at"])
+
+            revoke_user_credentials(
+                user=locked_user,
+                reason="community_email_change",
+                actor_user=locked_user,
+                request=request,
+            )
 
             audit = record_audit_event(
                 action=AuditEvent.Action.COMMUNITY_EMAIL_CHANGED,
@@ -250,7 +292,7 @@ def complete_community_email_change(*, request_id, token, request):
             )
             TransactionalEmailJob.objects.create(
                 email_change_request=change_request,
-                template_id=settings.BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID,
+                template_id=email_change_template_id(domain="community", security=True),
                 recipient_email=previous_email,
                 recipient_name=f"{person.first_name} {person.last_name}".strip(),
                 first_name=person.first_name,
@@ -722,11 +764,9 @@ def get_community_account_status(*, person):
     if user is not None:
         membership = _related_membership(person)
         is_eligible = bool(
-            user.is_active
-            and person.record_type == Person.RecordType.BUSINESS
-            and person.archived_at is None
-            and membership is not None
+            membership is not None
             and membership.status == Membership.Status.ACTIVE
+            and is_community_eligible_user(user)
         )
         return COMMUNITY_ACCOUNT_ACTIVE if is_eligible else COMMUNITY_ACCOUNT_ACCESS_UNAVAILABLE
 
