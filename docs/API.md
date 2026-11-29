@@ -825,7 +825,7 @@ Staff authorization note:
 
 Staff access lifecycle note:
 
-- the current Staff role grant, reactivation, and revocation workflows are managed through Django Admin rather than a public CRM API endpoint
+- Staff role grant, replacement, deactivation and eligible former-Staff reactivation are exposed through the authenticated Staff Management API; trusted Django Admin paths use the same lifecycle services where applicable
 - successful new role grant now writes immutable `AuditEvent` action `STAFF_ROLE_ASSIGNED`
 - successful reactivation of an existing revoked assignment row writes immutable `AuditEvent` action `STAFF_ROLE_REACTIVATED`
 - successful revocation writes immutable `AuditEvent` action `STAFF_ROLE_REVOKED`
@@ -841,9 +841,9 @@ Lifecycle foundation:
   only and requires a reason; it preserves global User authentication
   eligibility while revoking CRM-family roles, suspending individual grants,
   cancelling incompatible invitations and invalidating applicable proposals
-- the existing reactivation operation is restricted until the complete
-  invitation-backed reactivation workflow is implemented; it cannot be used as a
-  temporary direct reactivation path or to appoint a CRM Administrator
+- eligible previously activated former Staff may reactivate Viewer or Manager
+  access immediately; Administrator reactivation remains independently
+  approved, while first-time onboarding remains invitation-backed
 - global account disablement/enablement are internal service foundations only;
   no new public lifecycle endpoints were added in this foundation
 

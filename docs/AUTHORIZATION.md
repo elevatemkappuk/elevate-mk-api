@@ -628,9 +628,8 @@ Security finding status: **STAFF-AUTH-002 Implemented / Verified (focused)**
 for route-boundary denial auditing, with focused regression coverage prepared
 and executed for authenticated, anonymous and audit-persistence-failure paths.
 **STAFF-AUTH-003 Implemented / Verified (scope/configuration)** for legacy invitation
-redemption throttling; the throttle-scope regression is covered, while broader
-legacy redemption compatibility remains limited by pre-existing invitation
-activation test failures. **STAFF-AUTH-001 remains Confirmed / Intentionally
+redemption throttling; token, expiry, single-use and activation compatibility
+are covered by focused regression evidence. **STAFF-AUTH-001 remains Confirmed / Intentionally
 Retained by explicit project-owner exception**: Django Admin password mutation
 behavior is unchanged, and this exception is not security remediation. FE-002
 and FE-003 remain Deferred — Post V1.
@@ -640,13 +639,11 @@ lifecycle and invitation regression set passed **79/79**; the affected
 authentication, session-revocation, GDPR privacy-governance and audit set
 passed **39/39**. These results are local isolated test evidence only.
 
-The planned implementation must also enforce one active CRM-family role,
-two-person approval for CRM Administrator authority, protected technical
-accounts, final-Administrator continuity, independent staff/account lifecycles,
-and automatic suspension of individual privacy grants on staff deactivation.
-These remain **Approved / Planned** for future feature work, except where the
-foundational protected-target and self-target predicates are explicitly noted
-above. No incomplete Staff Management mutation workflow was added.
+The current implementation enforces one active CRM-family role, two-person
+approval for CRM Administrator authority, protected technical accounts,
+final-Administrator continuity, independent staff/account lifecycles, and
+automatic suspension of individual privacy grants on staff deactivation.
+Full-suite and deployment verification remain separate acceptance evidence.
 
 CRM role-family integrity adds explicit family metadata. Canonical CRM roles carry
 the `CRM` family; supported role assignment, reactivation, revocation and

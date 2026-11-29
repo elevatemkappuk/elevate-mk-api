@@ -51,6 +51,8 @@ class AdministratorProposalTests(TestCase):
         self.approver = self.user("approval-admin@example.com")
         self.target = self.user("promotion-target@example.com")
         self.onboard_target = self.user("onboard-target@example.com", active=False)
+        self.onboard_target.account_lifecycle_state = User.AccountLifecycleState.PENDING_ACTIVATION
+        self.onboard_target.save(update_fields=["account_lifecycle_state"])
         StaffRoleAssignment.objects.assign_role(
             user=self.proposer, role=StaffRole.CRM_ADMIN, assigned_by=self.bootstrap
         )
@@ -76,9 +78,13 @@ class AdministratorProposalTests(TestCase):
         self.assertTrue(response.data["can_propose_administrator_promotion"])
         self.assertTrue(can_propose_existing_administrator(actor_user=self.proposer, target_user=self.target))
 
-        StaffRoleAssignment.objects.assign_role(
-            user=self.target, role=StaffRole.CRM_ADMIN, assigned_by=self.bootstrap,
+        promotion = create_administrator_proposal(
+            actor_user=self.proposer,
+            operation=StaffAdministratorProposal.Operation.PROMOTE_EXISTING,
+            target_user=self.target,
+            reason="Prepare Administrator promotion eligibility assertion.",
         )
+        approve_administrator_proposal(proposal=promotion, actor_user=self.approver)
         response = self.client.get(f"/api/v1/staff/directory/{self.target.pk}/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertFalse(response.data["can_propose_administrator_promotion"])

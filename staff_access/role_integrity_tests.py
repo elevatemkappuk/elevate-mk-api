@@ -132,6 +132,9 @@ class StaffRoleIntegrityTests(TestCase):
 @skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row-level locking semantics.")
 class ConcurrentCrmRoleAssignmentTests(TransactionTestCase):
     def setUp(self):
+        for code, name in StaffRole.CANONICAL_ROLES:
+            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+        self.admin_role = StaffRole.objects.get(code=StaffRole.CRM_ADMIN)
         self.bootstrap = User.objects.create_superuser(
             email="role-concurrency-bootstrap@example.com",
             password="testpass123",
@@ -148,7 +151,7 @@ class ConcurrentCrmRoleAssignmentTests(TransactionTestCase):
         )
         StaffRoleAssignment.objects.assign_role(
             user=self.actor,
-            role=StaffRole.CRM_ADMIN,
+            role=self.admin_role,
             assigned_by=self.bootstrap,
         )
         self.target = User.objects.create_user(
@@ -186,10 +189,11 @@ class ConcurrentCrmRoleAssignmentTests(TransactionTestCase):
         for thread in threads:
             thread.join()
 
+        close_old_connections()
+        active_assignments = list(StaffRoleAssignment.objects.active().filter(user=self.target))
         self.assertEqual(
-            StaffRoleAssignment.objects.active()
-            .filter(user=self.target, role_family=StaffRole.CRM_ROLE_FAMILY)
-            .count(),
+            len([item for item in active_assignments if item.role_family == StaffRole.CRM_ROLE_FAMILY]),
             1,
+            f"active={[(item.role_id, item.role_family, item.is_active, item.revoked_at) for item in active_assignments]} errors={errors!r}",
         )
         self.assertEqual(len(errors), 1)

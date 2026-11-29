@@ -318,7 +318,7 @@ class GovernanceApiTests(TestCase):
         state = response.data["capabilities"][capability.code]
         self.assertTrue(state["restriction_active"])
         self.assertFalse(state["effective"])
-        self.assertIn("EXPLICIT_RESTRICTION", state["effective_explanation"]["sources"])
+        self.assertIn("INDIVIDUAL_RESTRICTION", state["effective_explanation"]["sources"])
         self.assertNotIn("INDIVIDUAL_GRANT", state["permitted_actions"])
 
     def test_target_projection_does_not_advertise_unsupported_suspend(self):

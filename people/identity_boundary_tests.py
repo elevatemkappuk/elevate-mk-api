@@ -64,7 +64,7 @@ class IdentityBoundaryTests(TestCase):
         person.refresh_from_db()
         self.assertEqual(person.record_type, Person.RecordType.COMMUNITY)
 
-    def test_crm_admin_classification_correction_revokes_linked_credentials(self):
+    def test_crm_admin_cannot_convert_community_identity_into_staff(self):
         actor = User.objects.create_user(
             email="classification-admin@example.com",
             password="testpass123",
@@ -85,16 +85,16 @@ class IdentityBoundaryTests(TestCase):
         )
         previous_auth_version = target.auth_version
 
-        corrected = correct_person_classification(
-            person_id=target.person_id,
-            target_record_type=Person.RecordType.STAFF.value,
-            actor_user=actor,
-            reason="Verified separate Staff identity.",
-        )
-
-        self.assertEqual(corrected.record_type, Person.RecordType.STAFF.value)
+        with self.assertRaises(ValidationError):
+            correct_person_classification(
+                person_id=target.person_id,
+                target_record_type=Person.RecordType.STAFF.value,
+                actor_user=actor,
+                reason="Verified separate Staff identity.",
+            )
         target.refresh_from_db()
-        self.assertGreater(target.auth_version, previous_auth_version)
+        self.assertEqual(target.person.record_type, Person.RecordType.COMMUNITY)
+        self.assertEqual(target.auth_version, previous_auth_version)
 
     def test_classification_correction_cannot_convert_community_and_staff_identities(self):
         actor = User.objects.create_user(

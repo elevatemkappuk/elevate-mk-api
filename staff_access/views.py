@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 import hashlib
 from drf_spectacular.utils import extend_schema, OpenApiResponse
@@ -354,7 +354,7 @@ def _staff_invitation_for_user(user):
     ).order_by("-created_at").first()
 
 
-def _staff_access_state(*, user, assignments, invitation, proposal, now):
+def _staff_access_state(*, user, assignments, invitation, proposal, now, has_historical_assignment=None):
     """Derive the directory state from authoritative lifecycle records."""
     if user.account_lifecycle_state == User.AccountLifecycleState.DISABLED:
         return "DISABLED"
@@ -373,20 +373,27 @@ def _staff_access_state(*, user, assignments, invitation, proposal, now):
             return "PENDING_INVITATION"
         if invitation_state in {"EXPIRED", "CANCELLED"}:
             return invitation_state
-    if StaffRoleAssignment.objects.filter(user=user).exists():
+    if has_historical_assignment is None:
+        has_historical_assignment = StaffRoleAssignment.objects.filter(user=user).exists()
+    if has_historical_assignment:
         return "FORMER"
     return "NO_ACCESS"
 
 
 def _staff_row(user, request):
-    assignments = list(
-        StaffRoleAssignment.objects.active().select_related("role").filter(user=user).order_by("role__code")
-    )
+    assignments = getattr(user, "_directory_active_assignments", None)
+    if assignments is None:
+        assignments = list(
+            StaffRoleAssignment.objects.active().select_related("role").filter(user=user).order_by("role__code")
+        )
+    else:
+        assignments = list(assignments)
     current_role = assignments[0].role.code if assignments else None
-    invitation = _staff_invitation_for_user(user)
-    proposal = StaffAdministratorProposal.objects.filter(
-        target_user=user, status__in=(StaffAdministratorProposal.Status.PENDING, StaffAdministratorProposal.Status.APPROVED),
-    ).order_by("-created_at").first()
+    invitations = getattr(user, "_directory_invitations", None)
+    invitation = invitations[0] if invitations else None
+    proposals = getattr(user, "_directory_proposals", None)
+    proposal = proposals[0] if proposals else None
+    historical_assignments = getattr(user, "_directory_all_assignments", None)
     now = timezone.now()
     staff_state = _staff_access_state(
         user=user,
@@ -394,6 +401,7 @@ def _staff_row(user, request):
         invitation=invitation,
         proposal=proposal,
         now=now,
+        has_historical_assignment=(None if historical_assignments is None else bool(historical_assignments)),
     )
     return {
         "user_id": user.pk,
@@ -419,7 +427,25 @@ class StaffDirectoryView(generics.ListAPIView):
         params = StaffDirectoryQuerySerializer(data=self.request.query_params)
         params.is_valid(raise_exception=True)
         self.query = params.validated_data
-        queryset = _staff_users_queryset()
+        queryset = _staff_users_queryset().prefetch_related(
+            Prefetch(
+                "staff_role_assignments",
+                queryset=StaffRoleAssignment.objects.active().select_related("role").order_by("role__code"),
+                to_attr="_directory_active_assignments",
+            ),
+            Prefetch(
+                "staff_role_assignments",
+                queryset=StaffRoleAssignment.objects.all().only("id", "user_id"),
+                to_attr="_directory_all_assignments",
+            ),
+            Prefetch(
+                "staff_administrator_proposals_targeted",
+                queryset=StaffAdministratorProposal.objects.filter(
+                    status__in=(StaffAdministratorProposal.Status.PENDING, StaffAdministratorProposal.Status.APPROVED),
+                ).order_by("-created_at"),
+                to_attr="_directory_proposals",
+            ),
+        )
         q = self.query.get("q", "").strip()
         if q:
             name_query = Q(person__first_name__icontains=q) | Q(person__last_name__icontains=q)
@@ -438,6 +464,29 @@ class StaffDirectoryView(generics.ListAPIView):
 
     def list(self, request, *args, **kwargs):
         users = list(self.filter_queryset(self.get_queryset()))
+        if users:
+            user_ids = [user.pk for user in users]
+            user_emails = [user.email for user in users]
+            invitations_by_user_id = {}
+            invitations_by_email = {}
+            invitations = StaffInvitation.objects.filter(
+                Q(target_user_id__in=user_ids) | Q(intended_email__in=user_emails),
+            ).order_by("-created_at")
+            for invitation in invitations:
+                if invitation.target_user_id and invitation.target_user_id not in invitations_by_user_id:
+                    invitations_by_user_id[invitation.target_user_id] = invitation
+                if invitation.intended_email not in invitations_by_email:
+                    invitations_by_email[invitation.intended_email] = invitation
+            for user in users:
+                candidates = [
+                    invitation
+                    for invitation in (
+                        invitations_by_user_id.get(user.pk),
+                        invitations_by_email.get(user.email),
+                    )
+                    if invitation is not None
+                ]
+                user._directory_invitations = [max(candidates, key=lambda item: item.created_at)] if candidates else []
         rows = [_staff_row(user, request) for user in users]
         known_emails = {user.email for user in users}
         from staff_access.permissions import user_has_capability

@@ -117,6 +117,8 @@ class CommunityPasswordResetRequestTests(TestCase):
         self.person.membership.status = Membership.Status.ACTIVE
         self.person.membership.ended_at = None
         self.person.membership.save(update_fields=["status", "ended_at"])
+        self.user.is_staff = False
+        self.user.save(update_fields=["is_staff"])
         with patch("community.views.send_transactional_email") as send_email:
             response = self.post()
         self.assertEqual(response.data, {"detail": self.detail})

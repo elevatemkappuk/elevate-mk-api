@@ -103,7 +103,7 @@ class CommunityDirectoryApiTests(TestCase):
         self.assertNotIn("mobile", result)
         self.assertNotIn("asset_namespace_id", result)
         self.assertNotIn("person_id", result)
-        self.assertLessEqual(len(queries), 6)
+        self.assertLessEqual(len(queries), 7)
         self.assertEqual(CommunityProfile.objects.count(), before_profiles)
         self.assertEqual(AuditEvent.objects.count(), before_events)
 

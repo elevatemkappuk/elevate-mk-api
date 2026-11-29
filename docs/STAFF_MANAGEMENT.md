@@ -1,6 +1,6 @@
 # Staff Management V1
 
-Status: **Directory, invitation, staff-access and global account lifecycle contracts implemented; runtime verification pending**
+Status: **Implemented; focused runtime verification complete, full regression and deployment verification pending**
 
 This document is the API repository's authoritative living guide for Staff
 Management V1. It records approved requirements and architecture, existing
@@ -15,8 +15,8 @@ invalidation. See [Authentication](AUTHENTICATION.md),
 
 ## Staff and Community identity boundary
 
-Implementation status: **Implemented**. Verification status: **Pending
-Verification**; automated tests remain deferred until final hardening.
+Implementation status: **Implemented**. Verification status: **Verified (focused)**;
+full regression and deployment verification remain pending final hardening.
 
 `Person.record_type` is the permanent identity-domain classification. `COMMUNITY`
 and `STAFF` identities cannot be converted into one another through supported
@@ -204,9 +204,10 @@ The existing transactional email infrastructure already supports
 `BREVO_STAFF_INVITATION_TEMPLATE_ID`. The approved Brevo template is ID `36`
 (`Elevate MK — Staff Invitation`) with parameters `first_name`, `role_name`,
 `invitation_url` and `expires_at`; the default invitation validity remains 72
-hours and configurable. This stage does not create invitation jobs, render the
-template, send email or call Brevo. Those actions belong to the secure
-invitation lifecycle implementation.
+hours and configurable. Invitation creation queues the durable
+`STAFF_INVITATION` job. The worker mints the one-time token at send time and
+renders the configured template; provider delivery remains an external
+operational concern and is not claimed by API queueing evidence.
 
 Account enablement follows the approved retained-authority rule: retained active
 roles and active privacy grants become effective again after fresh
@@ -255,6 +256,16 @@ isolated test databases. This evidence covers legacy redemption, throttling,
 invalid and replayed credentials, acceptance compatibility, and immediate
 reactivation; it does not replace final full-suite hardening.
 
+The Staff directory retains its authoritative unified user-and-invitation row
+semantics, ordering, filtering and pagination contract. Directory row
+enrichment now batches active and historical role assignments, latest
+invitation matching by target User or intended email, and Administrator
+proposal lookups before row construction. In an isolated 61-record fixture
+with a ten-row page, the measured directory query count decreased from 186 to
+7; a 121-record fixture remained within the same ten-query budget. This is
+focused local evidence, not a production performance claim. Derived lifecycle
+filters remain backend-owned and no caching or schema change was introduced.
+
 ## CRM role integrity and Administrator continuity
 
 The canonical CRM roles have explicit `StaffRole.family = "CRM"` metadata.
@@ -293,11 +304,9 @@ supported writer identified in this implementation is intended to bypass the ser
 or Admin safeguards.
 
 Remaining limitations: direct trusted database administration remains outside
-application controls; invitation-backed Administrator effecting remains in
-future feature work; account
-disablement, deactivation privacy suspension and complete lifecycle audit
-coverage remain later stages. `STAFF-001` is materially reduced for supported
-role mutation paths but is not globally resolved.
+application controls, and full lifecycle/audit/concurrency verification remains
+part of final hardening. `STAFF-001` is materially reduced for supported role
+mutation paths but is not globally resolved.
 
 ## Administrator approval governance
 
@@ -697,8 +706,9 @@ payloads or unnecessary personal data.
 
 ## API surface
 
-The following read-only, validation and operational contracts are implemented
-with runtime verification pending:
+The following read-only, validation and operational contracts are implemented;
+focused verification is complete and full runtime/deployment verification
+remains pending:
 
 ```text
 GET  /api/v1/staff/directory/
@@ -722,26 +732,37 @@ POST /api/v1/staff/administrator-proposals/{id}/reject/
 POST /api/v1/staff/administrator-proposals/{id}/cancel/
 ```
 
-The following mutation contracts remain outside this implementation:
+The following additional contracts are implemented:
 
 ```text
-POST /api/v1/staff/invitations/{id}/accept/
-POST /api/v1/staff/{id}/password-reset/
-POST /api/v1/staff/{id}/email-change/
-GET  /api/v1/staff/{id}/audit-history/
-GET  /api/v1/staff/{id}/privacy-summary/
+POST /api/v1/staff/invitations/accept/
+POST /api/v1/staff/account/password-reset/
+POST /api/v1/staff/account/email-change/
+POST /api/v1/staff/account/email-change/{id}/confirm/
+GET  /api/v1/staff/directory/{user_id}/activity/
+GET  /api/v1/staff/directory/{user_id}/ (privacy summary where authorized)
 ```
 
-Exact routes, DTOs, error contracts and OpenAPI definitions require the
-approved implementation design. No listed endpoint should be interpreted as
-deployed.
+Public inspection is non-mutating and acceptance remains protected by token,
+expiry, eligibility and throttling checks. Deployment/provider availability is
+not claimed by this source document.
 
 ## Verification and deferred work
 
-Required future verification includes role and invitation concurrency, approval
-staleness, final-admin continuity, technical-account protection, privacy grant
-suspension, audit-failure rollback, throttling, restricted projections and
-frontend cache invalidation.
+Final hardening evidence is mixed: the CRM suite passed 522/522 tests, while
+the API suite discovered 1,560 tests and retains one intermittent full-run
+PostgreSQL concurrency assertion despite the isolated concurrency test passing.
+Community passed 208/208 tests and Mobile unit verification passed 22/22;
+Mobile browser verification is unavailable because the Playwright browser is
+not installed. API system checks, migration drift checks and `migrate --plan`
+are clean. Existing OpenAPI schema-generation diagnostics remain visible.
+
+The unresolved full-run concurrency result means API verification remains
+Pending Verification for release purposes. The implementation evidence still
+covers role and invitation concurrency, approval staleness, final-admin
+continuity, technical-account protection, privacy grant suspension,
+audit-failure rollback, throttling, restricted projections and frontend cache
+invalidation at focused or isolated scope.
 
 Deferred items include comprehensive Person record-access auditing
 (`GDPR-FUTURE-001`), a general exceptional recovery UI, and a permanent legacy

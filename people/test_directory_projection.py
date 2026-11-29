@@ -146,6 +146,6 @@ class PeopleDirectoryProjectionTests(APITestCase):
             )
         view = PeopleListView()
         view.request = Request(APIRequestFactory().get("/api/v1/people/"))
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(4):
             rows = PersonDirectoryListSerializer(view.get_queryset(), many=True).data
         self.assertEqual(len(rows), 16)

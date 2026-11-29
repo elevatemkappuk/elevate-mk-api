@@ -6,12 +6,12 @@ workspace and API `AGENTS.md` files establish policy and authority boundaries;
 this guide records the operational details without changing application or
 production security settings.
 
-During the current Staff Management implementation, permanent tests may be
-created and maintained but automated tests, test-database creation, migration
-runtime validation, regression suites and provider calls are deferred until
-final hardening. Source compilation, Angular production builds, migration-plan
-inspection and diff checks remain permitted. Existing executed results remain
-historical evidence and are not current acceptance verification.
+During feature implementation, permanent tests may be created and maintained
+without execution. Final hardening execution is now authorized: disposable
+isolated test databases, complete API regression, cross-repository regression,
+static checks and builds may be used. Provider calls and operational databases
+remain excluded. Current acceptance evidence must identify the exact command,
+database isolation, count, duration, failures, skips and limitations.
 
 ## Automatic test infrastructure
 
@@ -104,6 +104,19 @@ test execution as stage acceptance. CI runs its established comprehensive
 workflows. Separate approval remains required for tests, migrations, scanners,
 operational data, or other restricted operations when required by the
 workspace policy.
+
+## Current hardening evidence
+
+The current API acceptance run discovered 1,560 tests. Community verification
+passed 208/208 tests, CRM verification passed 522/522 tests, and Mobile unit
+verification passed 22/22 tests. The API suite remains **Pending Verification**:
+one PostgreSQL concurrency assertion is intermittent in the complete run even
+though the isolated concurrency test passes; this is not recorded as a clean
+API acceptance result. The Mobile end-to-end check remains unexecuted because
+the Playwright browser binary is unavailable and dependency installation is
+outside the approved scope. API OpenAPI schema generation emits existing
+warnings/errors during tests; these do not cause test failures but remain a
+release-readiness limitation.
 
 ## Performance evidence and troubleshooting
 

@@ -45,6 +45,11 @@ class CommunityEmailChangeVerificationApiTests(TestCase):
             token_hash=hashlib.sha256(self.raw_token.encode()).hexdigest(),
             expires_at=timezone.now() + timedelta(hours=1),
         )
+        self.client.force_login(self.user)
+        session = self.client.session
+        session["elevate_auth_context"] = "community"
+        session["elevate_auth_version"] = self.user.auth_version
+        session.save()
 
     def test_valid_owner_verification_updates_both_identities_and_queues_durable_work(self):
         verification_job = TransactionalEmailJob.objects.create(
@@ -103,6 +108,7 @@ class CommunityEmailChangeVerificationApiTests(TestCase):
         self.assertEqual(self.client.get("/api/v1/community/me/").status_code, 401)
 
     def test_verification_requires_authentication(self):
+        self.client.logout()
         response = self.client.post(self.url, {"request_id": str(self.change_request.public_id), "token": self.raw_token}, format="json")
         self.assertEqual(response.status_code, 401)
 
@@ -123,6 +129,10 @@ class CommunityEmailChangeVerificationApiTests(TestCase):
         )
         other_user = User.objects.create_user(email="other@example.com", password=self.password, person=other_person)
         self.client.force_login(other_user)
+        session = self.client.session
+        session["elevate_auth_context"] = "community"
+        session["elevate_auth_version"] = other_user.auth_version
+        session.save()
         response = self.client.post(self.url, {"request_id": str(self.change_request.public_id), "token": self.raw_token}, format="json")
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.data["code"], "EMAIL_CHANGE_AUTHENTICATION_REQUIRED")
@@ -158,7 +168,7 @@ class CommunityEmailChangeVerificationApiTests(TestCase):
     def test_repeated_verification_cannot_repeat_canonical_mutation_or_jobs(self):
         payload = {"request_id": str(self.change_request.public_id), "token": self.raw_token}
         self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 200)
-        self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
+        self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 401)
         self.assertEqual(ExternalPersonSyncJob.objects.filter(job_type="PERSON_EMAIL_MIGRATION").count(), 1)
         self.assertEqual(TransactionalEmailJob.objects.filter(job_type=TransactionalEmailJob.JobType.COMMUNITY_EMAIL_CHANGE_SECURITY).count(), 1)
 
@@ -202,4 +212,5 @@ class CommunityEmailChangeVerificationApiTests(TestCase):
         kwargs = send.call_args.kwargs
         self.assertEqual(kwargs["recipient_email"], "current@example.com")
         self.assertEqual(kwargs["template_id"], "30")
-        self.assertEqual(kwargs["template_params"], {"first_name": "Amina"})
+        self.assertEqual(set(kwargs["template_params"]), {"first_name", "change_completed", "requested_at"})
+        self.assertTrue(kwargs["template_params"]["change_completed"])
