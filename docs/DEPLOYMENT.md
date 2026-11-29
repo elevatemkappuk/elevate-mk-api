@@ -36,10 +36,13 @@ The `Staging API smoke` workflow runs after a successful Railway
 `deployment_status` event whose exact environment is `positive-embrace / staging`.
 It checks out `deployment.sha` and targets the explicit staging API URL
 `https://elevate-mk-api-staging.up.railway.app`. The smoke is anonymous and
-read-only: it verifies CSRF bootstrap, OpenAPI availability, and unauthenticated
-authentication protection. It does not replace `Backend validation` or `Full
-backend tests`. These are post-deployment verification checks and do not gate
-the Railway deployment itself.
+read-only: it verifies CSRF bootstrap and security headers, protected OpenAPI
+access, unauthenticated authentication protection, representative Staff
+Management and GDPR governance denial boundaries, and safe rejection of a
+synthetic invalid invitation token. It never uses a real session, invitation
+credential, personal-data fixture, or provider call. It does not replace
+`Backend validation` or `Full backend tests`. These are post-deployment
+verification checks and do not gate the Railway deployment itself.
 
 ## Production API smoke
 
