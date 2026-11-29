@@ -754,11 +754,12 @@ Currently implemented rules:
 - The CRM People directory derives relationship from the optional Membership row rather than storing a relationship column on Person.
 - Directory classification filters use canonical Industry, Interest, Skill, and Tag identifiers; active `PersonTag` state determines current Tag membership.
 - `record_type=COMMUNITY` is the default for newly created people.
-- `COMMUNITY` and `STAFF` are permanent identity boundaries. Supported
-  classification correction cannot convert one into the other or move either
-  identity into `TECHNICAL` as an intermediate state. A `TECHNICAL` identity
-  may still be explicitly corrected into a permanent domain identity through
-  the authorized correction workflow.
+- `COMMUNITY`, `STAFF`, and `TECHNICAL` remain explicit identity
+  classifications. An active Django superuser may change `record_type` through
+  the audited Django Admin correction boundary, including Staff/Technical
+  transitions. Classification changes do not assign roles, Memberships, or
+  privacy grants; they preserve existing relationships and revoke linked
+  credentials so future authorization uses the new classification.
 - A person may have separate Community and Staff identities represented by
   separate `Person` and `User` rows; automatic linking and merging are not
   performed.
@@ -769,6 +770,9 @@ Currently implemented rules:
 - `Membership` is restricted to Community People, and ordinary Staff roles are
   restricted to Staff People. Classification remains distinct from the
   authorization or Membership grant itself.
+- Staff/Technical classification targets cannot have Membership records, and a
+  target cannot be classified as Community while it has active CRM roles.
+  These integrity checks are enforced by the correction service.
 - No hard-delete behavior is implemented at the application level.
 - Archiving is represented only by the optional `archived_at` field. No automatic archive workflow exists.
 

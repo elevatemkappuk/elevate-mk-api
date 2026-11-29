@@ -130,15 +130,21 @@ Client-provided role claims are not part of the current architecture.
 ## Authorization and Person Classification
 Current identity boundary:
 
-- `COMMUNITY` and `STAFF` classifications are permanent domain boundaries
+- `COMMUNITY`, `STAFF`, and `TECHNICAL` are explicit identity classifications
 - Community identities cannot receive ordinary CRM Staff roles
 - Staff identities cannot receive Community access or Memberships
 - classification alone never grants Staff authority; active Staff roles remain
   required
-- classification correction cannot convert a Community identity into Staff or
-  a Staff identity into Community, including by moving through `TECHNICAL`
-- explicitly managed Technical identities may still be corrected into a
-  permanent domain identity through the authorized correction workflow
+- active Django superusers may change `Person.record_type` through the audited
+  Django Admin boundary, including Staff/Technical transitions; the operation
+  does not assign roles, memberships, or privacy grants
+- ordinary CRM, Community, Mobile, and public API consumers cannot change
+  `Person.record_type`; the CRM display remains read-only
+- classification changes preserve existing User/Person relationships and
+  assignments, but revoke credentials so subsequent authentication evaluates
+  the new classification
+- Staff/Technical targets cannot have Membership records, and a Community
+  target with active CRM roles is rejected by the correction service
 - protected Django technical accounts remain governed by the narrow superuser
   exception and protected-account safeguards
 

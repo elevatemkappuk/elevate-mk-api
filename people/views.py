@@ -11,7 +11,7 @@ from rest_framework import generics, serializers, status
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
@@ -77,6 +77,15 @@ class HasPeopleWriteAccess(HasActiveStaffRoleCodes):
         StaffRole.CRM_ADMIN,
         StaffRole.CRM_MANAGER,
     )
+
+
+class ClassificationAdminOnlyPermission(BasePermission):
+    """Keep the legacy API route non-mutating; correction is Django Admin-only."""
+
+    message = "Person classification changes are available only through Django Admin."
+
+    def has_permission(self, request, view):
+        return False
 
 
 class PersonLifecycleConflict(APIException):
@@ -648,8 +657,9 @@ class PersonDetailView(BusinessPersonQuerysetMixin, generics.RetrieveAPIView):
 
 class PersonClassificationCorrectionView(generics.GenericAPIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
-    permission_classes = [IsAuthenticated, HasActiveStaffRoleCodes]
-    required_role_codes = (StaffRole.CRM_ADMIN,)
+    # Retain the URL for compatibility, but do not expose a second mutation
+    # pathway outside the audited Django Admin workflow.
+    permission_classes = [IsAuthenticated, ClassificationAdminOnlyPermission]
     serializer_class = PersonClassificationCorrectionSerializer
 
     def post(self, request, person_id):
