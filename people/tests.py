@@ -27,7 +27,14 @@ from tags.models import PersonTag, Tag
 def ensure_canonical_staff_roles():
     """Restore migration-seeded role fixtures after TransactionTestCase flushes."""
     for code, name in StaffRole.CANONICAL_ROLES:
-        StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+        StaffRole.objects.update_or_create(
+            code=code,
+            defaults={
+                "name": name,
+                "family": StaffRole.CRM_ROLE_FAMILY,
+                "is_active": True,
+            },
+        )
 
 
 @override_settings(ROOT_URLCONF="config.urls")

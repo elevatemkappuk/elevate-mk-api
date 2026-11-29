@@ -133,7 +133,14 @@ class StaffRoleIntegrityTests(TestCase):
 class ConcurrentCrmRoleAssignmentTests(TransactionTestCase):
     def setUp(self):
         for code, name in StaffRole.CANONICAL_ROLES:
-            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+            StaffRole.objects.update_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )
         self.admin_role = StaffRole.objects.get(code=StaffRole.CRM_ADMIN)
         self.bootstrap = User.objects.create_superuser(
             email="role-concurrency-bootstrap@example.com",

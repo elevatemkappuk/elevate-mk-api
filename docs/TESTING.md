@@ -107,12 +107,11 @@ workspace policy.
 
 ## Current hardening evidence
 
-The current API acceptance run discovered 1,560 tests. Community verification
-passed 208/208 tests, CRM verification passed 522/522 tests, and Mobile unit
-verification passed 22/22 tests. The API suite remains **Pending Verification**:
-one PostgreSQL concurrency assertion is intermittent in the complete run even
-though the isolated concurrency test passes; this is not recorded as a clean
-API acceptance result. The Mobile end-to-end check remains unexecuted because
+The current API acceptance run discovered 1,560 tests and passed 1,560/1,560,
+including the PostgreSQL concurrency coverage after correcting test-only role
+fixture metadata. Community verification passed 208/208 tests, CRM verification
+passed 522/522 tests, and Mobile unit verification passed 22/22 tests. The
+Mobile end-to-end check remains unexecuted because
 the Playwright browser binary is unavailable and dependency installation is
 outside the approved scope. API OpenAPI schema generation emits existing
 warnings/errors during tests; these do not cause test failures but remain a

@@ -104,7 +104,11 @@ class ElevateTestRunner(DiscoverRunner):
         for code, name in StaffRole.CANONICAL_ROLES:
             StaffRole.objects.update_or_create(
                 code=code,
-                defaults={"name": name, "is_active": True},
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
             )
         canonical_role_codes = {code for code, _name in StaffRole.CANONICAL_ROLES}
         unexpected_role_codes = set(StaffRole.objects.values_list("code", flat=True)) - canonical_role_codes

@@ -28,7 +28,14 @@ class StaffInvitationTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         for code, name in StaffRole.CANONICAL_ROLES:
-            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+            StaffRole.objects.update_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )
         self.actor = User.objects.create_superuser(
             email="admin@example.com",
             password="Strong-password-123!",

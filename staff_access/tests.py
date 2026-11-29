@@ -1138,7 +1138,11 @@ class FinalCrmAdminConcurrencyTests(TransactionTestCase):
     def setUp(self):
         self.role, _created = StaffRole.objects.update_or_create(
             code=StaffRole.CRM_ADMIN,
-            defaults={"name": "CRM Admin", "is_active": True},
+            defaults={
+                "name": "CRM Admin",
+                "family": StaffRole.CRM_ROLE_FAMILY,
+                "is_active": True,
+            },
         )
         self.bootstrap = User.objects.create_superuser(
             email="concurrency-bootstrap@example.com",

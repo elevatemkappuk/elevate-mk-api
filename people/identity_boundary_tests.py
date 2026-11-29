@@ -17,7 +17,14 @@ from community.services import is_community_eligible_user
 class IdentityBoundaryTests(TestCase):
     def setUp(self):
         for code, name in StaffRole.CANONICAL_ROLES:
-            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+            StaffRole.objects.update_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )
 
     def test_new_people_default_to_community(self):
         person = Person.objects.create(first_name="New", last_name="Member")

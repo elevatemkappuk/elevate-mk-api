@@ -749,16 +749,15 @@ not claimed by this source document.
 
 ## Verification and deferred work
 
-Final hardening evidence is mixed: the CRM suite passed 522/522 tests, while
-the API suite discovered 1,560 tests and retains one intermittent full-run
-PostgreSQL concurrency assertion despite the isolated concurrency test passing.
-Community passed 208/208 tests and Mobile unit verification passed 22/22;
-Mobile browser verification is unavailable because the Playwright browser is
-not installed. API system checks, migration drift checks and `migrate --plan`
-are clean. Existing OpenAPI schema-generation diagnostics remain visible.
+Final hardening evidence includes API 1,560/1,560, CRM 522/522, Community
+208/208, and Mobile unit 22/22 passed. The API concurrency assertion was
+resolved by restoring canonical role-family metadata in test fixtures; the
+locking implementation and assertion were preserved. Mobile browser
+verification is unavailable because the Playwright browser is not installed.
+API system checks, migration drift checks and `migrate --plan` are clean.
+Existing OpenAPI schema-generation diagnostics remain visible.
 
-The unresolved full-run concurrency result means API verification remains
-Pending Verification for release purposes. The implementation evidence still
+API verification is complete for the executed serial suite. The implementation evidence still
 covers role and invitation concurrency, approval staleness, final-admin
 continuity, technical-account protection, privacy grant suspension,
 audit-failure rollback, throttling, restricted projections and frontend cache

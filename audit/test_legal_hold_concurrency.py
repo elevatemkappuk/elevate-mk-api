@@ -40,7 +40,14 @@ class LegalHoldConcurrencyTests(TransactionTestCase):
 
     def _ensure_reference_state(self):
         for code, name in StaffRole.CANONICAL_ROLES:
-            StaffRole.objects.update_or_create(code=code, defaults={"name": name, "is_active": True})
+            StaffRole.objects.update_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )
         for code, name, description in CapabilityDefinition.CANONICAL_CAPABILITIES:
             CapabilityDefinition.objects.update_or_create(
                 code=code,
