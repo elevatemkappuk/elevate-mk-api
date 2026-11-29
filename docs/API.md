@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-11-24
+Last Updated: 2026-11-29
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -821,7 +821,8 @@ Staff authorization note:
 
 - authenticated non-staff users still receive `200 OK`
 - their `staff_roles` value is an empty list
-- no Staff CRUD endpoints are currently implemented
+- `/api/v1/auth/me/` is not a Staff CRUD endpoint; Staff Management routes are
+  documented separately below and require their own CRM authorization.
 
 Staff access lifecycle note:
 
@@ -3277,6 +3278,9 @@ hardening.
 The Staff Management API is documented in [STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md).
 Directory/detail routes, onboarding, invitation, Administrator approval, role,
 lifecycle, account-security and verified login-email routes are implemented in
-source and remain **Pending Verification** until final hardening. Public token
-inspection is non-mutating; login-email completion requires authenticated exact
-target ownership.
+source. The final serial hardening run passed 1,560/1,560 API tests, including
+the PostgreSQL role-concurrency coverage; Django checks and migration-drift
+checks also passed. Persistent-database migration application, Mobile browser
+E2E, and clean OpenAPI schema diagnostics remain separately unverified.
+Public token inspection is non-mutating; login-email completion requires
+authenticated exact target ownership.

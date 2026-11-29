@@ -1,6 +1,6 @@
 # Elevate MK Database
 Status: Living Documentation
-Last Updated: 2026-11-24
+Last Updated: 2026-11-29
 
 ## Scope
 This document describes the Elevate-owned database/domain structures currently implemented in the Django API codebase.
@@ -46,6 +46,8 @@ The current Elevate-owned models are:
 - `staff_access.CapabilityProposalDecision`
 - `staff_access.StaffAdministratorProposal`
 - `staff_access.StaffAdministratorProposalDecision`
+- `staff_access.StaffInvitation`
+- `staff_access.StaffEmailChangeRequest`
 - `data_imports.ImportBatch`
 - `data_imports.ImportRecord`
 - `events.Event`
@@ -1304,6 +1306,7 @@ Purpose:
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
 | `code` | `CharField(max_length=100, unique=True)` | not null, `blank=False` | none | Stable machine-readable authorization identifier |
 | `name` | `CharField(max_length=255)` | not null, `blank=False` | none | Human-readable role name |
+| `family` | `CharField(max_length=100)` | `null=True`, `blank=True` | none | Role-family integrity metadata; canonical CRM roles use `CRM` |
 | `is_active` | `BooleanField` | not null | `True` | Inactive roles are excluded from active authorization evaluation |
 | `created_at` | `DateTimeField` | not null | `auto_now_add=True` | Set automatically on create |
 | `updated_at` | `DateTimeField` | not null | `auto_now=True` | Updated automatically on save |
@@ -1317,6 +1320,8 @@ Current implementation:
   - `CRM_ADMIN`
   - `CRM_MANAGER`
   - `CRM_VIEWER`
+- canonical CRM roles have `family="CRM"`; role-family metadata is used by
+  the active-assignment integrity constraint and backend role services
 
 ### Relationships
 | Related Model | Relationship | Direction | on_delete | Notes |
@@ -1342,6 +1347,7 @@ Purpose:
 | `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
 | `user` | `ForeignKey(accounts.User)` | not null, `blank=False` | none | Subject account receiving the role |
 | `role` | `ForeignKey(staff_access.StaffRole)` | not null, `blank=False` | none | Assigned canonical role |
+| `role_family` | `CharField(max_length=100)` | `null=True`, `blank=True` | derived from role | Denormalized role-family integrity metadata |
 | `is_active` | `BooleanField` | not null | `True` | Inactive assignment is excluded from authorization |
 | `assigned_at` | `DateTimeField` | not null | `timezone.now` | Assignment timestamp |
 | `assigned_by` | `ForeignKey(accounts.User)` | `null=True`, `blank=True` | none | Audit field for actor who assigned; nullable for bootstrap/system |
@@ -1354,6 +1360,9 @@ Purpose:
 Current implementation:
 
 - unique constraint on `user` + `role`
+- conditional unique constraint on `user` + `role_family` for active,
+  unrevoked, non-null families; this permits at most one active CRM-family
+  role while preserving historical assignments and future complementary families
 - default ordering is `user_id`, `role__code`, `id`
 - active authorization evaluation requires:
   - `is_active=True`
@@ -1376,7 +1385,8 @@ Currently implemented rules:
 - manager method `assign_role(...)` reuses an existing user-role row when reactivating
 - reactivation clears revocation state and restores `is_active=True`
 - assignments belong to `User`, not `Person`
-- a user may hold multiple different roles
+- a user may retain multiple historical or complementary-family roles, but may
+  hold only one active, unrevoked role in the CRM family
 - duplicate rows for the same `user` + `role` pair are prevented
 - current Django Admin lifecycle writes immutable audit history for successful grant, reactivation, and revocation
 
@@ -1703,15 +1713,14 @@ the previous schema could not distinguish pending activation from deliberate
 global disablement. The migration is additive, preserves User identity and is
 not applied to the persistent database.
 
-The remaining planned schema work may extend `StaffInvitation` with explicit
-Person/User linkage and approval dependency fields, and add indexes needed for
-invitation-backed effecting. One active role within the CRM family is enforced
-transactionally and with a database-backed invariant without blocking future
-complementary role families.
-
-These are **Implemented / Unverified for persistent deployment** changes. The
-current production/test data has not been reconciled in this documentation
-stage.
+Migration `staff_access.0011_staffinvitation_target_and_reason` adds explicit
+target-User linkage, operation and reason fields to `StaffInvitation`, while
+preserving its single-use digest, expiry, cancellation and supersession
+lifecycle. Migration `staff_access.0012_staffemailchangerequest_integrity`
+adds the integrity constraints required by the Staff email-change workflow.
+Both migrations are additive and remain **unapplied to the operational
+database**; they were applied through the isolated test-database migration
+graph used for final hardening.
 
 `StaffEmailChangeRequest` adds `existing_email`, mandatory administrative
 `reason`, and `cancelled_at` to preserve the login-email workflow's immutable
