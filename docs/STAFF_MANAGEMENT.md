@@ -18,13 +18,15 @@ invalidation. See [Authentication](AUTHENTICATION.md),
 Implementation status: **Implemented**. Verification status: **Verified (focused)**;
 full regression and deployment verification remain pending final hardening.
 
-`Person.record_type` is the permanent identity-domain classification. `COMMUNITY`
-and `STAFF` identities cannot be converted into one another through supported
-classification correction, onboarding, registration, Membership creation or
-role assignment paths, including through an intermediate `TECHNICAL` state.
-Staff deactivation preserves the Staff classification, and reactivation reuses
-the existing Staff `Person`/`User` identity. An explicitly managed
-`TECHNICAL` identity may still be corrected into a permanent domain identity.
+`Person.record_type` is the identity-domain classification. Active Django
+superusers may change it through the audited Django Admin correction boundary,
+including Staff/Technical transitions. The operation preserves the existing
+Person/User relationship and role assignments, does not assign roles,
+Memberships, or privacy grants, and revokes linked credentials so future
+authorization evaluates the new classification. Staff deactivation preserves
+the Staff classification, and reactivation reuses the existing Staff
+`Person`/`User` identity. The CRM and public API editing surfaces remain
+read-only for classification.
 
 The same physical individual may have independent Community and Staff
 `Person`/`User` identities. The backend does not automatically link, merge or
