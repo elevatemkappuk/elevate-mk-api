@@ -28,6 +28,12 @@ class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
             return queryset.none()
         return queryset
 
+    def list(self, request, *args, **kwargs):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        return super().list(request, *args, **kwargs)
+
     def create(self, request, *args, **kwargs):
         if not __import__("staff_access.permissions", fromlist=["user_has_capability"]).user_has_capability(request.user, CapabilityDefinition.EVENTS_CREATE, request=request):
             return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
@@ -41,13 +47,19 @@ class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
     queryset = Event.objects.all()
     serializer_class = EventSerializer
 
+    def retrieve(self, request, *args, **kwargs):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        return super().retrieve(request, *args, **kwargs)
+
     def update(self, request, *args, **kwargs):
         if not __import__("staff_access.permissions", fromlist=["user_has_capability"]).user_has_capability(request.user, CapabilityDefinition.EVENTS_EDIT, request=request):
             return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
         event = self.get_object()
         serializer = self.get_serializer(event, data=request.data, partial=kwargs.pop("partial", False))
         serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(update_event(event=event, actor=request.user, **serializer.validated_data)).data)
+        return Response(self.get_serializer(update_event(event=event, actor=request.user, **serializer.validated_data), context={"request": request}).data)
 
 
 class EventTransitionView(EventsBaseView, APIView):
@@ -66,7 +78,7 @@ class EventTransitionView(EventsBaseView, APIView):
             return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
         event = get_object_or_404(Event, pk=pk)
         event = transition_event(event=event, actor=request.user, transition=transition, reason=request.data.get("reason", ""))
-        return Response(EventSerializer(event).data)
+        return Response(EventSerializer(event, context={"request": request}).data)
 
 
 class EventPublicationScheduleView(EventsBaseView, APIView):
@@ -91,11 +103,8 @@ class EventPublicationScheduleCancelView(EventsBaseView, APIView):
         from staff_access.permissions import user_has_capability
         if not user_has_capability(request.user, CapabilityDefinition.EVENTS_PUBLISH, request=request):
             return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
-        schedule = get_object_or_404(EventPublicationSchedule, pk=schedule_id, event_id=pk)
-        if schedule.status not in {EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.FAILED}:
-            return Response({"detail": "Only pending or failed schedules can be cancelled."}, status=status.HTTP_409_CONFLICT)
-        schedule.status = EventPublicationSchedule.Status.CANCELLED
-        schedule.save(update_fields=["status", "updated_at"])
+        from events.services import cancel_publication_schedule
+        schedule = cancel_publication_schedule(schedule=get_object_or_404(EventPublicationSchedule, pk=schedule_id, event_id=pk), actor=request.user)
         return Response({"id": schedule.id, "status": schedule.status})
 
 
@@ -114,7 +123,7 @@ class EventRecurrenceGenerateView(EventsBaseView, APIView):
             return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
         from events.services import generate_series_occurrences
         events = generate_series_occurrences(series=get_object_or_404(EventSeries, pk=pk), actor=request.user, limit=min(int(request.data.get("limit", 100)), 100))
-        return Response(EventSerializer(events, many=True).data, status=status.HTTP_201_CREATED)
+        return Response(EventSerializer(events, many=True, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 
 class EventDeleteView(EventsBaseView, APIView):
@@ -168,11 +177,19 @@ class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
         from staff_access.permissions import user_has_capability
         return super().get_queryset() if user_has_capability(self.request.user, CapabilityDefinition.EVENTS_READ, request=self.request) else self.queryset.none()
 
+    def list(self, request, *args, **kwargs):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        return super().list(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         from staff_access.permissions import user_has_capability
         if not user_has_capability(self.request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request=self.request):
             self.permission_denied(self.request)
         tags = serializer.validated_data.pop("tags", None)
-        series = EventSeries.objects.create(created_by=self.request.user, updated_by=self.request.user, **serializer.validated_data)
+        series = EventSeries(created_by=self.request.user, updated_by=self.request.user, **serializer.validated_data)
+        series.full_clean()
+        series.save()
         if tags is not None:
             series.tags.set(tags)

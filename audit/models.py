@@ -162,6 +162,8 @@ class AuditEvent(models.Model):
         EVENT_ARCHIVED = "EVENT_ARCHIVED", "Event archived"
         EVENT_RESTORED = "EVENT_RESTORED", "Event restored"
         EVENT_DELETED = "EVENT_DELETED", "Event deleted"
+        EVENT_PUBLICATION_SCHEDULED = "EVENT_PUBLICATION_SCHEDULED", "Event publication scheduled"
+        EVENT_PUBLICATION_CANCELLED = "EVENT_PUBLICATION_CANCELLED", "Event publication schedule cancelled"
         PERSON_EXPORT_GENERATED = "PERSON_EXPORT_GENERATED", "Person data export generated"
         PERSON_EXPORT_DENIED = "PERSON_EXPORT_DENIED", "Person data export denied"
         CAPABILITY_PROPOSAL_CREATED = "CAPABILITY_PROPOSAL_CREATED", "Capability proposal created"

@@ -1,11 +1,12 @@
 from datetime import timedelta
+import json
 
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from events.models import Event, EventParticipation, ExternalEventReference
-from events.services import attach_participation_reference, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
+from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html
 from memberships.models import Membership
 from people.models import Person
 
@@ -74,3 +75,25 @@ class EventFoundationTests(SimpleTestCase):
     def test_rich_text_sanitizer_removes_script_and_unsafe_links(self):
         value = sanitize_description_html('<script>alert(1)</script><p onclick="bad()">Hello</p><a href="javascript:alert(1)">bad</a>')
         self.assertNotIn('<script', value); self.assertNotIn('onclick', value); self.assertNotIn('javascript:', value); self.assertIn('<p>', value)
+
+
+class EventOperationsTests(TestCase):
+    def test_annual_series_generation_is_idempotent(self):
+        first = timezone.now().replace(month=1, day=15, hour=10, minute=0, second=0, microsecond=0)
+        series = EventSeries.objects.create(title="Annual Forum", timezone="Europe/London", first_start_at=first, default_duration_minutes=90, recurrence_rule=json.dumps({"frequency": "ANNUALLY", "interval": 1}), generation_until=first + timedelta(days=800))
+        first_batch = generate_series_occurrences(series=series, limit=10)
+        second_batch = generate_series_occurrences(series=series, limit=10)
+        self.assertEqual(len(first_batch), 3)
+        self.assertEqual(second_batch, [])
+        self.assertEqual(Event.objects.filter(series=series).count(), 3)
+
+    def test_never_published_event_deletion_keeps_durable_evidence(self):
+        event = Event.objects.create(name="Draft", start_at=timezone.now(), timezone="Europe/London")
+        evidence = delete_event(event=event, actor=None, confirmation_text="DELETE EVENT")
+        self.assertFalse(Event.objects.filter(pk=event.pk).exists())
+        self.assertTrue(EventDeletionEvidence.objects.filter(pk=evidence.pk, event_public_id=event.public_id).exists())
+
+    def test_external_media_requires_structured_provider_reference(self):
+        event = Event.objects.create(name="Media Event", start_at=timezone.now(), timezone="Europe/London")
+        media = create_media(actor=None, event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, provider="YOUTUBE", video_id="abc123")
+        self.assertEqual(media.external_provider, "YOUTUBE")

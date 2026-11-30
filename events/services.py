@@ -2,8 +2,10 @@ import re
 import calendar
 import hashlib
 import json
-from datetime import timedelta
+import uuid
+from datetime import datetime, timedelta
 from html import escape
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -31,25 +33,52 @@ def sanitize_description_html(value):
     """
     if not value:
         return ""
-    value = re.sub(r"<\s*(script|style|iframe|object|embed)[^>]*>.*?<\s*/\s*\1\s*>", "", value, flags=re.I | re.S)
 
-    def clean_tag(match):
-        closing, tag, attrs = match.groups()
-        tag = tag.lower()
-        if tag not in ALLOWED_RICH_TEXT_TAGS:
-            return ""
-        if closing:
-            return f"</{tag}>"
-        if tag == "br":
-            return "<br>"
-        if tag != "a":
-            return f"<{tag}>"
-        href = re.search(r"href\s*=\s*(['\"])(.*?)\1", attrs, flags=re.I | re.S)
-        if not href or not re.match(r"^(https?://|mailto:)", href.group(2), flags=re.I):
-            return "<a>"
-        return f'<a href="{escape(href.group(2), quote=True)}" rel="noopener noreferrer">'
+    class SafeRichTextParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.output = []
+            self.skip_depth = 0
 
-    return re.sub(r"<\s*(/?)\s*([a-z0-9]+)([^>]*)>", clean_tag, value, flags=re.I)
+        def handle_starttag(self, tag, attrs):
+            tag = tag.lower()
+            if tag in {"script", "style", "iframe", "object", "embed", "svg", "math"}:
+                self.skip_depth += 1
+                return
+            if self.skip_depth or tag not in ALLOWED_RICH_TEXT_TAGS:
+                return
+            if tag == "br":
+                self.output.append("<br>")
+            elif tag == "a":
+                href = next((value for name, value in attrs if name.lower() == "href" and value), "")
+                if re.match(r"^(https?://|mailto:)", href, flags=re.I):
+                    self.output.append(f'<a href="{escape(href, quote=True)}" rel="noopener noreferrer">')
+                else:
+                    self.output.append("<a>")
+            else:
+                self.output.append(f"<{tag}>")
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            if tag.lower() != "br":
+                self.handle_endtag(tag)
+
+        def handle_endtag(self, tag):
+            tag = tag.lower()
+            if tag in {"script", "style", "iframe", "object", "embed", "svg", "math"}:
+                self.skip_depth = max(0, self.skip_depth - 1)
+                return
+            if not self.skip_depth and tag in ALLOWED_RICH_TEXT_TAGS and tag != "br":
+                self.output.append(f"</{tag}>")
+
+        def handle_data(self, data):
+            if not self.skip_depth:
+                self.output.append(escape(data))
+
+    parser = SafeRichTextParser()
+    parser.feed(str(value))
+    parser.close()
+    return "".join(parser.output)
 
 
 def _audit(*, action, event, actor, changes=None):
@@ -69,8 +98,15 @@ def create_event(*, actor, **values):
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
     if not values.get("slug"):
-        values["slug"] = slugify(values["name"])
-    event = Event.objects.create(**values)
+        base_slug = slugify(values["name"]) or "event"
+        values["slug"] = base_slug
+        suffix = 2
+        while Event.objects.filter(slug=values["slug"]).exists():
+            values["slug"] = f"{base_slug}-{suffix}"
+            suffix += 1
+    event = Event(**values)
+    event.full_clean()
+    event.save()
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
@@ -100,7 +136,10 @@ def update_event(*, event, actor, **values):
 
 @transaction.atomic
 def transition_event(*, event, actor, transition, reason=""):
+    event = Event.objects.select_for_update().get(pk=event.pk)
     if transition == "publish":
+        if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
+            raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
         event.publication_status = Event.PublicationStatus.PUBLISHED
         event.publication_at = None
         event.first_published_at = event.first_published_at or timezone.now()
@@ -137,14 +176,52 @@ def transition_event(*, event, actor, transition, reason=""):
 def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     if action not in EventPublicationSchedule.Action.values:
         raise ValidationError({"action": "Unsupported publication action."})
-    if not idempotency_key or not parse_datetime(str(execute_at)):
+    parsed_execute_at = execute_at if isinstance(execute_at, datetime) else parse_datetime(str(execute_at))
+    if not idempotency_key or parsed_execute_at is None or timezone.is_naive(parsed_execute_at):
         raise ValidationError({"execute_at": "A valid ISO datetime and idempotency key are required."})
-    schedule, _ = EventPublicationSchedule.objects.get_or_create(
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
+        raise ValidationError({"event": "Archived, cancelled, or completed events cannot be scheduled."})
+    schedule, created = EventPublicationSchedule.objects.get_or_create(
         idempotency_key=idempotency_key,
-        defaults={"event": event, "action": action, "execute_at": execute_at},
+        defaults={"event": event, "action": action, "execute_at": parsed_execute_at},
     )
     if schedule.event_id != event.id or schedule.action != action:
         raise ValidationError({"idempotency_key": "The idempotency key belongs to another publication action."})
+    if schedule.status == EventPublicationSchedule.Status.CANCELLED:
+        raise ValidationError({"idempotency_key": "A cancelled publication schedule cannot be reused."})
+    if not created:
+        return schedule
+    if action == EventPublicationSchedule.Action.PUBLISH:
+        event.publication_status = Event.PublicationStatus.SCHEDULED
+        event.publication_at = parsed_execute_at
+        event.updated_by = actor
+        event.save(update_fields=["publication_status", "publication_at", "updated_by", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_PUBLICATION_SCHEDULED, event=event, actor=actor, changes={"action": action, "execute_at": parsed_execute_at.isoformat(), "idempotency_key": idempotency_key})
+    return schedule
+
+
+@transaction.atomic
+def cancel_publication_schedule(*, schedule, actor):
+    schedule = EventPublicationSchedule.objects.select_for_update().select_related("event").get(pk=schedule.pk)
+    if schedule.status not in {EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.FAILED}:
+        raise ValidationError({"status": "Only pending or failed schedules can be cancelled."})
+    schedule.status = EventPublicationSchedule.Status.CANCELLED
+    schedule.save(update_fields=["status", "updated_at"])
+    if schedule.action == EventPublicationSchedule.Action.PUBLISH:
+        event = Event.objects.select_for_update().get(pk=schedule.event_id)
+        if not event.publication_schedules.filter(action=EventPublicationSchedule.Action.PUBLISH, status=EventPublicationSchedule.Status.PENDING).exclude(pk=schedule.pk).exists():
+            event.publication_status = Event.PublicationStatus.UNPUBLISHED
+            event.publication_at = None
+            event.updated_by = actor
+            event.save(update_fields=["publication_status", "publication_at", "updated_by", "updated_at"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_PUBLICATION_CANCELLED,
+        actor_user=actor,
+        entity_type="EventPublicationSchedule",
+        entity_id=schedule.pk,
+        metadata={"event_id": schedule.event_id},
+    )
     return schedule
 
 
@@ -153,9 +230,15 @@ def _recurrence_rule(series):
         rule = json.loads(series.recurrence_rule)
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValidationError({"recurrence_rule": "Recurrence must be valid JSON."}) from exc
-    if rule.get("frequency") not in {"WEEKLY", "MONTHLY", "ANNUALLY"}:
+    if not isinstance(rule, dict) or rule.get("frequency") not in {"WEEKLY", "MONTHLY", "ANNUALLY"}:
         raise ValidationError({"recurrence_rule": "Frequency must be WEEKLY, MONTHLY or ANNUALLY."})
-    interval = int(rule.get("interval", 1))
+    raw_interval = rule.get("interval", 1)
+    if isinstance(raw_interval, bool):
+        raise ValidationError({"recurrence_rule": "Interval must be between 1 and 52."})
+    try:
+        interval = int(raw_interval)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({"recurrence_rule": "Interval must be between 1 and 52."}) from exc
     if interval < 1 or interval > 52:
         raise ValidationError({"recurrence_rule": "Interval must be between 1 and 52."})
     return rule, interval
@@ -179,12 +262,15 @@ def recurrence_preview(*, series, horizon=None, limit=100):
     rule, interval = _recurrence_rule(series)
     tz = ZoneInfo(series.timezone)
     current = series.first_start_at.astimezone(tz)
-    boundary = series.generation_until or (timezone.now() + timedelta(days=series.rolling_horizon_days))
+    if limit < 1:
+        return []
+    boundary = horizon or series.generation_until or (timezone.now() + timedelta(days=series.rolling_horizon_days))
     boundary = boundary.astimezone(tz)
+    excluded = set(series.excluded_occurrences.values_list("occurrence_key", flat=True))
     values = []
     while current <= boundary and len(values) < min(limit, 500):
         key = current.isoformat()
-        if not series.excluded_occurrences.filter(occurrence_key=key).exists():
+        if key not in excluded:
             values.append({"occurrence_key": key, "start_at": current.isoformat(), "end_at": (current + timedelta(minutes=series.default_duration_minutes)).isoformat()})
         current = _advance_occurrence(current, rule["frequency"], interval)
     return values
@@ -192,6 +278,7 @@ def recurrence_preview(*, series, horizon=None, limit=100):
 
 @transaction.atomic
 def generate_series_occurrences(*, series, actor=None, limit=100):
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
     preview = recurrence_preview(series=series, limit=limit)
     created = []
     for item in preview:
@@ -201,9 +288,9 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
             defaults={
                 "name": series.title,
                 "short_description": series.short_description,
-                "description_html": series.description_html,
-                "start_at": item["start_at"],
-                "end_at": item["end_at"],
+                "description_html": sanitize_description_html(series.description_html),
+                "start_at": parse_datetime(item["start_at"]),
+                "end_at": parse_datetime(item["end_at"]),
                 "timezone": series.timezone,
                 "format": series.format,
                 "venue": series.venue,
@@ -219,6 +306,7 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
         )
         if was_created:
             event.tags.set(series.tags.all())
+            _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
             created.append(event)
     return created
 
@@ -250,17 +338,19 @@ def process_due_publication_schedules(*, now=None, limit=50):
 def delete_event(*, event, actor, confirmation_text):
     if confirmation_text != "DELETE EVENT":
         raise ValidationError({"confirmation_text": "Explicit confirmation is required."})
+    event = Event.objects.select_for_update().get(pk=event.pk)
     if event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED:
         raise ValidationError({"event": "Only never-published events can be deleted."})
     if event.status != Event.Status.SCHEDULED or event.is_archived:
         raise ValidationError({"event": "Only active draft events can be deleted."})
-    if event.participations.exists() or event.publication_schedules.filter(status__in=[EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.PROCESSING]).exists():
+    if event.participations.exists() or event.external_references.exists() or event.publication_schedules.filter(status__in=[EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.PROCESSING]).exists():
         raise ValidationError({"event": "Operational history or pending publication prevents deletion."})
+    storage_keys = list(event.media.exclude(storage_object_key="").values_list("storage_object_key", flat=True))
     evidence = EventDeletionEvidence.objects.create(event_public_id=event.public_id, event_name=event.name, actor=actor, confirmation_text=confirmation_text, eligibility={"never_published": True, "no_participation": True, "no_pending_schedule": True})
     record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventDeletion", entity_id=str(evidence.event_public_id), metadata={"evidence_id": evidence.pk, "event_name": evidence.event_name})
-    for media in event.media.filter(storage_object_key__gt=""):
-        default_storage.delete(media.storage_object_key)
     event.delete()
+    for storage_key in storage_keys:
+        transaction.on_commit(lambda key=storage_key: default_storage.delete(key))
     return evidence
 
 
@@ -293,7 +383,8 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
         if uploaded_file.size > limit:
             raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
-        key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{hashlib.sha256(uploaded_file.name.encode()).hexdigest()[:16]}-{PurePosixPath(uploaded_file.name).name}", uploaded_file)
+        filename = PurePosixPath((uploaded_file.name or "upload").replace("\\", "/")).name or "upload"
+        key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}", uploaded_file)
         source_type = EventMedia.SourceType.UPLOAD
         external_provider = external_video_id = ""
         mime_type = uploaded_file.content_type
@@ -302,14 +393,24 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         key = ""
         source_type = EventMedia.SourceType.EXTERNAL
         mime_type = ""
-    media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor)
-    media.full_clean()
-    media.save()
+    media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor)
+    try:
+        media.full_clean()
+        media.save()
+    except Exception:
+        if key:
+            default_storage.delete(key)
+        raise
     return media
 
 
 @transaction.atomic
 def update_media(*, media, actor, **values):
+    if values.get("is_active") is True and not media.is_active and media.source_type == EventMedia.SourceType.UPLOAD and not default_storage.exists(media.storage_object_key):
+        raise ValidationError({"is_active": "Removed uploaded media is no longer available for restoration."})
+    if values.get("is_active") is True and media.purpose == EventMedia.Purpose.COVER:
+        owner_media = media.event.media if media.event_id else media.series.media
+        owner_media.filter(purpose=EventMedia.Purpose.COVER, is_active=True).exclude(pk=media.pk).update(is_active=False)
     for field in ("title", "caption", "alt_text", "access_mode", "display_order", "is_active"):
         if field in values:
             setattr(media, field, values[field])
@@ -320,10 +421,11 @@ def update_media(*, media, actor, **values):
 
 @transaction.atomic
 def remove_media(*, media, actor):
+    storage_key = media.storage_object_key
     media.is_active = False
     media.save(update_fields=["is_active", "updated_at"])
-    if media.storage_object_key and not EventMedia.objects.filter(storage_object_key=media.storage_object_key, is_active=True).exclude(pk=media.pk).exists():
-        default_storage.delete(media.storage_object_key)
+    if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
+        default_storage.delete(storage_key)
     return media
 
 

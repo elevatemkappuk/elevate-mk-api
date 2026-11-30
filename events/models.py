@@ -319,6 +319,7 @@ class EventMedia(models.Model):
             models.CheckConstraint(condition=Q(purpose="COVER", media_kind="IMAGE", source_type="UPLOAD") | ~Q(purpose="COVER"), name="event_media_cover_shape"),
             models.CheckConstraint(condition=Q(source_type="UPLOAD", storage_object_key__gt="") | Q(source_type="EXTERNAL", external_provider__gt="", external_video_id__gt=""), name="event_media_source_shape"),
             models.UniqueConstraint(fields=["event", "purpose"], condition=Q(purpose="COVER", is_active=True), name="event_one_active_cover"),
+            models.UniqueConstraint(fields=["series", "purpose"], condition=Q(purpose="COVER", is_active=True), name="series_one_active_cover"),
         ]
 
     def clean(self):
