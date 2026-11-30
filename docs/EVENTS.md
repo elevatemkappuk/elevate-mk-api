@@ -79,9 +79,10 @@ Permanent deletion is exposed only through the API deletion service. It
 requires `DELETE EVENT`, a scheduled event that has never been published, no
 participation, and no pending or processing publication schedule. The service
 stores deletion evidence and an `EVENT_DELETED` audit event transactionally
-before deleting the event and uploaded storage objects. Legal-hold integration,
-broader operational-history checks, and an Admin deletion action remain
-incomplete.
+before deleting the event and uploaded storage objects. Active legal holds and
+referential dependencies remain protected. Django Admin has an explicit
+superuser override action requiring a reason and deletion confirmation; normal
+Admin deletion still uses the standard eligibility service.
 
 ## Capability and privacy boundary
 
@@ -99,6 +100,21 @@ Event and series response serialization removes `online_join_url` and
 `online_access_instructions` when the request has no
 `EVENTS_ONLINE_ACCESS_READ` in the current uncommitted source. The projection
 fix is source-inspected but not runtime-verified.
+
+### Django Admin authorization amendment
+
+Django Admin is a separate authorization boundary. Active Django superusers
+with Admin access have full Events administrative authority without CRM roles
+or Events capabilities. Ordinary active Django staff use standard Django Admin
+authentication and model permissions and do not require CRM roles or Events
+capabilities. Ordinary saves remain subject to normal Events business rules.
+
+Superuser-only exceptional lifecycle and deletion actions are explicit Admin
+actions routed through transactional services. They require an administrative
+reason; deletion additionally requires explicit confirmation. Audit metadata
+records the actor, operation, affected record, reason, timestamp, and state
+changes. Database constraints, legal holds, referential integrity, and storage
+cleanup remain enforced.
 
 ### Access-control acceptance status
 

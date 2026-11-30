@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -19,6 +19,7 @@ from django.utils.text import slugify
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
+from audit.models import LegalHold
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, ExternalEventReference
 
 
@@ -91,6 +92,13 @@ def _audit(*, action, event, actor, changes=None):
     )
 
 
+def _require_active_superuser(actor):
+    lifecycle_state = getattr(actor, "account_lifecycle_state", "ACTIVE")
+    active_state = getattr(getattr(actor, "AccountLifecycleState", None), "ACTIVE", "ACTIVE")
+    if not getattr(actor, "is_authenticated", False) or not getattr(actor, "is_active", False) or not getattr(actor, "is_superuser", False) or lifecycle_state != active_state:
+        raise PermissionDenied("Only an active authenticated Django superuser may use an administrative override.")
+
+
 @transaction.atomic
 def create_event(*, actor, **values):
     tags = values.pop("tags", None)
@@ -135,10 +143,22 @@ def update_event(*, event, actor, **values):
 
 
 @transaction.atomic
-def transition_event(*, event, actor, transition, reason=""):
+def transition_event(*, event, actor, transition, reason="", administrative_override=False):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    before = {
+        "status": event.status,
+        "publication_status": event.publication_status,
+        "is_archived": event.is_archived,
+        "publication_at": event.publication_at.isoformat() if event.publication_at else None,
+    }
+    if administrative_override:
+        _require_active_superuser(actor)
+    if administrative_override and not reason.strip():
+        raise ValidationError({"reason": "An administrative reason is required for an override."})
+    if administrative_override and len(reason.strip()) > 4000:
+        raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     if transition == "publish":
-        if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
+        if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}):
             raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
         event.publication_status = Event.PublicationStatus.PUBLISHED
         event.publication_at = None
@@ -168,7 +188,20 @@ def transition_event(*, event, actor, transition, reason=""):
     event.updated_by = actor
     event.full_clean()
     event.save()
-    _audit(action=action, event=event, actor=actor, changes={"transition": transition})
+    changes = {"transition": transition}
+    if administrative_override:
+        changes.update({
+            "administrative_override": True,
+            "override_reason": reason.strip(),
+            "before": before,
+            "after": {
+                "status": event.status,
+                "publication_status": event.publication_status,
+                "is_archived": event.is_archived,
+                "publication_at": event.publication_at.isoformat() if event.publication_at else None,
+            },
+        })
+    _audit(action=action, event=event, actor=actor, changes=changes)
     return event
 
 
@@ -335,19 +368,65 @@ def process_due_publication_schedules(*, now=None, limit=50):
 
 
 @transaction.atomic
-def delete_event(*, event, actor, confirmation_text):
+def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason=""):
     if confirmation_text != "DELETE EVENT":
         raise ValidationError({"confirmation_text": "Explicit confirmation is required."})
+    if administrative_override:
+        _require_active_superuser(actor)
+    if administrative_override and not reason.strip():
+        raise ValidationError({"reason": "An administrative reason is required for an override."})
+    if administrative_override and len(reason.strip()) > 4000:
+        raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     event = Event.objects.select_for_update().get(pk=event.pk)
-    if event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED:
+    if not administrative_override and (event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED):
         raise ValidationError({"event": "Only never-published events can be deleted."})
-    if event.status != Event.Status.SCHEDULED or event.is_archived:
+    if not administrative_override and (event.status != Event.Status.SCHEDULED or event.is_archived):
         raise ValidationError({"event": "Only active draft events can be deleted."})
-    if event.participations.exists() or event.external_references.exists() or event.publication_schedules.filter(status__in=[EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.PROCESSING]).exists():
+    if event.participations.exists() or event.external_references.exists():
         raise ValidationError({"event": "Operational history or pending publication prevents deletion."})
+    if LegalHold.objects.filter(status=LegalHold.Status.ACTIVE, scope=LegalHold.Scope.EVENT, audit_event__entity_type="Event", audit_event__entity_id=str(event.pk)).exists():
+        raise ValidationError({"event": "An active legal hold prevents deletion."})
+    processing_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PROCESSING)
+    if processing_schedules.exists():
+        raise ValidationError({"event": "A publication schedule is currently processing and prevents deletion."})
+    pending_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PENDING)
+    had_pending_schedules = pending_schedules.exists()
+    if had_pending_schedules and not administrative_override:
+        raise ValidationError({"event": "Operational history or pending publication prevents deletion."})
+    if had_pending_schedules:
+        for schedule in pending_schedules.select_for_update():
+            schedule.status = EventPublicationSchedule.Status.CANCELLED
+            schedule.save(update_fields=["status", "updated_at"])
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_PUBLICATION_CANCELLED,
+                actor_user=actor,
+                entity_type="EventPublicationSchedule",
+                entity_id=schedule.pk,
+                metadata={"event_id": event.pk, "administrative_override": True, "override_reason": reason.strip()},
+            )
     storage_keys = list(event.media.exclude(storage_object_key="").values_list("storage_object_key", flat=True))
-    evidence = EventDeletionEvidence.objects.create(event_public_id=event.public_id, event_name=event.name, actor=actor, confirmation_text=confirmation_text, eligibility={"never_published": True, "no_participation": True, "no_pending_schedule": True})
-    record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventDeletion", entity_id=str(evidence.event_public_id), metadata={"evidence_id": evidence.pk, "event_name": evidence.event_name})
+    evidence = EventDeletionEvidence.objects.create(
+        event_public_id=event.public_id,
+        event_name=event.name,
+        actor=actor,
+        confirmation_text=confirmation_text,
+        eligibility={
+            "never_published": not bool(event.first_published_at),
+            "publication_status": event.publication_status,
+            "status": event.status,
+            "is_archived": event.is_archived,
+            "participation_count": event.participations.count(),
+            "external_reference_count": event.external_references.count(),
+            "schedule_statuses": list(event.publication_schedules.values_list("status", flat=True)),
+            "no_participation": not event.participations.exists(),
+            "no_pending_schedule": not had_pending_schedules,
+            "pending_schedules_cleared_by_override": bool(administrative_override and had_pending_schedules),
+        },
+    )
+    metadata = {"evidence_id": evidence.pk, "event_name": evidence.event_name}
+    if administrative_override:
+        metadata.update({"administrative_override": True, "override_reason": reason.strip()})
+    record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventDeletion", entity_id=str(evidence.event_public_id), metadata=metadata)
     event.delete()
     for storage_key in storage_keys:
         transaction.on_commit(lambda key=storage_key: default_storage.delete(key))

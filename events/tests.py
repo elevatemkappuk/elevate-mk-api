@@ -2,11 +2,14 @@ from datetime import timedelta
 import json
 
 from django.db import IntegrityError, transaction
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
-from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html
+from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event
+from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
 
@@ -97,3 +100,46 @@ class EventOperationsTests(TestCase):
         event = Event.objects.create(name="Media Event", start_at=timezone.now(), timezone="Europe/London")
         media = create_media(actor=None, event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, provider="YOUTUBE", video_id="abc123")
         self.assertEqual(media.external_provider, "YOUTUBE")
+
+    def test_superuser_override_is_audited_without_crm_role(self):
+        user = get_user_model().objects.create_user(
+            email="events-superuser@example.com",
+            password="testpass123",
+            person_first_name="Events",
+            person_last_name="Superuser",
+            is_staff=True,
+            is_superuser=True,
+        )
+        event = Event.objects.create(
+            name="Completed event",
+            start_at=timezone.now(),
+            timezone="Europe/London",
+            status=Event.Status.COMPLETED,
+        )
+
+        transition_event(
+            event=event,
+            actor=user,
+            transition="publish",
+            reason="Approved historical correction",
+            administrative_override=True,
+        )
+
+        event.refresh_from_db()
+        audit = AuditEvent.objects.filter(entity_type="Event", entity_id=str(event.pk), action=AuditEvent.Action.EVENT_PUBLISHED).latest("id")
+        self.assertEqual(event.publication_status, Event.PublicationStatus.PUBLISHED)
+        self.assertTrue(audit.changes["administrative_override"])
+        self.assertEqual(audit.changes["override_reason"], "Approved historical correction")
+
+    def test_ordinary_staff_cannot_use_superuser_override(self):
+        user = get_user_model().objects.create_user(
+            email="events-staff@example.com",
+            password="testpass123",
+            person_first_name="Events",
+            person_last_name="Staff",
+            is_staff=True,
+        )
+        event = Event.objects.create(name="Completed event", start_at=timezone.now(), timezone="Europe/London", status=Event.Status.COMPLETED)
+
+        with self.assertRaises(PermissionDenied):
+            transition_event(event=event, actor=user, transition="publish", reason="Not permitted", administrative_override=True)

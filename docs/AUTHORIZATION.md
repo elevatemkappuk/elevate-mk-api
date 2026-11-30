@@ -193,6 +193,26 @@ Current clarification:
 - Django `is_staff` and `is_superuser` still do not become Elevate CRM roles
 - recording Staff Access audit history does not make Django `is_staff` or `is_superuser` an operational CRM role
 
+### Events Django Admin Authorization Amendment
+
+The approved Events V1 amendment supersedes the earlier Events Admin capability
+gate. Django Admin is a separate administrative boundary:
+
+- authenticated, active Django superusers with Admin access have full Events
+  administrative authority without CRM roles or `EVENTS_*` capabilities;
+- ordinary active Django staff use standard Django Admin authentication and
+  model permissions, without CRM role or Events-capability requirements;
+- superuser-only exceptional lifecycle and deletion actions are explicit,
+  reason-bearing Admin actions routed through Events services;
+- override services require an authenticated active superuser, preserve model
+  and database integrity, legal holds, referential protections, storage
+  cleanup, and transactional audit persistence;
+- ordinary Admin saves remain subject to normal Events model/service rules and
+  cannot invoke override actions.
+
+This amendment does not grant CRM API authority, change mobile JWT isolation,
+or make Django staff/superuser status an Elevate CRM role.
+
 Planned, not yet implemented:
 
 - Staff CRM resource endpoints

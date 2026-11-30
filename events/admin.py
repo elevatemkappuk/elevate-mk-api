@@ -1,51 +1,60 @@
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied, ValidationError
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
-from events.services import transition_event, update_event
-from staff_access.models import CapabilityDefinition
-from staff_access.permissions import user_has_capability
+from events.services import delete_event, remove_media, transition_event, update_event
+
+
+class EventAdminActionForm(forms.Form):
+    admin_reason = forms.CharField(
+        required=False,
+        max_length=4000,
+        label="Administrative reason",
+        help_text="Required for superuser-only override actions.",
+        widget=forms.Textarea(attrs={"rows": 2}),
+    )
+    admin_confirm = forms.BooleanField(
+        required=False,
+        label="Confirm exceptional administrative operation",
+    )
 
 
 class EventsCapabilityAdminMixin:
-    events_view_capability = CapabilityDefinition.EVENTS_READ
-    events_change_capability = CapabilityDefinition.EVENTS_EDIT
-
     def has_module_permission(self, request):
-        return user_has_capability(request.user, self.events_view_capability, request=request)
+        return super().has_module_permission(request)
 
     def has_view_permission(self, request, obj=None):
-        return user_has_capability(request.user, self.events_view_capability, request=request)
+        return super().has_view_permission(request, obj=obj)
 
     def has_add_permission(self, request):
-        return user_has_capability(request.user, self.events_change_capability, request=request)
+        return super().has_add_permission(request)
 
     def has_change_permission(self, request, obj=None):
-        return user_has_capability(request.user, self.events_change_capability, request=request)
+        return super().has_change_permission(request, obj=obj)
 
     def has_delete_permission(self, request, obj=None):
-        return False
+        return super().has_delete_permission(request, obj=obj)
 
 
 @admin.register(Event)
 class EventAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    action_form = EventAdminActionForm
+    actions = (
+        "admin_publish_override", "admin_unpublish_override", "admin_cancel_override",
+        "admin_postpone_override", "admin_archive_override", "admin_restore_override",
+        "admin_delete_override",
+    )
     list_display = ("id", "name", "start_at", "end_at", "timezone", "location_name", "status")
     list_filter = ("status", "publication_status", "is_archived", "format", "timezone")
     search_fields = ("name", "location_name")
     readonly_fields = ("created_at", "updated_at", "status", "publication_status", "publication_at", "first_published_at", "is_archived", "cancelled_at", "cancellation_reason")
 
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    def has_add_permission(self, request):
-        return user_has_capability(request.user, CapabilityDefinition.EVENTS_CREATE, request=request)
-
-    def get_form(self, request, obj=None, **kwargs):
-        form = super().get_form(request, obj, **kwargs)
-        from staff_access.permissions import user_has_capability
-        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
-            for field in ("online_platform", "online_join_url", "online_access_instructions"):
-                form.base_fields.pop(field, None)
-        return form
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if not request.user.is_superuser:
+            return {}
+        return actions
 
     def save_model(self, request, obj, form, change):
         if change:
@@ -55,41 +64,89 @@ class EventAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
             created = __import__("events.services", fromlist=["create_event"]).create_event(actor=request.user, **values)
             obj.pk = created.pk
 
+    def delete_model(self, request, obj):
+        delete_event(event=obj, actor=request.user, confirmation_text="DELETE EVENT")
+
+    def delete_queryset(self, request, queryset):
+        for obj in queryset:
+            self.delete_model(request, obj)
+
+    def _override_transition(self, request, queryset, transition):
+        reason = request.POST.get("admin_reason", "").strip()
+        if not request.user.is_superuser:
+            self.message_user(request, "Only Django superusers may use administrative overrides.", messages.ERROR)
+            return
+        for event in queryset:
+            try:
+                transition_event(event=event, actor=request.user, transition=transition, reason=reason, administrative_override=True)
+            except (ValidationError, PermissionDenied) as exc:
+                self.message_user(request, f"{event}: {exc}", messages.ERROR)
+
+    def admin_publish_override(self, request, queryset):
+        self._override_transition(request, queryset, "publish")
+    admin_publish_override.short_description = "Publish selected events (superuser override)"
+
+    def admin_unpublish_override(self, request, queryset):
+        self._override_transition(request, queryset, "unpublish")
+    admin_unpublish_override.short_description = "Unpublish selected events (superuser override)"
+
+    def admin_cancel_override(self, request, queryset):
+        self._override_transition(request, queryset, "cancel")
+    admin_cancel_override.short_description = "Cancel selected events (superuser override)"
+
+    def admin_postpone_override(self, request, queryset):
+        self._override_transition(request, queryset, "postpone")
+    admin_postpone_override.short_description = "Postpone selected events (superuser override)"
+
+    def admin_archive_override(self, request, queryset):
+        self._override_transition(request, queryset, "archive")
+    admin_archive_override.short_description = "Archive selected events (superuser override)"
+
+    def admin_restore_override(self, request, queryset):
+        self._override_transition(request, queryset, "restore")
+    admin_restore_override.short_description = "Restore selected events (superuser override)"
+
+    def admin_delete_override(self, request, queryset):
+        reason = request.POST.get("admin_reason", "").strip()
+        if not request.user.is_superuser:
+            self.message_user(request, "Only Django superusers may use administrative overrides.", messages.ERROR)
+            return
+        if request.POST.get("admin_confirm") not in {"on", "1", "true", "True"}:
+            self.message_user(request, "Explicit confirmation is required for administrative deletion.", messages.ERROR)
+            return
+        for event in queryset:
+            try:
+                delete_event(event=event, actor=request.user, confirmation_text="DELETE EVENT", administrative_override=True, reason=reason)
+            except (ValidationError, PermissionDenied) as exc:
+                self.message_user(request, f"{event}: {exc}", messages.ERROR)
+    admin_delete_override.short_description = "Delete selected events (superuser override)"
+
 
 @admin.register(EventSeries)
 class EventSeriesAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_SERIES_MANAGE
     list_display = ("id", "title", "first_start_at", "generation_mode", "is_active")
     list_filter = ("generation_mode", "format", "visibility", "is_active")
     search_fields = ("title",)
     readonly_fields = ("public_id", "created_at", "updated_at")
 
-    def get_form(self, request, obj=None, **kwargs):
-        form = super().get_form(request, obj, **kwargs)
-        from staff_access.permissions import user_has_capability
-        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
-            for field in ("online_platform", "online_join_url", "online_access_instructions"):
-                form.base_fields.pop(field, None)
-        return form
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(EventCategory)
 class EventCategoryAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
     list_display = ("name", "slug", "is_active")
     search_fields = ("name", "slug")
 
 
 @admin.register(EventTag)
 class EventTagAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
     list_display = ("name", "slug", "is_active")
     search_fields = ("name", "slug")
 
 
 @admin.register(Venue)
 class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_VENUE_MANAGE
     list_display = ("name", "town", "postcode", "is_active")
     list_filter = ("is_active", "country_code")
     search_fields = ("name", "town", "postcode")
@@ -97,24 +154,35 @@ class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 
 @admin.register(EventMedia)
 class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_MEDIA_MANAGE
     list_display = ("id", "purpose", "media_kind", "source_type", "event", "series", "is_active")
     list_filter = ("purpose", "media_kind", "source_type", "access_mode", "is_active")
     search_fields = ("title", "original_filename", "external_video_id")
     readonly_fields = ("public_id", "created_at", "updated_at")
 
+    def delete_model(self, request, obj):
+        remove_media(media=obj, actor=request.user)
+
+    def delete_queryset(self, request, queryset):
+        for obj in queryset:
+            self.delete_model(request, obj)
+
 
 @admin.register(EventPublicationSchedule)
 class EventPublicationScheduleAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_PUBLISH
     list_display = ("id", "event", "action", "execute_at", "status", "attempts")
     list_filter = ("action", "status")
     readonly_fields = ("created_at", "updated_at", "processed_at")
 
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        obj.full_clean()
+        super().save_model(request, obj, form, change)
+
 
 @admin.register(EventSeriesExcludedOccurrence)
 class EventSeriesExcludedOccurrenceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    events_change_capability = CapabilityDefinition.EVENTS_SERIES_MANAGE
     list_display = ("series", "occurrence_key", "created_by", "created_at")
     search_fields = ("series__title", "occurrence_key")
     readonly_fields = ("created_at",)
@@ -126,10 +194,6 @@ class EventDeletionEvidenceAdmin(admin.ModelAdmin):
     readonly_fields = ("event_public_id", "event_name", "actor", "confirmation_text", "eligibility", "deleted_at")
     def has_add_permission(self, request):
         return False
-    def has_module_permission(self, request):
-        return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request)
-    def has_view_permission(self, request, obj=None):
-        return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request)
     def has_change_permission(self, request, obj=None):
         return False
     def has_delete_permission(self, request, obj=None):
@@ -144,6 +208,9 @@ class EventParticipationAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     autocomplete_fields = ("event", "person")
     readonly_fields = ("created_at", "updated_at")
 
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 
 @admin.register(ExternalEventReference)
 class ExternalEventReferenceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
@@ -152,3 +219,6 @@ class ExternalEventReferenceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     search_fields = ("provider", "external_id", "event__name")
     autocomplete_fields = ("event", "participation", "import_record")
     readonly_fields = ("created_at",)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
