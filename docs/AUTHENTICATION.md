@@ -2,6 +2,17 @@
 Status: Living Documentation
 Last Updated: 2026-08-31
 
+## API documentation authentication boundary
+
+Swagger, ReDoc, and raw OpenAPI schema requests accept Django session
+authentication only when protected. Mobile JWT credentials and Community
+authentication are intentionally rejected for technical documentation access.
+Local development is explicitly configured as open; staging requires the
+dedicated technical documentation permission or active Django superuser
+authority; production is disabled by default and requires an explicit secure
+configuration exception. This boundary does not change CRM session, mobile
+JWT, or Community authentication contracts.
+
 ## Current Authentication Architecture
 Elevate currently separates human identity from authentication account data:
 
@@ -14,6 +25,12 @@ Current identity rules:
 - A `User` must have exactly one linked `Person`.
 - `Person` is authoritative for the person's name.
 - `User` does not store `username`, `first_name`, or `last_name`.
+- `Person.record_type=COMMUNITY` and `Person.record_type=STAFF` are permanent
+  identity boundaries. A Community identity is not converted into Staff and a
+  Staff identity is not converted into Community.
+- The same physical individual may have separate Community and Staff
+  `Person`/`User` identities; the application does not automatically link or
+  merge those identities.
 
 ## Authentication Identifier
 Current behavior:
@@ -37,6 +54,12 @@ Current implications:
 - Superuser creation also normalizes the email used for both `User.email` and the auto-created `Person.primary_email`.
 
 ## Password Handling
+
+Staff invitations do not store recipient passwords. New pending staff accounts
+have an unusable password until the recipient accepts a valid single-use
+invitation and supplies a password that passes Django validation. Existing
+active accounts retain their credentials and must authenticate as the exact
+invitation target before staff authority is activated.
 Current behavior:
 
 - Passwords are handled by Django's standard password system.
@@ -58,6 +81,7 @@ Password recovery uses Django's standard stateless password-reset token generato
 - a successful recovery writes `PASSWORD_RESET` audit history without passwords, tokens, URLs, email payloads, or provider responses
 - recovery does not log the user in; existing sessions naturally fail Django's password session-hash validation after the password changes
 - token expiry uses Django's `PASSWORD_RESET_TIMEOUT` setting and its framework default when not configured here
+- Staff Management administrative reset requests use the same token and confirmation flow, queue a durable `ADMIN_PASSWORD_RESET` job, and bind delivery to the current registered `User.email`; the endpoint never returns a token or URL
 
 ## Transactional Email Infrastructure
 
@@ -71,8 +95,16 @@ The backend uses the Brevo Transactional Email API for server-to-server transact
 - `MARKETING_SYNC_PROVIDER` selects the active automatic marketing provider and currently must be `BREVO`
 - `BREVO_MARKETING_WEBHOOK_USERNAME` and `BREVO_MARKETING_WEBHOOK_PASSWORD` authenticate inbound Brevo marketing webhooks; they are separate from `BREVO_API_KEY` and must remain backend-only
 - feature code supplies the Brevo template ID and safe parameter names; template parameters may contain sensitive values and are not logged
+- verified email changes use shared `BREVO_EMAIL_CHANGE_TEMPLATE_ID` and `BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` settings, effectively defaulting to templates `29` and `30`; domain-specific Staff and Community settings are temporary fallbacks when the corresponding shared setting is empty
 - Brevo credentials are backend-only environment configuration and must never be committed, returned by APIs, sent to the frontend, or stored in audit metadata
-- the generic notification service supports Brevo templates such as a future password-reset template receiving `params.reset_url`
+- administrative Staff password-reset jobs use the configured template with only the existing `params.reset_url` field; raw tokens are generated in memory by the worker and are never persisted
+
+The shared email-change verification template receives `first_name`,
+`verification_url`, `expiry_label`, and `expires_in_minutes`; Staff additionally
+receives temporary `expires_in_hours` compatibility data. The shared security
+template receives `first_name`, `change_completed`, and temporary `requested_at`
+compatibility data. Staff sends `change_completed=false` when the request is
+initiated, while Community sends `true` after completion.
 
 The Brevo marketing integration reuses `BREVO_API_KEY` and `BREVO_MARKETING_LIST_ID`, but is intentionally separate from `notifications.providers.brevo.BrevoTransactionalEmailProvider`. The inspection command remains read-only; the manual one-Person sync command is the only current marketing mutation path and does not print credentials or raw provider responses.
 
@@ -103,7 +135,9 @@ Membership. Community member endpoints accept either a versioned Django session
 or a mobile JWT whose account generation and device session remain valid. Django
 session requests continue to receive DRF CSRF enforcement for unsafe methods;
 JWT requests use bearer-token authentication instead. Community Users are not
-assigned staff roles and do not gain CRM authorization. Activation attempts use the dedicated
+assigned staff roles and do not gain CRM authorization. Community
+authorization also rejects protected Django technical-account flags and
+conflicting active CRM Staff roles. Activation attempts use the dedicated
 `COMMUNITY_ACTIVATION_THROTTLE_RATE` setting, defaulting to `10/hour`.
 
 The combined `process_background_jobs --watch` worker claims pending
@@ -132,7 +166,8 @@ Current product direction recorded in the codebase:
 - Elevate applications are intended to maintain independent login sessions at this stage
 - shared-login SSO is not currently implemented
 - some bootstrap or technical human accounts may still require a linked `Person`, and those can use `record_type=TECHNICAL`
-- `Person.record_type` does not control authentication; active and valid linked users can still authenticate
+- `Person.record_type` does not replace authentication, but it is an
+  authoritative domain boundary for Community and Staff authorization.
 
 ## Session Isolation Strategy
 Architectural decision:
@@ -361,10 +396,11 @@ Current logout endpoint:
 Current logout flow:
 
 1. An authenticated client sends the logout request.
-2. While the authenticated actor is still available, `LogoutView` writes an append-only `AuditEvent` with action `LOGOUT`.
-3. `LogoutView` then calls Django `logout(request)`.
-4. Django clears the authenticated session state.
-5. Subsequent protected requests from that client are anonymous unless a new login occurs.
+2. `LogoutView` accepts only the Django CRM session authentication class; mobile JWT logout remains exclusively on `TokenLogoutView`.
+3. While the authenticated actor is still available, `LogoutView` writes an append-only `AuditEvent` with action `LOGOUT`.
+4. `LogoutView` then calls Django `logout(request)`.
+5. Django clears the authenticated session state.
+6. Subsequent protected requests from that client are anonymous unless a new login occurs.
 
 Request-flow diagram:
 ```text
@@ -468,10 +504,88 @@ Current `/api/v1/auth/me/` behavior:
 - does not become a staff-only endpoint
 - does not use Django `is_staff` or `is_superuser` as Elevate operational authorization
 
-## Planned Authorization
-Planned, not yet implemented:
+## Implemented Authorization Boundary
 
-- Staff CRM authorization separated from authentication
-- Elevate operational authorization based on `StaffRole` and `StaffRoleAssignment`
+Staff CRM authorization is implemented separately from authentication.
 
-Those models, permissions, and enforcement rules are not currently implemented.
+- Elevate operational authorization is based on active `StaffRoleAssignment`
+  rows linked to active canonical `StaffRole` definitions.
+- The current operational CRM roles are `CRM_ADMIN`, `CRM_MANAGER`, and
+  `CRM_VIEWER`.
+- `GET /api/v1/staff/access/me/` is admitted only through a Django CRM session
+  and an active operational CRM role; mobile JWT authentication is not accepted
+  for that endpoint.
+- The effective-access response is intentionally limited to the
+  exact `capability_codes` and `policy_version` fields. Its CRM capability
+  disclosure allowlist is currently empty.
+
+Evidence status: the authorization boundary and effective-access route contract are
+source-inspected. The focused API suite passed 34/34 against isolated
+PostgreSQL database `test_elevate_gdpr_phase1a4a_20261124`; `manage.py check`
+passed; `makemigrations --check --dry-run` reported `No changes detected`;
+`migrate --plan` reported no planned migration operations; and `git diff --check`
+was clean. No schema or migration files changed or were applied. Broader
+runtime, deployment, CRM, and cross-repository behavior remain unverified.
+
+## Audit provenance
+
+Implemented and locally verified in the isolated audit-provenance tests. HTTP audit
+provenance is generated server-side by the audit
+middleware; caller-supplied request identifiers and IP values cannot replace
+the trusted request context. Background, system, migration, and legacy events
+retain explicit provenance classifications. This does not change login,
+session, JWT, credential, or authentication-revocation contracts.
+
+## Staff Management V1 — Authentication boundary
+
+See [STAFF_MANAGEMENT.md](STAFF_MANAGEMENT.md) for the full Staff Management
+contract. The authorization foundation does not change Django session creation, mobile JWT
+handling, password recovery, credential invalidation, or the authentication
+API. It establishes the backend Staff Management authorization boundary and
+reuses current authenticated User state at the authorization point.
+
+Eligible active Django Superusers with a non-archived linked Person may pass
+the Staff Management boundary without receiving a CRM role. `is_staff` alone,
+inactive accounts, revoked roles and missing Person linkage do not qualify.
+This exception does not create general CRM access or alter existing session
+semantics. Later account lifecycle stages must integrate session invalidation
+and account-state transitions explicitly.
+
+Role replacement and revocation increment the affected User's
+`crm_session_version` within the role mutation transaction. This invalidates
+obsolete CRM sessions without revoking unrelated global account, Community or
+Mobile authentication. The new role is evaluated only after the transaction
+commits.
+
+The feature reuses Django CRM sessions, `auth_version`,
+`crm_session_version`, Django password validation, existing password-reset
+tokens and transactional email jobs. Existing active Users retain their
+credentials when accepting staff access. Login-email changes require
+authentication with the existing account and verification at the new address;
+`User.email` remains independent from `Person.primary_email`.
+
+The shared account-security boundary centralizes normalized login-email
+comparison, cryptographically random in-memory verification tokens, constant-
+time digest comparison, and cross-domain invalidation of incompatible pending
+email-change requests. It does not expose Community or Mobile self-service
+email-change initiation in the current contract.
+
+Account disablement, password reset, email change and exceptional recovery must
+invalidate the appropriate sessions and outstanding tokens. The lifecycle foundation now
+provides internal account disablement/enablement foundations: disablement
+retains role history while revoking global and CRM credentials, and enablement
+requires a disabled lifecycle state plus fresh authentication. Enablement does
+not resurrect invalidated sessions, revoked staff assignments or suspended
+privacy grants. Runtime verification remains deferred.
+
+Privacy capability evaluation also requires an active `User` in the `ACTIVE`
+account lifecycle state. Disabled and pending-activation accounts, archived
+Persons, and ordinary identities without an active CRM Staff role receive no
+ordinary privacy permissions. The audited superuser privacy bypass requires an
+active, non-archived linked Person and an active account; it does not change
+session or credential semantics.
+
+Former Staff reactivation does not reset passwords or change login emails. It
+requires an already activated eligible account and invalidates the CRM session
+version so fresh authentication is required. Pending-activation and globally
+disabled accounts cannot use immediate reactivation.

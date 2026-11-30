@@ -15,6 +15,7 @@ from datetime import timedelta
 import math
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 from corsheaders.defaults import default_headers
 
 from config.storage import build_storage_config
@@ -36,6 +37,17 @@ SECRET_KEY = env("DJANGO_SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env("DJANGO_DEBUG")
+
+ELEVATE_ENVIRONMENT = env("ELEVATE_ENVIRONMENT", default="").strip().lower()
+if ELEVATE_ENVIRONMENT not in {"local", "staging", "production"}:
+    raise ImproperlyConfigured(
+        "ELEVATE_ENVIRONMENT must be explicitly set to local, staging, or production."
+    )
+API_DOCUMENTATION_PRODUCTION_ENABLED = env.bool(
+    "API_DOCUMENTATION_PRODUCTION_ENABLED",
+    default=False,
+)
+API_DOCUMENTATION_PERMISSION = "accounts.access_api_documentation"
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 
@@ -86,6 +98,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'audit.middleware.AuditProvenanceMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -252,6 +265,15 @@ REST_FRAMEWORK = {
         "community_post_create": COMMUNITY_POST_CREATE_THROTTLE_RATE,
         "community_reply_create": COMMUNITY_REPLY_CREATE_THROTTLE_RATE,
         "community_content_report": COMMUNITY_CONTENT_REPORT_THROTTLE_RATE,
+        "staff_invitation_inspect": "30/hour",
+        "staff_invitation_accept": "10/hour",
+        "staff_invitation_issue": "30/hour",
+        "staff_invitation_resend": "10/hour",
+        "staff_administrative_password_reset": "5/hour",
+        "staff_email_change": "5/hour",
+        "staff_email_change_inspect": "10/hour",
+        "staff_email_change_confirm": "10/hour",
+        "staff_email_change_cancel": "10/hour",
     },
 }
 
@@ -284,8 +306,12 @@ BREVO_REPLY_TO_EMAIL = env("BREVO_REPLY_TO_EMAIL", default="")
 BREVO_REPLY_TO_NAME = env("BREVO_REPLY_TO_NAME", default="")
 BREVO_PASSWORD_RESET_TEMPLATE_ID = env("BREVO_PASSWORD_RESET_TEMPLATE_ID", default="")
 BREVO_COMMUNITY_PASSWORD_RESET_TEMPLATE_ID = env("BREVO_COMMUNITY_PASSWORD_RESET_TEMPLATE_ID", default="")
-BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID", default="29")
-BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="30")
+# Shared email-change template settings are preferred. The domain-specific
+# settings remain a temporary fallback for deployments that have not migrated.
+BREVO_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_EMAIL_CHANGE_TEMPLATE_ID", default="")
+BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="")
+BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID", default="")
+BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_COMMUNITY_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="")
 BREVO_MARKETING_LIST_ID = env("BREVO_MARKETING_LIST_ID", default="")
 BREVO_MARKETING_CAMPAIGN_FOLDER_ID = env("BREVO_MARKETING_CAMPAIGN_FOLDER_ID", default="")
 BREVO_MARKETING_STARTER_TEMPLATE_ID = env("BREVO_MARKETING_STARTER_TEMPLATE_ID", default="")
@@ -294,10 +320,12 @@ BREVO_MARKETING_WEBHOOK_USERNAME = env("BREVO_MARKETING_WEBHOOK_USERNAME", defau
 BREVO_MARKETING_WEBHOOK_PASSWORD = env("BREVO_MARKETING_WEBHOOK_PASSWORD", default="")
 MARKETING_SYNC_PROVIDER = env("MARKETING_SYNC_PROVIDER", default="BREVO")
 CRM_FRONTEND_URL = env("CRM_FRONTEND_URL", default="http://localhost:4200")
+STAFF_INVITATION_EXPIRY_HOURS = env.int("STAFF_INVITATION_EXPIRY_HOURS", default=72)
 COMMUNITY_FRONTEND_URL = env("COMMUNITY_FRONTEND_URL", default="http://localhost:4201")
 BREVO_COMMUNITY_ACTIVATION_TEMPLATE_ID = env("BREVO_COMMUNITY_ACTIVATION_TEMPLATE_ID", default="")
 BREVO_STAFF_INVITATION_TEMPLATE_ID = env("BREVO_STAFF_INVITATION_TEMPLATE_ID", default="")
 BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", default="")
+BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="")
 
 
 def _positive_float_setting(name, default):

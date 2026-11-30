@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
+import logging
 import re
 
 import phonenumbers
@@ -8,6 +9,9 @@ from django.db import transaction
 from django.db.models import Q
 
 from people.models import Person
+
+
+logger = logging.getLogger(__name__)
 
 
 class CreateNewIdentityCollision(str, Enum):
@@ -221,15 +225,16 @@ def evaluate_create_new_identity(
     *,
     primary_email="",
     mobile="",
+    record_type=Person.RecordType.COMMUNITY,
     staff_confirmed_different=False,
     confirm_identity_override=False,
     exclude_person_id=None,
     mobile_only_override=False,
 ):
-    """Apply the CRM identity policy for a proposed separate BUSINESS Person."""
+    """Apply within-domain identity policy for a proposed Person."""
     normalized_email = normalize_email(primary_email)
     normalized_mobile = normalize_mobile(mobile)
-    queryset = Person.objects.business()
+    queryset = Person.objects.filter(record_type=record_type)
     if exclude_person_id is not None:
         queryset = queryset.exclude(pk=exclude_person_id)
 
@@ -300,11 +305,20 @@ def reviewed_create_new_identity_evidence(match_candidates) -> dict | None:
     return {"collision": collision.value, "matched_person_ids": sorted(email_ids | mobile_ids)}
 
 
+def validate_person_classification_transition(*, previous_type, target_type):
+    """Validate an explicitly authorized identity classification change."""
+    if previous_type == target_type:
+        return
+    allowed_types = {value for value, _label in Person.RecordType.choices}
+    if previous_type not in allowed_types or target_type not in allowed_types:
+        raise ValidationError("Unsupported Person classification transition.")
+
+
 def correct_person_classification(*, person_id, target_record_type, actor_user, reason, request=None):
-    """Apply the controlled CRM classification correction workflow.
+    """Apply the controlled Django-superuser classification correction workflow.
 
     Classification is deliberately not part of the ordinary Person edit
-    serializer.  This service is the single write boundary for the exceptional
+    serializer. This service is the single write boundary for the exceptional
     correction operation and keeps related identity/access state explicit.
     """
     from accounts.models import User
@@ -313,21 +327,39 @@ def correct_person_classification(*, person_id, target_record_type, actor_user, 
     from audit.services import record_audit_event
     from memberships.models import Membership
     from staff_access.models import StaffRoleAssignment
-    from staff_access.permissions import user_has_any_active_staff_role
 
     allowed_types = {value for value, _label in Person.RecordType.choices}
     if target_record_type not in allowed_types:
         raise ValidationError({"record_type": "Unsupported Person classification."})
     if not isinstance(reason, str) or not reason.strip():
         raise ValidationError({"reason": "A correction reason is required."})
-    if not user_has_any_active_staff_role(actor_user, ("CRM_ADMIN",)):
-        raise PermissionError("Only an active CRM_ADMIN may correct Person classification.")
+    is_active_superuser = bool(
+        getattr(actor_user, "is_authenticated", False)
+        and getattr(actor_user, "is_active", False)
+        and getattr(actor_user, "is_staff", False)
+        and getattr(actor_user, "is_superuser", False)
+    )
+    if not is_active_superuser:
+        logger.warning(
+            "Rejected Person classification change.",
+            extra={
+                "person_id": person_id,
+                "actor_user_id": getattr(actor_user, "pk", None),
+                "reason_code": "ACTIVE_DJANGO_SUPERUSER_REQUIRED",
+            },
+        )
+        raise PermissionError("Only an active Django superuser may correct Person classification.")
 
     with transaction.atomic():
         person = Person.objects.select_for_update().get(pk=person_id)
         previous_type = person.record_type
         if previous_type == target_record_type:
             return person
+
+        validate_person_classification_transition(
+            previous_type=previous_type,
+            target_type=target_record_type,
+        )
 
         if target_record_type in {Person.RecordType.STAFF.value, Person.RecordType.TECHNICAL.value}:
             if Membership.objects.filter(person_id=person.pk).exists():
@@ -355,7 +387,12 @@ def correct_person_classification(*, person_id, target_record_type, actor_user, 
             entity_type="Person",
             entity_id=person.pk,
             changes={"record_type": {"from": previous_type, "to": target_record_type}},
-            metadata={"reason": reason.strip(), "classification_correction": True},
+            metadata={
+                "reason": reason.strip(),
+                "classification_correction": True,
+                "superuser_authority": True,
+                "outcome": "APPLIED",
+            },
             request_id=(request.headers.get("X-Request-ID") if request is not None else None),
             ip_address=(request.META.get("REMOTE_ADDR") if request is not None else None),
         )

@@ -21,10 +21,14 @@ The shared domain is deliberately not duplicated by either frontend:
 - `accounts.User` is the authentication account and has a one-to-one link to `Person`.
 - `memberships.Membership` is the formal Elevate relationship.
 - `professional_profiles.ProfessionalProfile` contains professional information.
-- Community does not create separate Person, User, or Membership identities.
+- Community owns the Community-domain `Person`, `User`, and `Membership`
+  relationships but does not create a second identity layer inside the
+  Community application.
 - CRM authorization and Community eligibility are separate: Staff CRM access is
-  governed by active staff roles; Community access requires an active User linked
-  to a non-archived BUSINESS Person with an ACTIVE Membership.
+  governed by active Staff roles and a Staff identity; Community access requires
+  an active User linked to a non-archived COMMUNITY Person with an ACTIVE
+  Membership. Protected technical accounts and conflicting active Staff roles
+  are not Community-eligible.
 
 The frontends are separate applications using the shared API. Current local
 frontend configuration uses the API at `http://localhost:8000/api/v1`;
@@ -103,7 +107,7 @@ archived state, membership state, CRM IDs, or existing account details.
 
 ### Domain writes and identity safety
 
-An accepted Join creates or safely reuses one non-archived BUSINESS `Person`,
+An accepted Join creates or safely reuses one non-archived COMMUNITY `Person`,
 creates or safely reuses its `ProfessionalProfile`, and creates or preserves an
 ACTIVE `Membership` with source `COMMUNITY_PLATFORM`. The profile receives the
 Community job title, industry, and LinkedIn value only where the J1 enrichment
@@ -118,6 +122,7 @@ Identity rules are backend-authoritative:
 - Name alone and mobile alone never establish identity.
 - Email evidence may safely identify one eligible Person only when the mobile
   evidence is absent or consistent with that same Person.
+- Staff and Technical Persons are not Community registration candidates.
 - Cross-Person evidence, multiple candidates, contradictory evidence, archived
   matches, and unsafe lifecycle cases return generic review.
 - Archived People are not restored.
@@ -370,9 +375,11 @@ The response never changes either canonical email field. A later request
 supersedes the member's previous current request while historical rows remain.
 Only a SHA-256 token hash is persisted. The transactional worker mints the
 raw token immediately before sending to the requested new address only. The
-configured template is `BREVO_COMMUNITY_EMAIL_CHANGE_TEMPLATE_ID` (default
+configured shared template is `BREVO_EMAIL_CHANGE_TEMPLATE_ID` (effective
+default
 Brevo template `29`, “Verify your new email address”) and receives exactly
-`first_name`, `verification_url`, and `expires_in_minutes`. The default link
+`first_name`, `verification_url`, `expiry_label`, and `expires_in_minutes`.
+The default link
 expiry is 60 minutes via `COMMUNITY_EMAIL_CHANGE_EXPIRY_MINUTES`.
 
 This security email is independent of marketing consent. A5.1 does not yet
@@ -383,20 +390,22 @@ notification is queued only after successful completion.
 
 ## 8.5 Verified email change completion (A5.2)
 
-`POST /api/v1/community/account/email-change/verify/` accepts the public
-request UUID and raw token without requiring login, while retaining CSRF
-protection and a dedicated `10/hour` throttle. The token is SHA-256 hashed and
-compared with constant-time comparison. All malformed or unsafe states return
-the same generic invalid response; the service rechecks eligibility, the
-request's current-email snapshot, final collisions, and the deterministic
-advisory lock before changing identity data.
+`POST /api/v1/community/account/email-change/verify/` accepts the request UUID
+and raw token only from an authenticated session belonging to the exact request
+User. It retains CSRF protection and a dedicated `10/hour` throttle. The token
+is SHA-256 hashed and compared with constant-time comparison. All malformed or
+unsafe states return the same generic invalid response; a different signed-in
+User receives a safe sign-in-required response. The service rechecks
+eligibility, active Membership, the request's current-email snapshot, final
+collisions, and the deterministic advisory lock before changing identity data.
 
-Completion atomically updates `Person.primary_email` and `User.email`, marks
-the request used, records `COMMUNITY_EMAIL_CHANGED` with source
+Completion atomically updates `Person.primary_email` and `User.email`, revokes
+the affected User's browser, CRM, mobile and pending account-security
+credentials, marks the request used, records `COMMUNITY_EMAIL_CHANGED` with source
 `COMMUNITY_SELF_SERVICE`, queues the durable `PERSON_EMAIL_MIGRATION` job, and
 queues an old-email security notification. Provider calls remain asynchronous.
-The verification endpoint never auto-logs in and logs out the current session
-when it belongs to the changed account. It does not change passwords,
+The verification endpoint never auto-logs in and logs out the changed account's
+session. It does not change passwords,
 Membership, Profile, mobile, marketing preferences, or Connect state.
 
 The security email uses configured template ID `30`. The required template

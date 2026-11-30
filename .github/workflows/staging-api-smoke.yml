@@ -41,7 +41,10 @@ jobs:
           cookie_jar = CookieJar()
           opener = build_opener(HTTPCookieProcessor(cookie_jar))
 
+          response_headers = {}
+
           def get(path, expected_status, *, parse_json=False):
+              global response_headers
               request = Request(
                   f"{base_url}{path}",
                   headers={"Accept": "application/json"},
@@ -51,9 +54,11 @@ jobs:
                   with opener.open(request, timeout=15) as response:
                       status = response.status
                       body = response.read()
+                      response_headers = {key.lower(): value for key, value in response.headers.items()}
               except HTTPError as error:
                   status = error.code
                   body = error.read()
+                  response_headers = {key.lower(): value for key, value in error.headers.items()}
               except (TimeoutError, URLError) as error:
                   raise SystemExit(f"{path}: request failed ({error.__class__.__name__})") from error
 
@@ -73,14 +78,32 @@ jobs:
               raise SystemExit("CSRF bootstrap: missing non-empty csrf_token")
           if not any(cookie.name == "csrftoken" for cookie in cookie_jar):
               raise SystemExit("CSRF bootstrap: csrftoken cookie was not issued")
+          if response_headers.get("x-content-type-options") != "nosniff":
+              raise SystemExit("CSRF bootstrap: missing X-Content-Type-Options nosniff header")
+          if response_headers.get("x-frame-options") != "DENY":
+              raise SystemExit("CSRF bootstrap: missing X-Frame-Options DENY header")
           print("CSRF bootstrap: passed")
 
-          schema = get("/api/schema/?format=json", 200, parse_json=True)
-          if not isinstance(schema, dict) or not isinstance(schema.get("openapi"), str) or not schema["openapi"].startswith("3."):
-              raise SystemExit("OpenAPI schema: missing valid OpenAPI version")
-          print("OpenAPI schema: passed")
+          get("/api/schema/?format=json", 403)
+          get("/api/docs/", 403)
+          get("/api/redoc/", 403)
+          print("Protected API documentation: passed")
 
           get("/api/v1/auth/me/", 401)
           print("Authentication protection: passed")
+
+          get("/api/v1/staff/directory/", 401)
+          get("/api/v1/staff/access/me/", 401)
+          get("/api/v1/staff/invitations/", 401)
+          get("/api/v1/staff/governance/targets/", 401)
+          print("Staff and privacy authorization boundaries: passed")
+
+          get(
+              "/api/v1/staff/invitations/inspect/?"
+              "invitation=00000000-0000-0000-0000-000000000000&"
+              "token=staging-invalid-token-000000000000",
+              400,
+          )
+          print("Invalid invitation protection: passed")
           print("Staging API smoke: passed")
           PY
