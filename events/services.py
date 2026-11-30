@@ -20,7 +20,7 @@ from django.utils.text import slugify
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, ExternalEventReference
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
 
 
 ALLOWED_RICH_TEXT_TAGS = {"p", "br", "strong", "em", "ul", "ol", "li", "a", "h2", "h3", "blockquote"}
@@ -105,6 +105,8 @@ def create_event(*, actor, **values):
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
+    if values.get("venue") is not None and not values.get("venue_snapshot"):
+        values["venue_snapshot"] = values["venue"].snapshot()
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
         values["slug"] = base_slug
@@ -127,12 +129,14 @@ def update_event(*, event, actor, **values):
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
     values["updated_by"] = actor
+    if "venue" in values:
+        values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
             continue
         if hasattr(event, key) and getattr(event, key) != value:
-            changed[key] = {"from": getattr(event, key), "to": value}
+            changed[key] = {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
             setattr(event, key, value)
     event.full_clean()
     event.save()
@@ -140,6 +144,214 @@ def update_event(*, event, actor, **values):
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, changes=changed)
     return event
+
+
+def _audit_value(value):
+    if hasattr(value, "pk"):
+        return value.pk
+    if isinstance(value, (datetime,)):
+        return value.isoformat()
+    return value
+
+
+@transaction.atomic
+def create_event_series(*, actor, **values):
+    tags = values.pop("tags", None)
+    values["description_html"] = sanitize_description_html(values.get("description_html", ""))
+    values.setdefault("created_by", actor)
+    values.setdefault("updated_by", actor)
+    if values.get("venue") is not None and not values.get("venue_snapshot"):
+        values["venue_snapshot"] = values["venue"].snapshot()
+    series = EventSeries(**values)
+    series.full_clean()
+    series.save()
+    if tags is not None:
+        series.tags.set(tags)
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventSeries",
+        entity_id=series.pk,
+        metadata={"operation": "created"},
+    )
+    return series
+
+
+@transaction.atomic
+def update_event_series(*, series, actor, **values):
+    tags = values.pop("tags", None)
+    if "description_html" in values:
+        values["description_html"] = sanitize_description_html(values["description_html"])
+    if "venue" in values:
+        values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
+    changed = {}
+    for key, value in values.items():
+        if key == "updated_by":
+            continue
+        if hasattr(series, key) and getattr(series, key) != value:
+            changed[key] = {"from": _audit_value(getattr(series, key)), "to": _audit_value(value)}
+            setattr(series, key, value)
+    series.updated_by = actor
+    series.full_clean()
+    series.save()
+    if tags is not None:
+        series.tags.set(tags)
+        changed["tags"] = {"updated": True}
+    if changed:
+        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventSeries", entity_id=series.pk, changes=changed)
+    return series
+
+
+@transaction.atomic
+def set_event_series_active(*, series, actor, is_active):
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    if series.is_active == is_active:
+        return series
+    series.is_active = is_active
+    series.updated_by = actor
+    series.save(update_fields=["is_active", "updated_by", "updated_at"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventSeries",
+        entity_id=series.pk,
+        changes={"is_active": {"to": is_active}},
+    )
+    return series
+
+
+@transaction.atomic
+def delete_event_series(*, series, actor):
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    if series.events.exists():
+        raise ValidationError({"series": "A series with generated events cannot be deleted; deactivate it instead."})
+    series_id = series.pk
+    series.delete()
+    record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventSeries", entity_id=series_id)
+
+
+@transaction.atomic
+def create_event_taxonomy(*, model, actor, **values):
+    values["is_active"] = values.get("is_active", True)
+    instance = model(**values)
+    if hasattr(instance, "created_by"):
+        instance.created_by = actor
+        instance.updated_by = actor
+    instance.full_clean()
+    instance.save()
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=model.__name__, entity_id=instance.pk, metadata={"operation": "created"})
+    return instance
+
+
+@transaction.atomic
+def update_event_taxonomy(*, instance, actor, **values):
+    for key, value in values.items():
+        setattr(instance, key, value)
+    if hasattr(instance, "updated_by"):
+        instance.updated_by = actor
+    instance.full_clean()
+    instance.save()
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=instance.__class__.__name__, entity_id=instance.pk, metadata={"operation": "updated"})
+    return instance
+
+
+def _canonical_occurrence_key(series, occurrence_key):
+    parsed = parse_datetime(str(occurrence_key))
+    if parsed is None or timezone.is_naive(parsed):
+        raise ValidationError({"occurrence_key": "Occurrence keys must be timezone-aware ISO datetimes."})
+    return parsed.astimezone(ZoneInfo(series.timezone)).isoformat()
+
+
+@transaction.atomic
+def exclude_series_occurrence(*, series, actor, occurrence_key, reason=""):
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    key = _canonical_occurrence_key(series, occurrence_key)
+    exclusion, created = EventSeriesExcludedOccurrence.objects.get_or_create(
+        series=series,
+        occurrence_key=key,
+        defaults={"reason": reason.strip(), "created_by": actor},
+    )
+    if not created and reason.strip() and exclusion.reason != reason.strip():
+        exclusion.reason = reason.strip()
+        exclusion.save(update_fields=["reason"])
+    return exclusion
+
+
+@transaction.atomic
+def remove_series_exclusion(*, series, occurrence_key):
+    series = EventSeries.objects.get(pk=series.pk)
+    key = _canonical_occurrence_key(series, occurrence_key)
+    exclusion = EventSeriesExcludedOccurrence.objects.get(series=series, occurrence_key=key)
+    exclusion.delete()
+
+
+@transaction.atomic
+def apply_series_future_update(*, series, actor, from_occurrence_key, changes, include_customized=False):
+    series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    boundary = parse_datetime(str(from_occurrence_key))
+    if boundary is None or timezone.is_naive(boundary):
+        raise ValidationError({"from_occurrence_key": "The start occurrence must be a timezone-aware ISO datetime."})
+    boundary = boundary.astimezone(ZoneInfo(series.timezone))
+    allowed = {
+        "title", "short_description", "description_html", "format", "online_platform",
+        "online_join_url", "online_access_instructions", "visibility", "venue", "category",
+        "tags", "default_duration_minutes",
+    }
+    unknown = sorted(set(changes) - allowed)
+    if unknown:
+        raise ValidationError({field: "This field cannot be applied to future occurrences." for field in unknown})
+    if not changes:
+        raise ValidationError({"changes": "At least one future-series change is required."})
+
+    normalized = dict(changes)
+    if "venue" in normalized:
+        venue_id = normalized["venue"]
+        normalized["venue"] = None if venue_id in (None, "") else Venue.objects.filter(pk=venue_id, is_active=True).first()
+        if venue_id not in (None, "") and normalized["venue"] is None:
+            raise ValidationError({"venue": "The selected venue does not exist or is inactive."})
+    if "category" in normalized:
+        category_id = normalized["category"]
+        normalized["category"] = None if category_id in (None, "") else EventCategory.objects.filter(pk=category_id, is_active=True).first()
+        if category_id not in (None, "") and normalized["category"] is None:
+            raise ValidationError({"category": "The selected category does not exist or is inactive."})
+    if "tags" in normalized:
+        tag_ids = normalized["tags"] or []
+        normalized["tags"] = list(EventTag.objects.filter(pk__in=tag_ids, is_active=True))
+        if len(normalized["tags"]) != len(set(tag_ids)):
+            raise ValidationError({"tags": "All selected tags must exist and be active."})
+    if "description_html" in normalized:
+        normalized["description_html"] = sanitize_description_html(normalized["description_html"])
+
+    series_values = {key: value for key, value in normalized.items() if key != "title"}
+    if "title" in normalized:
+        series_values["title"] = normalized["title"]
+    update_event_series(series=series, actor=actor, **series_values)
+    event_fields = {
+        "title": "name", "short_description": "short_description", "description_html": "description_html",
+        "format": "format", "online_platform": "online_platform", "online_join_url": "online_join_url",
+        "online_access_instructions": "online_access_instructions", "visibility": "visibility",
+        "venue": "venue", "category": "category",
+    }
+    event_values = {event_key: normalized[series_key] for series_key, event_key in event_fields.items() if series_key in normalized}
+    if "venue" in event_values:
+        event_values["venue_snapshot"] = normalized["venue"].snapshot() if normalized["venue"] is not None else {}
+    updated_ids = []
+    events = series.events.select_for_update().filter(start_at__gte=boundary)
+    if not include_customized:
+        events = events.filter(is_customized_occurrence=False)
+    for event in events:
+        for key, value in event_values.items():
+            setattr(event, key, value)
+        if "default_duration_minutes" in normalized:
+            event.end_at = event.start_at + timedelta(minutes=normalized["default_duration_minutes"])
+        event.updated_by = actor
+        event.full_clean()
+        event.save()
+        if "tags" in normalized:
+            event.tags.set(normalized["tags"])
+        _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, changes={"future_series_update": True})
+        updated_ids.append(event.pk)
+    return {"series": series, "updated_event_ids": updated_ids, "updated_count": len(updated_ids)}
 
 
 @transaction.atomic
@@ -297,6 +509,10 @@ def recurrence_preview(*, series, horizon=None, limit=100):
     current = series.first_start_at.astimezone(tz)
     if limit < 1:
         return []
+    if isinstance(horizon, str):
+        horizon = parse_datetime(horizon)
+    if horizon is not None and timezone.is_naive(horizon):
+        raise ValidationError({"horizon": "The preview horizon must be timezone-aware."})
     boundary = horizon or series.generation_until or (timezone.now() + timedelta(days=series.rolling_horizon_days))
     boundary = boundary.astimezone(tz)
     excluded = set(series.excluded_occurrences.values_list("occurrence_key", flat=True))
@@ -480,6 +696,7 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         if key:
             default_storage.delete(key)
         raise
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "created", "event_id": event.pk if event else None, "series_id": series.pk if series else None})
     return media
 
 
@@ -495,6 +712,7 @@ def update_media(*, media, actor, **values):
             setattr(media, field, values[field])
     media.full_clean()
     media.save()
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "updated"})
     return media
 
 
@@ -503,6 +721,7 @@ def remove_media(*, media, actor):
     storage_key = media.storage_object_key
     media.is_active = False
     media.save(update_fields=["is_active", "updated_at"])
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "removed"})
     if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
         default_storage.delete(storage_key)
     return media

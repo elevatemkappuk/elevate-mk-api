@@ -195,6 +195,8 @@ Current clarification:
 
 ### Events Django Admin Authorization Amendment
 
+Status: **Implemented / source-inspected; runtime and end-to-end Admin parity
+remain unverified.** The reviewed implementation is in API commit `cd7da29`.
 The approved Events V1 amendment supersedes the earlier Events Admin capability
 gate. Django Admin is a separate administrative boundary:
 
@@ -202,13 +204,21 @@ gate. Django Admin is a separate administrative boundary:
   administrative authority without CRM roles or `EVENTS_*` capabilities;
 - ordinary active Django staff use standard Django Admin authentication and
   model permissions, without CRM role or Events-capability requirements;
+- the Events Admin mixin delegates to standard Django model-permission checks;
+  it does not create an Events-capability gate;
+- `EventAdmin` create, update, and ordinary delete operations use the Events
+  services and remain subject to normal model/service eligibility rules;
 - superuser-only exceptional lifecycle and deletion actions are explicit,
   reason-bearing Admin actions routed through Events services;
-- override services require an authenticated active superuser, preserve model
-  and database integrity, legal holds, referential protections, storage
-  cleanup, and transactional audit persistence;
-- ordinary Admin saves remain subject to normal Events model/service rules and
-  cannot invoke override actions.
+- the override action menu is limited to Django superusers, while the service
+  boundary additionally requires an authenticated active superuser in the
+  active account lifecycle state;
+- override deletion additionally requires explicit confirmation;
+- override services preserve model and database integrity, legal holds,
+  referential protections, storage cleanup, and transactional audit
+  persistence;
+- related Admin models follow ordinary model permissions unless their Admin
+  class is read-only or disables deletion.
 
 This amendment does not grant CRM API authority, change mobile JWT isolation,
 or make Django staff/superuser status an Elevate CRM role.

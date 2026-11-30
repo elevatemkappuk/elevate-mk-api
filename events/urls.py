@@ -1,6 +1,6 @@
 from django.urls import path
 
-from events.views import EventDeleteView, EventDetailView, EventListCreateView, EventMediaDetailView, EventMediaListCreateView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesListCreateView, EventTransitionView
+from events.views import EventDeleteView, EventDetailView, EventListCreateView, EventMediaDetailView, EventMediaListCreateView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventTagView, EventTaxonomyView, EventTransitionView, VenueView
 
 urlpatterns = [
     path("events/", EventListCreateView.as_view(), name="event-list-create"),
@@ -12,6 +12,11 @@ urlpatterns = [
     path("events/<int:pk>/media/<int:media_id>/", EventMediaDetailView.as_view(), name="event-media-detail"),
     path("events/<int:pk>/delete/", EventDeleteView.as_view(), name="event-delete"),
     path("event-series/", EventSeriesListCreateView.as_view(), name="event-series-list-create"),
+    path("event-series/<int:pk>/", EventSeriesDetailView.as_view(), name="event-series-detail"),
+    path("event-series/<int:pk>/future-update/", EventSeriesFutureUpdateView.as_view(), name="event-series-future-update"),
     path("event-series/<int:pk>/recurrence-preview/", EventRecurrencePreviewView.as_view(), name="event-series-recurrence-preview"),
     path("event-series/<int:pk>/generate/", EventRecurrenceGenerateView.as_view(), name="event-series-generate"),
+    path("event-categories/", EventTaxonomyView.as_view(), name="event-category-list-create"),
+    path("event-tags/", EventTagView.as_view(), name="event-tag-list-create"),
+    path("venues/", VenueView.as_view(), name="venue-list-create"),
 ]

@@ -1,3 +1,5 @@
+import json
+
 from rest_framework import serializers
 
 from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
@@ -22,6 +24,38 @@ class VenueSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information", "is_active"]
 
 
+class EventSeriesFutureUpdateSerializer(serializers.Serializer):
+    from_occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
+    changes = serializers.DictField()
+    include_customized = serializers.BooleanField(default=False)
+
+    allowed_fields = {
+        "title", "short_description", "description_html", "format", "online_platform",
+        "online_join_url", "online_access_instructions", "visibility", "venue", "category",
+        "tags", "default_duration_minutes",
+    }
+
+    def validate_changes(self, value):
+        unknown = sorted(set(value) - self.allowed_fields)
+        if unknown:
+            raise serializers.ValidationError({field: "This field cannot be applied to future occurrences." for field in unknown})
+        if not value:
+            raise serializers.ValidationError("At least one future-series change is required.")
+        return value
+
+
+class EventSeriesExcludedOccurrenceSerializer(serializers.Serializer):
+    occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class EventPublicationScheduleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventPublicationSchedule
+        fields = ["id", "event", "action", "execute_at", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at"]
+        read_only_fields = ["id", "event", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at"]
+
+
 class EventSerializer(serializers.ModelSerializer):
     class Meta:
         model = Event
@@ -41,6 +75,21 @@ class EventSerializer(serializers.ModelSerializer):
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
+            from staff_access.models import CapabilityDefinition
+            from staff_access.permissions import user_has_capability
+            if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+                raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
+        if attrs.get("category") is not None and not attrs["category"].is_active:
+            raise serializers.ValidationError({"category": "Only active categories may be assigned."})
+        if attrs.get("venue") is not None and not attrs["venue"].is_active:
+            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
+        if any(not tag.is_active for tag in attrs.get("tags", [])):
+            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -64,6 +113,35 @@ class EventSeriesSerializer(serializers.ModelSerializer):
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
+            from staff_access.models import CapabilityDefinition
+            from staff_access.permissions import user_has_capability
+            if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+                raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
+        if "recurrence_rule" in attrs:
+            try:
+                rule = json.loads(attrs["recurrence_rule"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise serializers.ValidationError({"recurrence_rule": "Recurrence must be valid JSON."}) from exc
+            if not isinstance(rule, dict) or rule.get("frequency") not in {"WEEKLY", "MONTHLY", "ANNUALLY"}:
+                raise serializers.ValidationError({"recurrence_rule": "Frequency must be WEEKLY, MONTHLY or ANNUALLY."})
+            interval = rule.get("interval", 1)
+            if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= 52:
+                raise serializers.ValidationError({"recurrence_rule": "Interval must be between 1 and 52."})
+        if "default_duration_minutes" in attrs and attrs["default_duration_minutes"] < 1:
+            raise serializers.ValidationError({"default_duration_minutes": "Duration must be at least one minute."})
+        if "rolling_horizon_days" in attrs and not 1 <= attrs["rolling_horizon_days"] <= 366:
+            raise serializers.ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
+        if attrs.get("category") is not None and not attrs["category"].is_active:
+            raise serializers.ValidationError({"category": "Only active categories may be assigned."})
+        if attrs.get("venue") is not None and not attrs["venue"].is_active:
+            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
+        if any(not tag.is_active for tag in attrs.get("tags", [])):
+            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -90,6 +168,11 @@ class EventPublicationScheduleRequestSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=EventPublicationSchedule.Action.choices)
     execute_at = serializers.DateTimeField()
     idempotency_key = serializers.CharField(max_length=160, allow_blank=False, trim_whitespace=True)
+
+    def validate_execute_at(self, value):
+        if value.tzinfo is None:
+            raise serializers.ValidationError("A timezone-aware datetime is required.")
+        return value
 
 
 class EventMediaCreateSerializer(serializers.Serializer):

@@ -1,3 +1,4 @@
+import json
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -248,6 +249,23 @@ class EventSeries(models.Model):
             raise ValidationError({"timezone": "Enter a valid IANA timezone."})
         if self.generation_mode == self.GenerationMode.FINITE and self.generation_until is None:
             raise ValidationError({"generation_until": "Finite series require an end boundary."})
+        if self.generation_mode == self.GenerationMode.FINITE and self.generation_until and self.generation_until < self.first_start_at:
+            raise ValidationError({"generation_until": "The finite end boundary must not precede the first occurrence."})
+        if self.default_duration_minutes < 1:
+            raise ValidationError({"default_duration_minutes": "Duration must be at least one minute."})
+        if self.generation_mode == self.GenerationMode.ROLLING and not 1 <= self.rolling_horizon_days <= 366:
+            raise ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
+        try:
+            rule = json.loads(self.recurrence_rule)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValidationError({"recurrence_rule": "Recurrence must be valid JSON."}) from exc
+        if not isinstance(rule, dict) or rule.get("frequency") not in {"WEEKLY", "MONTHLY", "ANNUALLY"}:
+            raise ValidationError({"recurrence_rule": "Frequency must be WEEKLY, MONTHLY or ANNUALLY."})
+        interval = rule.get("interval", 1)
+        if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= 52:
+            raise ValidationError({"recurrence_rule": "Interval must be between 1 and 52."})
+        if self.format == Event.Format.ONLINE and not (self.online_join_url or self.online_access_instructions):
+            raise ValidationError({"online_join_url": "Online series require joining information."})
 
 
 class EventSeriesExcludedOccurrence(models.Model):

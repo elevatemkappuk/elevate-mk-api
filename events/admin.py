@@ -3,7 +3,7 @@ from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
-from events.services import delete_event, remove_media, transition_event, update_event
+from events.services import create_event_series, delete_event, remove_media, transition_event, update_event, update_event_series
 
 
 class EventAdminActionForm(forms.Form):
@@ -48,13 +48,21 @@ class EventAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     list_display = ("id", "name", "start_at", "end_at", "timezone", "location_name", "status")
     list_filter = ("status", "publication_status", "is_archived", "format", "timezone")
     search_fields = ("name", "location_name")
-    readonly_fields = ("created_at", "updated_at", "status", "publication_status", "publication_at", "first_published_at", "is_archived", "cancelled_at", "cancellation_reason")
+    readonly_fields = ("created_at", "updated_at", "created_by", "updated_by", "series", "series_occurrence_key", "is_customized_occurrence", "venue_snapshot", "status", "publication_status", "publication_at", "first_published_at", "is_archived", "cancelled_at", "cancellation_reason")
 
     def get_actions(self, request):
         actions = super().get_actions(request)
         if not request.user.is_superuser:
             return {}
         return actions
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        if not request.user.is_superuser and not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+            fields.extend(["online_platform", "online_join_url", "online_access_instructions"])
+        return tuple(dict.fromkeys(fields))
 
     def save_model(self, request, obj, form, change):
         if change:
@@ -127,7 +135,24 @@ class EventSeriesAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     list_display = ("id", "title", "first_start_at", "generation_mode", "is_active")
     list_filter = ("generation_mode", "format", "visibility", "is_active")
     search_fields = ("title",)
-    readonly_fields = ("public_id", "created_at", "updated_at")
+    readonly_fields = ("public_id", "created_at", "updated_at", "created_by", "updated_by", "venue_snapshot")
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        if not request.user.is_superuser and not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+            fields.extend(["online_platform", "online_join_url", "online_access_instructions"])
+        return tuple(dict.fromkeys(fields))
+
+    def save_model(self, request, obj, form, change):
+        writable = {field: getattr(obj, field) for field in form.changed_data if field not in self.get_readonly_fields(request, obj) and field != "tags"}
+        if change:
+            updated = update_event_series(series=obj, actor=request.user, **writable)
+            obj.pk = updated.pk
+        else:
+            created = create_event_series(actor=request.user, **writable)
+            obj.pk = created.pk
 
     def has_delete_permission(self, request, obj=None):
         return False

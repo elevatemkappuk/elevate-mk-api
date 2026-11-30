@@ -8,8 +8,9 @@ gaps. No test suite or scanner was executed for this documentation update.
 
 ### Source and implementation review
 
-- API Events implementation baseline: commit `4e10142`.
-- CRM Events implementation commits: `e156bbb` and `b39cb3f`.
+- API Events implementation baseline: commit `cd7da29`.
+- CRM Events implementation baseline: commit `3882104` (including the earlier
+  Events commits `e156bbb` and `b39cb3f`).
 - API source reviewed: `audit/models.py`, `events/models.py`,
   `events/serializers.py`, `events/views.py`, `events/services.py`,
   `events/urls.py`, `events/admin.py`, migrations `0001`–`0004`,
@@ -18,23 +19,24 @@ gaps. No test suite or scanner was executed for this documentation update.
 - CRM source reviewed: `src/app/core/events/`, `src/app/features/events/`,
   `src/app/app.routes.ts`, `src/app/core/auth/staff-access.service.ts`,
   `src/app/core/auth/staff-access.types.ts`, and the CRM shell navigation.
-- At review time both repositories had uncommitted Events changes. The API
-  worktree changes implementation, tests, audit/migration state, and response
-  authorization. The CRM worktree changes the Events client, capability
-  projection types, and Events page components; no series route is present in
-  the final snapshot.
+- The committed references are API `cd7da29` and CRM `3882104`. Both worktrees
+  currently contain uncommitted Events changes. The API working tree modifies
+  models, serializers, services, and routing source. The CRM working tree
+  modifies Event pages, adds the `/event-series` route, and contains untracked
+  series page components. These working-tree changes are source observations
+  only and are not accepted baselines.
 
-### Current lightweight validation
+### Recorded lightweight validation
 
 The previous Stage 1 handoff records the following commands as executed on 30
-November 2026:
+November 2026. This documentation review did not rerun them:
 
 - `.venv\Scripts\python.exe manage.py check` — passed.
 - `.venv\Scripts\python.exe manage.py makemigrations --check --dry-run --verbosity 1` — passed with no model drift.
 - CRM `npm run build` — passed with existing CSS budget warnings.
 
-The current completion pass rechecked the API and CRM changes. Full suites,
-browser UAT, operational migrations, and deployment remain outside this stage.
+Full suites, browser UAT, operational migrations, and deployment remain
+outside this documentation pass.
 
 ## Test implementation status
 
@@ -42,8 +44,9 @@ Implemented but not executed:
 
 - API legacy participation/provider-reference compatibility and rich-text
   sanitization coverage;
-- API annual-series generation idempotency, durable deletion evidence, and
-  structured external-media coverage in the current uncommitted test changes;
+- API annual-series generation idempotency, durable deletion evidence,
+  structured external-media coverage, superuser override auditing, and
+  ordinary-staff override rejection in the committed Events tests;
 - CRM component creation specs for the committed Events list, write, and detail
   components.
 
@@ -72,10 +75,11 @@ performed.
 
 | Severity | Finding | Status and follow-up |
 | --- | --- | --- |
-| Medium | API working tree includes uncommitted authorization, serializer, audit, slug, Admin, media-constraint, test, and migration changes | Source fixes are present, but API owner must review, test, commit, and rerun migration checks before release documentation can be stable |
+| High | Current API working tree changes Events routing | The committed route reference remains `cd7da29`, but current HTTP behavior cannot be accepted or runtime-verified until the API owner reconciles and validates the routing changes |
+| High | Current CRM working tree changes Event pages and adds untracked series components/routes | The committed CRM reference remains `3882104`; current series/detail behavior is unverified and the working tree is not an accepted build baseline |
 | Medium | Capability seed is `staff_access.0013_events_capabilities`; prior documentation named `0008` | Corrected in `EVENTS.md`; no remaining documentation discrepancy |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
-| Medium | No Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
+| Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
 
 The remaining Medium findings are not documentation polish; they require
 implementation review and targeted verification before Stage 1 acceptance.
@@ -84,7 +88,7 @@ implementation review and targeted verification before Stage 1 acceptance.
 
 The Events checklist is recorded in [EVENTS.md](EVENTS.md). Current statuses
 are: least-privilege **Implemented**; deny-by-default **Implemented in current
-uncommitted source but runtime unverified**; backend authority **Implemented**;
+source-inspected but runtime unverified**; backend authority **Implemented**;
 revocation **Implemented by source path but runtime unverified**;
 ownership/resource scope **Not applicable for the current single staff-wide
 catalog, with a documented multi-tenant follow-up**; and deny-by-default,

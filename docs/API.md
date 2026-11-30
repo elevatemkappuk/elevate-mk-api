@@ -275,7 +275,7 @@ The table below is the current route inventory; it is not a public Events API.
 | Method | Endpoint | Access |
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
-| `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` in the current uncommitted source |
+| `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
 | `POST` | `/api/v1/events/{id}/{transition}/` | CRM session plus transition capability |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
@@ -288,6 +288,11 @@ The table below is the current route inventory; it is not a public Events API.
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.
+
+Django Admin is a separate technical boundary. Its standard model permissions
+and the source-inspected superuser override actions are documented in
+[Authorization](AUTHORIZATION.md) and [Events V1](EVENTS.md); they do not grant
+the CRM API capabilities listed above.
 
 ### Community account and membership endpoints
 
