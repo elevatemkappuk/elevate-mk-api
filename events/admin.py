@@ -1,6 +1,7 @@
 from django.contrib import admin
 
-from events.models import Event, EventCategory, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventTag, ExternalEventReference, Venue
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
+from events.services import transition_event, update_event
 
 
 @admin.register(Event)
@@ -8,7 +9,18 @@ class EventAdmin(admin.ModelAdmin):
     list_display = ("id", "name", "start_at", "end_at", "timezone", "location_name", "status")
     list_filter = ("status", "publication_status", "is_archived", "format", "timezone")
     search_fields = ("name", "location_name")
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("created_at", "updated_at", "status", "publication_status", "publication_at", "first_published_at", "is_archived", "cancelled_at", "cancellation_reason")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            update_event(event=obj, actor=request.user, **{field: getattr(obj, field) for field in form.changed_data if field not in self.readonly_fields and field != "tags"})
+        else:
+            obj.created_by = request.user
+            obj.updated_by = request.user
+            obj.save()
 
 
 @admin.register(EventSeries)
@@ -51,6 +63,25 @@ class EventPublicationScheduleAdmin(admin.ModelAdmin):
     list_display = ("id", "event", "action", "execute_at", "status", "attempts")
     list_filter = ("action", "status")
     readonly_fields = ("created_at", "updated_at", "processed_at")
+
+
+@admin.register(EventSeriesExcludedOccurrence)
+class EventSeriesExcludedOccurrenceAdmin(admin.ModelAdmin):
+    list_display = ("series", "occurrence_key", "created_by", "created_at")
+    search_fields = ("series__title", "occurrence_key")
+    readonly_fields = ("created_at",)
+
+
+@admin.register(EventDeletionEvidence)
+class EventDeletionEvidenceAdmin(admin.ModelAdmin):
+    list_display = ("event_public_id", "event_name", "actor", "deleted_at")
+    readonly_fields = ("event_public_id", "event_name", "actor", "confirmation_text", "eligibility", "deleted_at")
+    def has_add_permission(self, request):
+        return False
+    def has_change_permission(self, request, obj=None):
+        return False
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(EventParticipation)

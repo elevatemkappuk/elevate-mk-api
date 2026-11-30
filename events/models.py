@@ -250,6 +250,17 @@ class EventSeries(models.Model):
             raise ValidationError({"generation_until": "Finite series require an end boundary."})
 
 
+class EventSeriesExcludedOccurrence(models.Model):
+    series = models.ForeignKey(EventSeries, on_delete=models.CASCADE, related_name="excluded_occurrences")
+    occurrence_key = models.CharField(max_length=160)
+    reason = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["series", "occurrence_key"], name="event_series_excluded_occurrence_unique")]
+
+
 class EventMedia(models.Model):
     class Purpose(models.TextChoices):
         COVER = "COVER", "Cover"
@@ -309,6 +320,27 @@ class EventMedia(models.Model):
             models.CheckConstraint(condition=Q(source_type="UPLOAD", storage_object_key__gt="") | Q(source_type="EXTERNAL", external_provider__gt="", external_video_id__gt=""), name="event_media_source_shape"),
             models.UniqueConstraint(fields=["event", "purpose"], condition=Q(purpose="COVER", is_active=True), name="event_one_active_cover"),
         ]
+
+    def clean(self):
+        if self.purpose == self.Purpose.COVER and (self.media_kind != self.Kind.IMAGE or self.source_type != self.SourceType.UPLOAD):
+            raise ValidationError({"purpose": "A cover must be an uploaded image."})
+        if self.source_type == self.SourceType.EXTERNAL:
+            if self.media_kind != self.Kind.VIDEO or self.external_provider not in {"YOUTUBE", "VIMEO"} or not self.external_video_id:
+                raise ValidationError({"external_provider": "External media must be a YouTube or Vimeo video reference."})
+        elif not self.storage_object_key:
+            raise ValidationError({"storage_object_key": "Uploaded media requires a storage object."})
+
+
+class EventDeletionEvidence(models.Model):
+    event_public_id = models.UUIDField(unique=True)
+    event_name = models.CharField(max_length=255)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    confirmation_text = models.CharField(max_length=80)
+    eligibility = models.JSONField(default=dict)
+    deleted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-deleted_at", "id"]
 
 
 class EventPublicationSchedule(models.Model):

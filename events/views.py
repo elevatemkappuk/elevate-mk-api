@@ -1,13 +1,14 @@
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import SessionAuthentication
+from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
-from events.models import Event, EventSeries
-from events.serializers import EventSerializer, EventSeriesSerializer
-from events.services import create_event, schedule_publication, transition_event, update_event
+from events.models import Event, EventMedia, EventSeries, EventPublicationSchedule
+from events.serializers import EventMediaSerializer, EventSerializer, EventSeriesSerializer
+from events.services import create_event, create_media, delete_event, process_due_publication_schedules, recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_media
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCapability
 
@@ -76,6 +77,87 @@ class EventPublicationScheduleView(EventsBaseView, APIView):
         event = get_object_or_404(Event, pk=pk)
         schedule = schedule_publication(event=event, actor=request.user, action=request.data.get("action"), execute_at=request.data.get("execute_at"), idempotency_key=request.data.get("idempotency_key", ""))
         return Response({"id": schedule.id, "status": schedule.status}, status=status.HTTP_201_CREATED)
+
+    def get(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        schedules = EventPublicationSchedule.objects.filter(event_id=pk).values("id", "action", "execute_at", "status", "attempts", "processed_at", "last_error_code")
+        return Response(list(schedules))
+
+
+class EventPublicationScheduleCancelView(EventsBaseView, APIView):
+    def post(self, request, pk, schedule_id):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_PUBLISH, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        schedule = get_object_or_404(EventPublicationSchedule, pk=schedule_id, event_id=pk)
+        if schedule.status not in {EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.FAILED}:
+            return Response({"detail": "Only pending or failed schedules can be cancelled."}, status=status.HTTP_409_CONFLICT)
+        schedule.status = EventPublicationSchedule.Status.CANCELLED
+        schedule.save(update_fields=["status", "updated_at"])
+        return Response({"id": schedule.id, "status": schedule.status})
+
+
+class EventRecurrencePreviewView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        return Response(recurrence_preview(series=get_object_or_404(EventSeries, pk=pk)))
+
+
+class EventRecurrenceGenerateView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        from events.services import generate_series_occurrences
+        events = generate_series_occurrences(series=get_object_or_404(EventSeries, pk=pk), actor=request.user, limit=min(int(request.data.get("limit", 100)), 100))
+        return Response(EventSerializer(events, many=True).data, status=status.HTTP_201_CREATED)
+
+
+class EventDeleteView(EventsBaseView, APIView):
+    def delete(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_DELETE, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        evidence = delete_event(event=get_object_or_404(Event, pk=pk), actor=request.user, confirmation_text=request.data.get("confirmation_text", ""))
+        return Response({"deleted": True, "evidence_id": evidence.pk}, status=status.HTTP_200_OK)
+
+
+class EventMediaListCreateView(EventsBaseView, APIView):
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        return Response(EventMediaSerializer(EventMedia.objects.filter(event_id=pk, is_active=True), many=True).data)
+
+    def post(self, request, pk):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        media = create_media(actor=request.user, event=get_object_or_404(Event, pk=pk), uploaded_file=request.FILES.get("file"), purpose=request.data.get("purpose"), media_kind=request.data.get("media_kind"), title=request.data.get("title", ""), caption=request.data.get("caption", ""), alt_text=request.data.get("alt_text", ""), access_mode=request.data.get("access_mode", EventMedia.AccessMode.STAFF_ONLY), provider=request.data.get("external_provider", ""), video_id=request.data.get("external_video_id", ""))
+        return Response(EventMediaSerializer(media).data, status=status.HTTP_201_CREATED)
+
+
+class EventMediaDetailView(EventsBaseView, APIView):
+    def patch(self, request, pk, media_id):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        media = get_object_or_404(EventMedia, pk=media_id, event_id=pk)
+        media = update_media(media=media, actor=request.user, **{key: request.data[key] for key in ("title", "caption", "alt_text", "access_mode", "display_order", "is_active") if key in request.data})
+        return Response(EventMediaSerializer(media).data)
+
+    def delete(self, request, pk, media_id):
+        from staff_access.permissions import user_has_capability
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request=request):
+            return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+        remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
