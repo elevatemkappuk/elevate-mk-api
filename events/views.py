@@ -1,11 +1,14 @@
 from django.shortcuts import get_object_or_404
+from django.db.models import Q
 from rest_framework import generics, permissions, status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
+from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
     EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
@@ -26,8 +29,41 @@ def permitted(user, capability, request):
 class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
     queryset = Event.objects.select_related("series", "venue", "category").prefetch_related("tags")
     serializer_class = EventSerializer
+    class Pagination(PageNumberPagination):
+        page_size = 25
+        page_size_query_param = "page_size"
+        max_page_size = 100
+
+    pagination_class = Pagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        params = self.request.query_params
+        if params.get("q"):
+            query = params["q"].strip()
+            queryset = queryset.filter(Q(name__icontains=query) | Q(short_description__icontains=query))
+        for field in ("status", "publication_status", "format", "visibility"):
+            value = params.get(field)
+            if value:
+                queryset = queryset.filter(**{field: value})
+        if params.get("category"):
+            queryset = queryset.filter(category_id=params["category"])
+        if params.get("series"):
+            queryset = queryset.filter(series_id=params["series"])
+        if params.get("from_date"):
+            queryset = queryset.filter(start_at__date__gte=params["from_date"])
+        if params.get("to_date"):
+            queryset = queryset.filter(start_at__date__lte=params["to_date"])
+        ordering = params.get("ordering", "-start_at")
+        allowed_ordering = {"name", "-name", "start_at", "-start_at", "updated_at", "-updated_at"}
+        return queryset.order_by(ordering if ordering in allowed_ordering else "-start_at")
     def list(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request): return Response({"detail": "You do not have the required capability."}, status=403)
+        # Preserve the established internal client contract for callers that do
+        # not request directory controls; the CRM directory sends query params
+        # and receives the paginated contract below.
+        if not request.query_params:
+            return Response(self.get_serializer(self.get_queryset(), many=True, context={"request": request}).data)
         return super().list(request, *args, **kwargs)
     def create(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_CREATE, request): return Response({"detail": "You do not have the required capability."}, status=403)
@@ -44,6 +80,20 @@ class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
         if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request): return Response({"detail": "You do not have the required capability."}, status=403)
         obj = self.get_object(); serializer = self.get_serializer(obj, data=request.data, partial=kwargs.pop("partial", False), context={"request": request}); serializer.is_valid(raise_exception=True)
         return Response(self.get_serializer(update_event(event=obj, actor=request.user, **serializer.validated_data), context={"request": request}).data)
+
+
+class EventActivityView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        events = AuditEvent.objects.filter(entity_type="Event", entity_id=str(pk)).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
+        return Response([{
+            "id": item.id,
+            "action": item.action,
+            "occurred_at": item.occurred_at,
+            "actor_name": item.actor_user.get_full_name() or item.actor_user.email if item.actor_user else "System",
+            "changes": item.changes,
+        } for item in events])
 
 
 class EventTransitionView(EventsBaseView, APIView):
@@ -121,6 +171,58 @@ class EventMediaDetailView(EventsBaseView, APIView):
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user); return Response(status=204)
+
+
+class EventSeriesMediaListCreateView(EventsBaseView, APIView):
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(EventMediaSerializer(EventMedia.objects.filter(series_id=pk, is_active=True), many=True).data)
+
+    def post(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        data = request.data.copy()
+        data["file"] = request.FILES.get("file") or data.get("file")
+        serializer = EventMediaCreateSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        media = create_media(
+            actor=request.user,
+            series=get_object_or_404(EventSeries, pk=pk),
+            uploaded_file=values.get("file"),
+            purpose=values["purpose"],
+            media_kind=values["media_kind"],
+            title=values.get("title", ""),
+            caption=values.get("caption", ""),
+            alt_text=values.get("alt_text", ""),
+            access_mode=values.get("access_mode", EventMedia.AccessMode.STAFF_ONLY),
+            provider=values.get("external_provider", ""),
+            video_id=values.get("external_video_id", ""),
+        )
+        return Response(EventMediaSerializer(media).data, status=201)
+
+
+class EventSeriesMediaDetailView(EventsBaseView, APIView):
+    def patch(self, request, pk, media_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        serializer = EventMediaUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        media = update_media(
+            media=get_object_or_404(EventMedia, pk=media_id, series_id=pk),
+            actor=request.user,
+            **serializer.validated_data,
+        )
+        return Response(EventMediaSerializer(media).data)
+
+    def delete(self, request, pk, media_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        remove_media(media=get_object_or_404(EventMedia, pk=media_id, series_id=pk), actor=request.user)
+        return Response(status=204)
 
 
 class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):

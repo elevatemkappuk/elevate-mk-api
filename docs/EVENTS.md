@@ -38,6 +38,15 @@ The current API routes are:
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` for reads, `EVENTS_CREATE` for creation |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ`, and `PATCH` requires `EVENTS_EDIT` |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event audit history |
+
+When directory query parameters are supplied, `GET /api/v1/events/` returns
+the standard `{count, next, previous, results}` pagination envelope. Supported
+parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
+`category`, `series`, `from_date`, `to_date`, `ordering` (`name`, `-name`,
+`start_at`, `-start_at`, `updated_at`, `-updated_at`), `page` and `page_size`
+(maximum 100). A request without query parameters retains the legacy list
+array contract for existing non-directory callers.
 | `POST` | `/api/v1/events/{id}/{publish\|unpublish\|cancel\|postpone\|archive\|restore}/` | CRM session plus the capability mapped to the transition |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH`; pending or failed schedules only |
@@ -211,3 +220,12 @@ The current uncommitted API changes add further series validation and service
 operations while the routing source is changing. Those changes are therefore
 **Unverified / not accepted** and must not be treated as an active HTTP
 workflow until the API owner reconciles and validates the routing changes.
+
+The current source contract exposes read/create/update/delete media operations
+for both `/events/<id>/media/` and `/event-series/<id>/media/`, with reads gated
+by `EVENTS_READ` and mutations gated by `EVENTS_MEDIA_MANAGE`. A live local
+server probe on 2 December 2026 still advertised `POST` only for the event
+media and publication-schedule collection URLs, confirming that the running
+process was stale relative to the checked-in source; no source authorization
+bypass was introduced. Restart/reload of that local process remains an
+operational validation step.

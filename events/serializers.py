@@ -57,15 +57,20 @@ class EventPublicationScheduleSerializer(serializers.ModelSerializer):
 
 
 class EventSerializer(serializers.ModelSerializer):
+    series_title = serializers.CharField(source="series.title", read_only=True, allow_null=True)
+    category_name = serializers.CharField(source="category.name", read_only=True, allow_null=True)
+    venue_name = serializers.CharField(source="venue.name", read_only=True, allow_null=True)
+    tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
+
     class Meta:
         model = Event
         fields = [
             "id", "public_id", "name", "slug", "short_description", "description_html",
-            "series", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
+            "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
             "timezone", "location_name", "format", "venue", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
             "publication_status", "first_published_at", "publication_at", "is_archived",
-            "cancelled_at", "cancellation_reason", "category", "tags", "created_at", "updated_at",
+            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
