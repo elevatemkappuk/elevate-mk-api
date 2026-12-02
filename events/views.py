@@ -1,10 +1,14 @@
-from django.shortcuts import get_object_or_404
+from django.conf import settings
+from django.core.files.storage import default_storage
+from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404, redirect
 from django.db.models import Q
 from rest_framework import generics, permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.utils.http import content_disposition_header
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
@@ -14,16 +18,36 @@ from events.serializers import (EventCategorySerializer, EventMediaCreateSeriali
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media)
 from staff_access.models import CapabilityDefinition
+from staff_access.permissions import HasCrmOperationalAccess
 
 
 class EventsBaseView:
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, HasCrmOperationalAccess]
 
 
 def permitted(user, capability, request):
     from staff_access.permissions import user_has_capability
     return user_has_capability(user, capability, request=request)
+
+
+def media_preview_response(*, request, media):
+    if media.source_type != EventMedia.SourceType.UPLOAD or not media.storage_object_key:
+        raise Http404("Media preview is unavailable.")
+    try:
+        if not default_storage.exists(media.storage_object_key):
+            raise Http404("Media file is unavailable.")
+        if getattr(settings, "USE_S3_STORAGE", False):
+            response = redirect(default_storage.url(media.storage_object_key))
+            response["Cache-Control"] = "private, no-store"
+            return response
+        stream = default_storage.open(media.storage_object_key, mode="rb")
+    except (FileNotFoundError, OSError):
+        raise Http404("Media file is unavailable.")
+    response = FileResponse(stream, content_type=media.mime_type or "application/octet-stream")
+    response["Content-Disposition"] = content_disposition_header(False, media.original_filename or "media")
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
@@ -173,6 +197,14 @@ class EventMediaDetailView(EventsBaseView, APIView):
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user); return Response(status=204)
 
 
+class EventMediaPreviewView(EventsBaseView, APIView):
+    def get(self, request, pk, media_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        media = get_object_or_404(EventMedia, pk=media_id, event_id=pk, is_active=True)
+        return media_preview_response(request=request, media=media)
+
+
 class EventSeriesMediaListCreateView(EventsBaseView, APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -223,6 +255,14 @@ class EventSeriesMediaDetailView(EventsBaseView, APIView):
             return Response({"detail": "You do not have the required capability."}, status=403)
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, series_id=pk), actor=request.user)
         return Response(status=204)
+
+
+class EventSeriesMediaPreviewView(EventsBaseView, APIView):
+    def get(self, request, pk, media_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        media = get_object_or_404(EventMedia, pk=media_id, series_id=pk, is_active=True)
+        return media_preview_response(request=request, media=media)
 
 
 class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):

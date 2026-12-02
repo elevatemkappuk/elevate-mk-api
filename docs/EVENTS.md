@@ -50,18 +50,24 @@ array contract for existing non-directory callers.
 | `POST` | `/api/v1/events/{id}/{publish\|unpublish\|cancel\|postpone\|archive\|restore}/` | CRM session plus the capability mapped to the transition |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH`; pending or failed schedules only |
-| `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE`; event media only at the HTTP layer |
+| `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the event |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE`; explicit `DELETE EVENT` confirmation and deletion eligibility checks |
-| `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE`; there is no series detail/update/delete route |
+| `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the series |
 
 There are no Events public, Community, or Mobile routes. Taxonomy and venue
 models are registered in Django Admin and capabilities are seeded; the CRM API
-now exposes active lookup/create routes for taxonomy and venues. Series media
-and excluded-occurrence management remain service/Admin concerns rather than
-completed CRM API workflows.
+now exposes active lookup/create routes for taxonomy and venues. Excluded-
+occurrence management remains a service/Admin concern rather than a completed
+CRM API workflow.
 
 ## Stage 1 workflow coverage
 
@@ -78,8 +84,15 @@ The API foundation currently supports these source-backed workflows:
   the existing `process_event_publication_schedules` management command. The
   command is operational infrastructure, not a CRM screen.
 - **Event media:** list active media, add an upload or structured YouTube/Vimeo
-  reference, update metadata, and deactivate media. The HTTP surface is event-
-  scoped; series media is not exposed by these routes.
+  reference, update metadata, deactivate media, and preview uploaded media for
+  both events and series.
+- **Staff media preview:** preview requests recheck the authenticated CRM
+  session and `EVENTS_READ`, then validate the active media owner. Configured
+  local files stream through the API without exposing storage paths. Private
+  S3 storage returns a storage-generated URL using `AWS_QUERYSTRING_EXPIRE`
+  (900 seconds by default). Local requests are reauthorized each time; an S3
+  URL remains usable until expiry, so capability changes cannot be described
+  as immediate revocation of already-issued URLs.
 - **Recurring events:** create/list a series, preview bounded occurrences, and
   generate bounded occurrences idempotently. Series update/delete and excluded
   occurrence HTTP workflows are not present.

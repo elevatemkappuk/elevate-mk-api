@@ -1,17 +1,22 @@
 from datetime import timedelta
+from io import BytesIO
 import json
+from unittest.mock import patch
 
 from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.test import SimpleTestCase, TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event
 from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
+from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
 
 
 class EventsDomainTests(TestCase):
@@ -143,3 +148,134 @@ class EventOperationsTests(TestCase):
 
         with self.assertRaises(PermissionDenied):
             transition_event(event=event, actor=user, transition="publish", reason="Not permitted", administrative_override=True)
+
+
+@override_settings(ROOT_URLCONF="config.urls")
+class EventAuthorizationEndpointTests(TestCase):
+    def setUp(self):
+        self.password = "events-test-pass"
+        self.admin = self._staff("events-admin@example.com")
+        self.admin.is_staff = True
+        self.admin.is_superuser = True
+        self.admin.save(update_fields=["is_staff", "is_superuser"])
+        self.manager = self._staff("events-manager@example.com")
+        self.viewer = self._staff("events-viewer@example.com")
+        StaffRoleAssignment.objects.assign_role(user=self.admin, role=StaffRole.CRM_ADMIN, assigned_by=self.admin)
+        StaffRoleAssignment.objects.assign_role(user=self.manager, role=StaffRole.CRM_MANAGER, assigned_by=self.admin)
+        StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.CRM_VIEWER, assigned_by=self.admin)
+        self.event = Event.objects.create(name="Authorized event", start_at=timezone.now(), timezone="Europe/London")
+
+    def _staff(self, email):
+        return get_user_model().objects.create_user(
+            email=email,
+            password=self.password,
+            person_first_name="Events",
+            person_last_name="Tester",
+            person_record_type=Person.RecordType.STAFF,
+        )
+
+    def _client(self, user):
+        client = APIClient()
+        response = client.post("/api/v1/auth/login/", {"email": user.email, "password": self.password}, format="json")
+        self.assertEqual(response.status_code, 200)
+        return client
+
+    def test_manager_can_upload_and_retrieve_media(self):
+        client = self._client(self.manager)
+        upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
+        with patch("events.services.default_storage.save", return_value="events/test/cover.png"):
+            response = client.post(
+                f"/api/v1/events/{self.event.pk}/media/",
+                {"file": upload, "purpose": "GALLERY", "media_kind": "IMAGE", "title": "Cover"},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 201)
+        listing = client.get(f"/api/v1/events/{self.event.pk}/media/")
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(len(listing.data), 1)
+
+    def test_authorized_preview_streams_owned_media_without_exposing_storage_key(self):
+        media = EventMedia.objects.create(
+            event=self.event,
+            purpose=EventMedia.Purpose.COVER,
+            media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="private/events/cover.png",
+            original_filename="cover.png",
+            mime_type="image/png",
+        )
+        with patch("events.views.settings.USE_S3_STORAGE", False), patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.open", return_value=BytesIO(b"image")):
+            response = self._client(self.manager).get(f"/api/v1/events/{self.event.pk}/media/{media.pk}/preview/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertNotIn("private/events/cover.png", response.get("Content-Disposition", ""))
+
+    def test_preview_requires_authentication_and_parent_ownership(self):
+        media = EventMedia.objects.create(
+            event=self.event,
+            purpose=EventMedia.Purpose.GALLERY,
+            media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="private/events/gallery.png",
+        )
+        self.assertEqual(APIClient().get(f"/api/v1/events/{self.event.pk}/media/{media.pk}/preview/").status_code, 401)
+        other_event = Event.objects.create(name="Other event", start_at=timezone.now(), timezone="Europe/London")
+        with patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.open", return_value=BytesIO(b"image")):
+            response = self._client(self.manager).get(f"/api/v1/events/{other_event.pk}/media/{media.pk}/preview/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_private_storage_preview_redirects_to_storage_generated_url(self):
+        media = EventMedia.objects.create(
+            event=self.event,
+            purpose=EventMedia.Purpose.GALLERY,
+            media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="private/events/gallery-s3.png",
+        )
+        with patch("events.views.settings.USE_S3_STORAGE", True), patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.url", return_value="https://storage.example/signed?expires=900"):
+            response = self._client(self.manager).get(f"/api/v1/events/{self.event.pk}/media/{media.pk}/preview/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "https://storage.example/signed?expires=900")
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_viewer_can_read_but_cannot_upload_media(self):
+        client = self._client(self.viewer)
+        self.assertEqual(client.get(f"/api/v1/events/{self.event.pk}/media/").status_code, 200)
+        upload = SimpleUploadedFile("resource.pdf", b"pdf-bytes", content_type="application/pdf")
+        response = client.post(
+            f"/api/v1/events/{self.event.pk}/media/",
+            {"file": upload, "purpose": "RESOURCE", "media_kind": "DOCUMENT", "title": "Resource"},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_explicit_media_restriction_overrides_manager_default(self):
+        StaffCapabilityRestriction.objects.create(
+            user=self.manager,
+            capability=CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_MEDIA_MANAGE),
+            restricted_by=self.admin,
+        )
+        upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
+        response = self._client(self.manager).post(
+            f"/api/v1/events/{self.event.pk}/media/",
+            {"file": upload, "purpose": "GALLERY", "media_kind": "IMAGE", "title": "Blocked"},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_can_read_schedules_but_publish_is_required_to_schedule(self):
+        manager = self._client(self.manager)
+        self.assertEqual(manager.get(f"/api/v1/events/{self.event.pk}/publication-schedules/").status_code, 200)
+        response = manager.post(
+            f"/api/v1/events/{self.event.pk}/publication-schedules/",
+            {"action": "PUBLISH", "execute_at": (timezone.now() + timedelta(days=1)).isoformat()},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_superuser_without_crm_role_cannot_use_events_api(self):
+        superuser = self._staff("events-unassigned-superuser@example.com")
+        superuser.is_staff = True
+        superuser.is_superuser = True
+        superuser.save(update_fields=["is_staff", "is_superuser"])
+        self.assertEqual(self._client(superuser).get(f"/api/v1/events/{self.event.pk}/media/").status_code, 403)
