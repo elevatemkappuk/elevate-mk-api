@@ -275,8 +275,11 @@ class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
                 for field in form.changed_data
                 if field in allowed
             }
-            updated = update_media(media=obj, actor=request.user, **values)
+            persisted = EventMedia.objects.get(pk=obj.pk)
+            updated = update_media(media=persisted, actor=request.user, **values)
             obj.pk = updated.pk
+            for field in allowed:
+                setattr(obj, field, getattr(updated, field))
             return
         created = create_media(
             actor=request.user,

@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from botocore.exceptions import ClientError, NoCredentialsError
 from django.contrib.auth import get_user_model
 from django.http import Http404
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
@@ -19,7 +19,13 @@ from config.test_utils import test_actor
 from events.media_access import MediaAccessUnavailable, media_access_payload
 from events.models import Event, EventMedia, EventSeries
 from people.models import Person
-from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
+from staff_access.models import (
+    CapabilityDefinition,
+    RoleCapabilityDefault,
+    StaffCapabilityRestriction,
+    StaffRole,
+    StaffRoleAssignment,
+)
 
 
 def signed_storage(**overrides):
@@ -410,24 +416,6 @@ class ProtectedMediaAccessEndpointTests(TestCase):
             self.assertNotIn("sensitive.pdf", message)
             self.assertNotIn("/api/", message)
 
-    def test_local_preview_still_streams_after_resolution_and_reauthorizes(self):
-        client = self.client_for(self.viewer)
-        with patch("events.media_access.default_storage.exists", return_value=True), patch("events.views.default_storage.open", side_effect=lambda *args, **kwargs: BytesIO(b"pdf")):
-            for base, _media in self.targets():
-                access = client.get(f"{base}/access/")
-                preview = client.get(access.json()["url"])
-                self.assertEqual(preview.status_code, 200)
-                self.assertEqual(preview["Content-Type"], "application/pdf")
-                self.assertEqual(b"".join(preview.streaming_content), b"pdf")
-                self.assert_private(preview)
-                self.assertNotIn("Location", preview)
-                preview.close()
-        StaffCapabilityRestriction.objects.create(
-            user=self.viewer, capability=CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_READ),
-            restricted_by=self.actor,
-        )
-        self.assert_denied(client, 403)
-
     def test_unsupported_method_and_options_responses_are_private(self):
         client = self.client_for(self.viewer)
         for base, _media in self.targets():
@@ -435,3 +423,110 @@ class ProtectedMediaAccessEndpointTests(TestCase):
                 response = method(f"{base}/access/")
                 self.assertEqual(response.status_code, status_code)
                 self.assert_private(response)
+
+
+@override_settings(ROOT_URLCONF="config.urls", USE_S3_STORAGE=False, SECURE_SSL_REDIRECT=False)
+class LocalProtectedMediaPreviewStreamingTests(TransactionTestCase):
+    password = "media-access-test-pass"
+
+    def setUp(self):
+        self.actor = test_actor()
+        self.viewer = get_user_model().objects.create_user(
+            email="local-media-viewer@example.invalid",
+            password=self.password,
+            person_first_name="Media",
+            person_last_name="Viewer",
+            person_record_type=Person.RecordType.STAFF,
+        )
+        roles = {
+            code: StaffRole.objects.get_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "family": StaffRole.CRM_ROLE_FAMILY,
+                    "is_active": True,
+                },
+            )[0]
+            for code, name in StaffRole.CANONICAL_ROLES
+        }
+        role = roles[StaffRole.CRM_VIEWER]
+        capability, _created = CapabilityDefinition.objects.get_or_create(
+            code=CapabilityDefinition.EVENTS_READ,
+            defaults={
+                "name": "Events read",
+                "description": "Read event records and permitted event metadata.",
+                "is_active": True,
+            },
+        )
+        RoleCapabilityDefault.objects.get_or_create(
+            role=role,
+            capability=capability,
+            defaults={"is_enabled": True},
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=self.viewer,
+            role=role,
+            assigned_by=self.actor,
+        )
+        self.event = Event.objects.create(
+            name="Local media event", start_at=timezone.now(), timezone="Europe/London"
+        )
+        self.series = EventSeries.objects.create(
+            title="Local media series",
+            first_start_at=timezone.now(),
+            timezone="Europe/London",
+            generation_mode=EventSeries.GenerationMode.ROLLING,
+            recurrence_rule='{"frequency": "WEEKLY"}',
+        )
+        self.event_media = self.upload(event=self.event)
+        self.series_media = self.upload(series=self.series)
+
+    @staticmethod
+    def upload(**owner):
+        return EventMedia.objects.create(
+            **owner,
+            purpose=EventMedia.Purpose.GALLERY,
+            media_kind=EventMedia.Kind.DOCUMENT,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="private/events/sensitive.pdf",
+            original_filename="sensitive.pdf",
+            mime_type="application/pdf",
+        )
+
+    def test_streams_after_resolution_and_reauthorizes_after_response_close(self):
+        client = APIClient()
+        login = client.post(
+            "/api/v1/auth/login/",
+            {"email": self.viewer.email, "password": self.password},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        targets = (
+            f"/api/v1/events/{self.event.pk}/media/{self.event_media.pk}",
+            f"/api/v1/event-series/{self.series.pk}/media/{self.series_media.pk}",
+        )
+        with (
+            patch("events.media_access.default_storage.exists", return_value=True),
+            patch("events.views.default_storage.open", side_effect=lambda *args, **kwargs: BytesIO(b"pdf")),
+        ):
+            for base in targets:
+                access = client.get(f"{base}/access/")
+                self.assertEqual(access.status_code, 200)
+                preview = client.get(access.json()["url"])
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview["Content-Type"], "application/pdf")
+                self.assertEqual(b"".join(preview.streaming_content), b"pdf")
+                self.assertEqual(preview["Cache-Control"], "private, no-store")
+                self.assertNotIn("Location", preview)
+                preview.close()
+
+        StaffCapabilityRestriction.objects.create(
+            user=self.viewer,
+            capability=CapabilityDefinition.objects.get(
+                code=CapabilityDefinition.EVENTS_READ
+            ),
+            restricted_by=self.actor,
+        )
+        for base in targets:
+            response = client.get(f"{base}/access/")
+            self.assertEqual(response.status_code, 403)
