@@ -138,6 +138,14 @@ endpoint, signed URL projection, transcoding, resumable upload, or enforcement
 of `access_mode` at a consumer boundary. External video references are
 structured metadata, not securely restricted content.
 
+Multipart Event and EventSeries creation validates the parsed request data
+without copying uploaded file objects. Storage receives the upload from its
+beginning through Django's chunked file interface, and the service restores the
+file's prior position after storage. A failed model save or audit write triggers
+cleanup of the newly stored object. Source implementation and focused regression
+specifications are present; the regression specifications remain unexecuted in
+this implementation stage.
+
 ### Media gallery ordering
 
 **Implemented / source-inspected; validation Unverified.** The existing media

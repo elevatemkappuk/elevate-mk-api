@@ -1,12 +1,13 @@
 from datetime import timedelta
 from io import BytesIO
 import json
+import struct
 from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedFile, TemporaryUploadedFile
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -186,16 +187,149 @@ class EventAuthorizationEndpointTests(TestCase):
     def test_manager_can_upload_and_retrieve_media(self):
         client = self._client(self.manager)
         upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
-        with patch("events.services.default_storage.save", return_value="events/test/cover.png"):
+        received_types = []
+        def save_in_memory_upload(key, uploaded_file):
+            received_types.append(type(uploaded_file))
+            return "events/test/cover.png"
+
+        with patch("events.services.default_storage.save", side_effect=save_in_memory_upload):
             response = client.post(
                 f"/api/v1/events/{self.event.pk}/media/",
                 {"file": upload, "purpose": "GALLERY", "media_kind": "IMAGE", "title": "Cover"},
                 format="multipart",
             )
         self.assertEqual(response.status_code, 201)
+        self.assertEqual(received_types, [InMemoryUploadedFile])
         listing = client.get(f"/api/v1/events/{self.event.pk}/media/")
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(len(listing.data), 1)
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1024)
+    def test_spooled_video_image_and_pdf_uploads_stream_for_event_and_series(self):
+        client = self._client(self.manager)
+        now = timezone.now()
+        series = EventSeries.objects.create(
+            title="Upload series",
+            timezone="Europe/London",
+            first_start_at=now,
+            recurrence_rule=json.dumps({"frequency": "WEEKLY", "interval": 1}),
+            generation_until=now + timedelta(days=30),
+        )
+        spooled_types = []
+        streamed_sizes = []
+
+        def stream_to_storage(key, uploaded_file):
+            spooled_types.append(type(uploaded_file))
+            streamed_sizes.append(sum(len(chunk) for chunk in uploaded_file.chunks()))
+            return key
+
+        # A structurally framed MP4 payload above the 1 KiB memory threshold.
+        video_size = 11 * 1024 * 1024
+        ftyp = struct.pack(">I4s4sI4s4s", 24, b"ftyp", b"isom", 0x200, b"isom", b"mp42")
+        video = ftyp + struct.pack(">I4s", video_size - len(ftyp), b"free") + bytes(video_size - len(ftyp) - 8)
+        uploads = [
+            (f"/api/v1/events/{self.event.pk}/media/", "video.mp4", video, "video/mp4", "GALLERY", "VIDEO"),
+            (f"/api/v1/events/{self.event.pk}/media/", "gallery.png", b"i" * 2048, "image/png", "GALLERY", "IMAGE"),
+            (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", b"p" * 2048, "application/pdf", "RESOURCE", "DOCUMENT"),
+        ]
+        with patch("events.services.default_storage.save", side_effect=stream_to_storage):
+            responses = [
+                client.post(
+                    url,
+                    {
+                        "file": SimpleUploadedFile(filename, content, content_type=content_type),
+                        "purpose": purpose,
+                        "media_kind": media_kind,
+                        "title": filename,
+                    },
+                    format="multipart",
+                )
+                for url, filename, content, content_type, purpose, media_kind in uploads
+            ]
+
+        self.assertEqual([response.status_code for response in responses], [201, 201, 201])
+        self.assertEqual(spooled_types, [TemporaryUploadedFile] * 3)
+        self.assertEqual(streamed_sizes, [len(upload[2]) for upload in uploads])
+        created_ids = [response.data["id"] for response in responses]
+        self.assertEqual(
+            set(EventMedia.objects.filter(pk__in=created_ids).values_list("uploaded_by_id", flat=True)),
+            {self.manager.pk},
+        )
+        self.assertEqual(
+            AuditEvent.objects.filter(entity_type="EventMedia", entity_id__in=[str(value) for value in created_ids], actor_user=self.manager).count(),
+            3,
+        )
+
+    def test_invalid_cover_upload_is_a_controlled_error_and_cleans_saved_object(self):
+        client = self._client(self.manager)
+        with patch("events.services.default_storage.save", return_value="events/test/invalid-cover.mp4"), patch(
+            "events.services.default_storage.delete"
+        ) as delete:
+            response = client.post(
+                f"/api/v1/events/{self.event.pk}/media/",
+                {
+                    "file": SimpleUploadedFile("invalid.mp4", b"mp4", content_type="video/mp4"),
+                    "purpose": "COVER",
+                    "media_kind": "VIDEO",
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("purpose", response.data)
+        delete.assert_called_once_with("events/test/invalid-cover.mp4")
+        self.assertFalse(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.COVER).exists())
+
+    def test_unsupported_upload_type_is_a_controlled_validation_error(self):
+        client = self._client(self.manager)
+        with patch("events.services.default_storage.save") as save:
+            response = client.post(
+                f"/api/v1/events/{self.event.pk}/media/",
+                {
+                    "file": SimpleUploadedFile("payload.bin", b"payload", content_type="application/octet-stream"),
+                    "purpose": "GALLERY",
+                    "media_kind": "IMAGE",
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        save.assert_not_called()
+
+    def test_storage_receives_full_file_from_start_and_service_restores_original_pointer(self):
+        upload = SimpleUploadedFile("pointer.png", b"abcdefghij", content_type="image/png")
+        upload.seek(4)
+        streamed = []
+
+        def stream_to_storage(key, uploaded_file):
+            streamed.append(b"".join(uploaded_file.chunks()))
+            return key
+
+        with patch("events.services.default_storage.save", side_effect=stream_to_storage):
+            create_media(
+                actor=self.manager,
+                event=self.event,
+                uploaded_file=upload,
+                purpose=EventMedia.Purpose.GALLERY,
+                media_kind=EventMedia.Kind.IMAGE,
+            )
+        self.assertEqual(streamed, [b"abcdefghij"])
+        self.assertEqual(upload.tell(), 4)
+
+    def test_audit_failure_rolls_back_media_and_cleans_uploaded_object(self):
+        upload = SimpleUploadedFile("audit.png", b"image", content_type="image/png")
+        with patch("events.services.default_storage.save", return_value="events/test/audit.png"), patch(
+            "events.services.default_storage.delete"
+        ) as delete, patch("events.services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                create_media(
+                    actor=self.manager,
+                    event=self.event,
+                    uploaded_file=upload,
+                    purpose=EventMedia.Purpose.GALLERY,
+                    media_kind=EventMedia.Kind.IMAGE,
+                )
+        delete.assert_called_once_with("events/test/audit.png")
+        self.assertFalse(EventMedia.objects.filter(event=self.event, original_filename="audit.png").exists())
 
     def test_gallery_reorder_moves_into_position_and_normalizes_duplicate_legacy_orders(self):
         gallery = [
@@ -317,12 +451,14 @@ class EventAuthorizationEndpointTests(TestCase):
         client = self._client(self.viewer)
         self.assertEqual(client.get(f"/api/v1/events/{self.event.pk}/media/").status_code, 200)
         upload = SimpleUploadedFile("resource.pdf", b"pdf-bytes", content_type="application/pdf")
-        response = client.post(
-            f"/api/v1/events/{self.event.pk}/media/",
-            {"file": upload, "purpose": "RESOURCE", "media_kind": "DOCUMENT", "title": "Resource"},
-            format="multipart",
-        )
+        with self.assertLogs("events.views", level="WARNING") as logs:
+            response = client.post(
+                f"/api/v1/events/{self.event.pk}/media/",
+                {"file": upload, "purpose": "RESOURCE", "media_kind": "DOCUMENT", "title": "Resource"},
+                format="multipart",
+            )
         self.assertEqual(response.status_code, 403)
+        self.assertIn("Event media upload denied", logs.output[0])
 
     def test_explicit_media_restriction_overrides_manager_default(self):
         StaffCapabilityRestriction.objects.create(

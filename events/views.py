@@ -1,12 +1,13 @@
 import logging
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, OpenApiResponse
-from rest_framework import generics, permissions, status
+from rest_framework import generics, permissions, serializers, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
@@ -36,6 +37,30 @@ class EventsBaseView:
 def permitted(user, capability, request):
     from staff_access.permissions import user_has_capability
     return user_has_capability(user, capability, request=request)
+
+
+def _create_media_from_request(*, request, owner):
+    """Validate parsed multipart data without copying uploaded file handles."""
+    serializer = EventMediaCreateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    values = serializer.validated_data
+    try:
+        return create_media(
+            actor=request.user,
+            **owner,
+            uploaded_file=values.get("file"),
+            purpose=values["purpose"],
+            media_kind=values["media_kind"],
+            title=values.get("title", ""),
+            caption=values.get("caption", ""),
+            alt_text=values.get("alt_text", ""),
+            access_mode=values.get("access_mode", EventMedia.AccessMode.STAFF_ONLY),
+            provider=values.get("external_provider", ""),
+            video_id=values.get("external_video_id", ""),
+        )
+    except DjangoValidationError as exc:
+        detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+        raise serializers.ValidationError(detail) from exc
 
 
 def media_preview_response(*, request, media):
@@ -183,10 +208,11 @@ class EventMediaListCreateView(EventsBaseView, APIView):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request): return Response({"detail": "You do not have the required capability."}, status=403)
         return Response(EventMediaSerializer(EventMedia.objects.filter(event_id=pk, is_active=True), many=True).data)
     def post(self, request, pk):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
-        data = request.data.copy(); data["file"] = request.FILES.get("file") or data.get("file")
-        serializer = EventMediaCreateSerializer(data=data); serializer.is_valid(raise_exception=True); values = serializer.validated_data
-        media = create_media(actor=request.user, event=get_object_or_404(Event, pk=pk), uploaded_file=values.get("file"), purpose=values["purpose"], media_kind=values["media_kind"], title=values.get("title", ""), caption=values.get("caption", ""), alt_text=values.get("alt_text", ""), access_mode=values.get("access_mode", EventMedia.AccessMode.STAFF_ONLY), provider=values.get("external_provider", ""), video_id=values.get("external_video_id", ""))
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event media upload denied: status=403 event_id=%s actor_id=%s", pk, request.user.pk)
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        event = get_object_or_404(Event, pk=pk)
+        media = _create_media_from_request(request=request, owner={"event": event})
         return Response(EventMediaSerializer(media).data, status=201)
 
 
@@ -291,25 +317,10 @@ class EventSeriesMediaListCreateView(EventsBaseView, APIView):
 
     def post(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event Series media upload denied: status=403 series_id=%s actor_id=%s", pk, request.user.pk)
             return Response({"detail": "You do not have the required capability."}, status=403)
-        data = request.data.copy()
-        data["file"] = request.FILES.get("file") or data.get("file")
-        serializer = EventMediaCreateSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
-        values = serializer.validated_data
-        media = create_media(
-            actor=request.user,
-            series=get_object_or_404(EventSeries, pk=pk),
-            uploaded_file=values.get("file"),
-            purpose=values["purpose"],
-            media_kind=values["media_kind"],
-            title=values.get("title", ""),
-            caption=values.get("caption", ""),
-            alt_text=values.get("alt_text", ""),
-            access_mode=values.get("access_mode", EventMedia.AccessMode.STAFF_ONLY),
-            provider=values.get("external_provider", ""),
-            video_id=values.get("external_video_id", ""),
-        )
+        series = get_object_or_404(EventSeries, pk=pk)
+        media = _create_media_from_request(request=request, owner={"series": series})
         return Response(EventMediaSerializer(media).data, status=201)
 
 

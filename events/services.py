@@ -682,7 +682,18 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         if uploaded_file.size > limit:
             raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
         filename = PurePosixPath((uploaded_file.name or "upload").replace("\\", "/")).name or "upload"
-        key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}", uploaded_file)
+        try:
+            original_position = uploaded_file.tell()
+        except (AttributeError, OSError):
+            original_position = 0
+        try:
+            uploaded_file.seek(0)
+            key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}", uploaded_file)
+        finally:
+            try:
+                uploaded_file.seek(original_position)
+            except (AttributeError, OSError):
+                pass
         source_type = EventMedia.SourceType.UPLOAD
         external_provider = external_video_id = ""
         mime_type = uploaded_file.content_type
@@ -696,11 +707,11 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
     try:
         media.full_clean()
         media.save()
+        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "created", "event_id": event.pk if event else None, "series_id": series.pk if series else None})
     except Exception:
         if key:
             default_storage.delete(key)
         raise
-    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "created", "event_id": event.pk if event else None, "series_id": series.pk if series else None})
     return media
 
 
