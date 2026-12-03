@@ -162,6 +162,12 @@ class EventSeriesSerializer(serializers.ModelSerializer):
         return data
 
 
+class EventMediaAccessSerializer(serializers.Serializer):
+    delivery = serializers.ChoiceField(choices=("signed-url", "api-stream"), read_only=True)
+    url = serializers.CharField(read_only=True)
+    expires_in = serializers.IntegerField(min_value=1, max_value=300, allow_null=True, read_only=True)
+
+
 class EventMediaSerializer(serializers.ModelSerializer):
     class Meta:
         model = EventMedia

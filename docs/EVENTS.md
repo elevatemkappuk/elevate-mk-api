@@ -6,7 +6,9 @@ The API worktree is not clean during this review: `events/models.py`,
 `events/serializers.py`, `events/services.py`, and the Events routing source have
 uncommitted changes. The route and workflow claims below
 therefore describe the committed reference, not an accepted working-tree
-baseline. Runtime and full acceptance evidence remain incomplete; see
+baseline. The additive protected-media section below instead records the current
+working-tree implementation and supplied review evidence on 2026-12-02.
+Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
 The API repository is authoritative for the Events data model, HTTP contract,
@@ -47,12 +49,16 @@ parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
 `start_at`, `-start_at`, `updated_at`, `-updated_at`), `page` and `page_size`
 (maximum 100). A request without query parameters retains the legacy list
 array contract for existing non-directory callers.
+
+| Method | Route | Source capability or boundary |
+| --- | --- | --- |
 | `POST` | `/api/v1/events/{id}/{publish\|unpublish\|cancel\|postpone\|archive\|restore}/` | CRM session plus the capability mapped to the transition |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH`; pending or failed schedules only |
 | `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the event |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE`; explicit `DELETE EVENT` confirmation and deletion eligibility checks |
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
@@ -62,6 +68,7 @@ array contract for existing non-directory callers.
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the series |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
 
 There are no Events public, Community, or Mobile routes. Taxonomy and venue
 models are registered in Django Admin and capabilities are seeded; the CRM API
@@ -89,10 +96,12 @@ The API foundation currently supports these source-backed workflows:
 - **Staff media preview:** preview requests recheck the authenticated CRM
   session and `EVENTS_READ`, then validate the active media owner. Configured
   local files stream through the API without exposing storage paths. Private
-  S3 storage returns a storage-generated URL using `AWS_QUERYSTRING_EXPIRE`
-  (900 seconds by default). Local requests are reauthorized each time; an S3
+  S3 storage now uses the shared protected-media signer, capped at 300 seconds
+  while honoring shorter configured expiry, with `private, no-store`. Local
+  requests are reauthorized each time; an S3
   URL remains usable until expiry, so capability changes cannot be described
-  as immediate revocation of already-issued URLs.
+  as immediate revocation of already-issued URLs. The additive JSON access
+  route and existing preview route share this signing policy.
 - **Recurring events:** create/list a series, preview bounded occurrences, and
   generate bounded occurrences idempotently. Series update/delete and excluded
   occurrence HTTP workflows are not present.
@@ -128,6 +137,122 @@ backend; removal attempts storage cleanup. There is no consumer media delivery
 endpoint, signed URL projection, transcoding, resumable upload, or enforcement
 of `access_mode` at a consumer boundary. External video references are
 structured metadata, not securely restricted content.
+
+### Protected staff media access (2026-12-02)
+
+**Approved / Implemented, source-inspected; local and mocked-storage browser
+flows Verified; actual S3 browser delivery blocked by CORS.** The additive
+`GET .../media/{media_id}/access/` routes for Event
+and Event Series return exactly three fields:
+
+| Field | S3 delivery | Local delivery |
+| --- | --- | --- |
+| `delivery` | `signed-url` | `api-stream` |
+| `url` | Storage-generated signed HTTPS URL | Relative, authorized API `/preview/` URL for the same parent and media |
+| `expires_in` | Positive integer seconds, at most `300` | `null` |
+
+The signer honors the shorter of 300 seconds, `AWS_QUERYSTRING_EXPIRE`, and the
+storage instance expiry. It does not change the shared storage configuration.
+Unsigned storage configuration, an unsigned custom domain, invalid expiry, or
+provider failure fails closed with `503`; missing/inactive uploads, wrong parent,
+external references, or missing files return `404`. Authentication/CRM admission
+and capability denials use `401`/`403`. Provider exceptions are not exposed.
+
+Least privilege, deny by default and backend authority require the existing CRM
+session, active operational CRM role and backend `EVENTS_READ` evaluation; mobile
+JWTs and Django technical status alone do not admit callers. Event/series media
+is looked up by active media ID **and** its requested parent ID. These resource
+scope and permission-aware response controls are **Implemented**, with horizontal
+and vertical authorization regression validation **Unverified**. See
+[authorization](AUTHORIZATION.md) and [privacy governance](GDPR.md).
+
+**Approved / Implemented, source-inspected:** protected media reads confer no
+CRM API privileges from Django `is_superuser`. `can_read_media()` intentionally
+evaluates a copy with that flag cleared, preserving ordinary effective capability
+defaults, grants and restrictions after active CRM-role admission. An admitted
+superuser therefore still needs effective `EVENTS_READ`; the flag does not bypass
+a restriction. The approved Events superuser override is limited to Django Admin.
+Generic audited capability bypasses elsewhere do not authorize an exception here
+and are unchanged. Privileged-operation auditing is **Not applicable to
+this additive read endpoint**: it introduces no privileged operation or override.
+Authorization regression execution remains **Unverified**; source security review
+is complete. Security-sensitive failure logging remains required.
+
+API access/preview responses, including handled errors, set
+`Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. The shared S3
+signer supplies `ResponseCacheControl=private, no-store`. Main's supplied actual
+storage-header check is **Verified** for that signing parameter: `200`,
+`application/pdf`, and `Cache-Control: private, no-store`; no document body was
+read. This does not verify the deployed endpoint or actual S3 browser delivery.
+The historical pre-change signed URL had no `Cache-Control`.
+Security-sensitive failures are logged with
+operation, status and resource IDs, without signed URLs, credentials or provider
+payloads (**Implemented**; executed failure-log validation **Unverified**).
+
+Revocation is **Implemented** at the next authorization request; already issued
+S3 URLs retain bearer access until expiry, with residual TTL at most 300 seconds
+on both routes. The existing `/preview/` stream/redirect contract is retained for
+older callers and image/video/open/download paths, but its S3 redirect now shares
+`media_access_payload()` with `/access/`: newly issued URLs use the same
+300-second/configured-shorter cap and `ResponseCacheControl=private, no-store`.
+The earlier 900-second/no-cache-override preview description is **Superseded**.
+Previously issued URLs retain their original expiry; downloaded bytes cannot be
+revoked. Runtime revocation checks remain **Unverified**.
+
+The CRM retrieves fresh JSON access before binary loading; direct browser S3
+GET requires bucket CORS independent of Django CORS. The approved minimal local
+rule is **Proposed operational configuration / not applied**; see the single
+[deployment procedure and JSON example](DEPLOYMENT.md#events-protected-media-browser-cors).
+Main's actual signed GET header observations still show no
+`Access-Control-Allow-Origin` for localhost or null origins; actual S3 browser
+delivery remains **Blocked by CORS**. Main owns the safe header-inspection script
+[`scripts/inspect_media_cors.py`](../scripts/inspect_media_cors.py); this
+documentation task did not execute it or contact storage.
+
+Source: [`events/urls.py`](../events/urls.py),
+[`events/views.py`](../events/views.py),
+[`events/serializers.py`](../events/serializers.py),
+[`events/media_access.py`](../events/media_access.py), and
+[`staff_access/permissions.py`](../staff_access/permissions.py).
+Architect confirmed the minimal CORS rule. Backend added 31 regression specs in
+[`events/test_media_access.py`](../events/test_media_access.py), including signing,
+both parent routes, session/capability/restriction boundaries, no superuser
+bypass, revocation, safe failures and legacy preview signing. Status:
+**Implemented / not executed**; source inspection confirms 31 test methods.
+Main reports Django system check: **Verified, 0 issues**.
+
+**Verified, focused schema evidence supplied by Main:**
+[`scripts/validate_media_access_schema.py`](../scripts/validate_media_access_schema.py)
+uses `SchemaGenerator` restricted to the two new access routes and
+`validate_schema`; execution exited `0` with **no warnings or errors**. Both
+paths declare `sessionAuth`, responses `200/401/403/404/503`, and the exact
+`delivery`/`url`/`expires_in` projection. This involved no database queries,
+mutations or test-suite execution. Separately, repository-wide schema generation
+exited `0` while reporting **244 warnings (188 unique) and 189 errors (42
+unique)**. That global result is **not clean schema validation**; it does not
+invalidate the separately clean focused check or establish repository-wide
+schema correctness.
+
+**Verified with synthetic browser data, final evidence supplied by Main:** a
+full Playwright Chromium run (`channel: 'chromium'`) passed local API streaming
+and mocked signed-storage scenarios for Event and Event Series, including PDF
+page rendering, text selection, page navigation, zoom increase from fit,
+resize/fullscreen alignment, retry with a fresh grant, byte-identical download,
+open-in-new-tab Blob navigation, and abort on close. The CRM zoom
+source/spec correction is complete; parent capability-loss abort specs are
+added but have only spec type-check evidence and remain unexecuted. See the authoritative
+[frontend evidence](../../elevate-mk-crm/docs/events-frontend.md#pdf-preview-runtime-investigation-2026-12-02).
+Actual S3 browser delivery remains **Blocked by missing
+`Access-Control-Allow-Origin`**. `GetBucketCors` returned `AccessDenied`, leaving
+existing bucket rules **Unknown / Unverified**; no storage configuration was
+changed. The production CRM origin remains **Unverified**. Source security review
+is complete; automated authorization regression tests remain **Unexecuted**.
+The newly added CRM parent capability-loss abort specs are also **Unexecuted**
+(spec type-check only). Synthetic browser responses do not verify live S3 CORS
+or live authorization. No application checks, suites or browser harness were
+rerun for this documentation update.
+
+### Permanent deletion
 
 Permanent deletion is exposed only through the API deletion service. It
 requires `DELETE EVENT`, a scheduled event that has never been published, no
@@ -188,15 +313,15 @@ CRM API authority or make Django staff/superuser status an operational CRM role.
 | Least privilege | Implemented | Per-operation capability mapping is in `events/views.py`; capability boundary tests are not executed |
 | Deny by default | Implemented | Current source checks `EVENTS_READ` on event detail retrieval; endpoint regression tests remain unexecuted |
 | Backend authority | Implemented | API authentication and capability checks are server-side; CRM checks do not authorize requests |
-| Ownership/resource scope | Not applicable | Stage 1 is a single staff-wide event catalog and models no tenant or owner scope; this must be revisited before multi-tenant use |
-| Horizontal escalation | Unverified | No endpoint regression coverage or runtime review is recorded; related-resource scope checks remain incomplete |
+| Ownership/resource scope | Implemented | Staff-wide catalog has no tenant scope; protected media checks active media ID against the requested Event or EventSeries parent in `ProtectedMediaReadView.get_media()`; runtime scope validation remains Unverified |
+| Horizontal escalation | Unverified | Parent-bound media lookup and existing preview ownership assertions are present; new access-route and related-resource regression execution remains pending |
 | Vertical escalation | Unverified | Source mapping is present, but authorized/denied role combinations have not been executed |
 | Revocation | Implemented | Capabilities are evaluated from current backend state on each request; runtime revocation evidence is absent |
-| Security-sensitive failure logging | Unverified | Event views return denials, but no Events-specific denial-audit evidence is recorded |
-| Privileged-operation auditing | Unverified | Event create/update/lifecycle/delete, schedule, media, and superuser override audit paths are present in `events/services.py` and `events/admin.py`; no executed end-to-end evidence demonstrates complete coverage for every related Admin operation |
+| Security-sensitive failure logging | Implemented (protected media); execution Unverified | `ProtectedMediaReadView.finalize_response()` logs safe operation/status/resource IDs for protected media failures; failure-log regression specs exist but remain unexecuted. This does not establish coverage of other Events operations |
+| Privileged-operation auditing | Unverified | Existing mutation/Admin audit paths in `events/services.py` and `events/admin.py` still require executed coverage. Not applicable to the additive media read endpoint: it introduces no privileged operation or superuser override; `can_read_media()` enforces ordinary capabilities and restrictions |
 | Permission-aware data exposure | Implemented | Current source projects online fields for both Event and EventSeries; runtime verification remains outstanding |
-| Functional authorization regression coverage | Unverified | Focused endpoint authorization tests are not present in the reviewed test file and no suite was executed |
-| OWASP review | Unverified | No independent OWASP Events review or sign-off is present in the available workspace evidence |
+| Functional authorization regression coverage | Implemented (protected media); execution Unverified | 31 new specs in `events/test_media_access.py` supplement preview assertions in `events/tests.py`; authorization/revocation assertions are source-inspected but not executed, so acceptance remains pending QA |
+| OWASP/source security review | Verified at source | Source-level security review is complete; automated authorization tests remain unexecuted, and actual S3 CORS delivery remains blocked |
 
 ## Migrations and source state
 

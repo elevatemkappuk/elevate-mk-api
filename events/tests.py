@@ -1,7 +1,7 @@
 from datetime import timedelta
 from io import BytesIO
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
@@ -204,7 +204,7 @@ class EventAuthorizationEndpointTests(TestCase):
             original_filename="cover.png",
             mime_type="image/png",
         )
-        with patch("events.views.settings.USE_S3_STORAGE", False), patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.open", return_value=BytesIO(b"image")):
+        with override_settings(USE_S3_STORAGE=False), patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.open", return_value=BytesIO(b"image")):
             response = self._client(self.manager).get(f"/api/v1/events/{self.event.pk}/media/{media.pk}/preview/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "image/png")
@@ -232,11 +232,18 @@ class EventAuthorizationEndpointTests(TestCase):
             source_type=EventMedia.SourceType.UPLOAD,
             storage_object_key="private/events/gallery-s3.png",
         )
-        with patch("events.views.settings.USE_S3_STORAGE", True), patch("events.views.default_storage.exists", return_value=True), patch("events.views.default_storage.url", return_value="https://storage.example/signed?expires=900"):
+        storage = Mock(querystring_expire=900, querystring_auth=True, custom_domain=None)
+        storage.exists.return_value = True
+        storage.url.return_value = "https://storage.example/signed?expires=300"
+        with override_settings(USE_S3_STORAGE=True, AWS_QUERYSTRING_EXPIRE=900), patch("events.media_access.default_storage", storage):
             response = self._client(self.manager).get(f"/api/v1/events/{self.event.pk}/media/{media.pk}/preview/")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "https://storage.example/signed?expires=900")
+        self.assertEqual(response["Location"], "https://storage.example/signed?expires=300")
         self.assertEqual(response["Cache-Control"], "private, no-store")
+        storage.url.assert_called_once_with(
+            media.storage_object_key, expire=300,
+            parameters={"ResponseCacheControl": "private, no-store"},
+        )
 
     def test_viewer_can_read_but_cannot_upload_media(self):
         client = self._client(self.viewer)

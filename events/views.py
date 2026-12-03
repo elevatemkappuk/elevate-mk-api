@@ -1,8 +1,11 @@
-from django.conf import settings
+import logging
+
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 from django.db.models import Q
+from drf_spectacular.utils import extend_schema, OpenApiResponse
 from rest_framework import generics, permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
@@ -11,14 +14,18 @@ from rest_framework.views import APIView
 from django.utils.http import content_disposition_header
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
+from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
-from events.serializers import (EventCategorySerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
+from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
     EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
+
+
+logger = logging.getLogger(__name__)
 
 
 class EventsBaseView:
@@ -32,15 +39,12 @@ def permitted(user, capability, request):
 
 
 def media_preview_response(*, request, media):
-    if media.source_type != EventMedia.SourceType.UPLOAD or not media.storage_object_key:
-        raise Http404("Media preview is unavailable.")
+    delivery = media_access_payload(media=media, preview_url="")
+    if delivery["delivery"] == "signed-url":
+        response = redirect(delivery["url"])
+        response["Cache-Control"] = "private, no-store"
+        return response
     try:
-        if not default_storage.exists(media.storage_object_key):
-            raise Http404("Media file is unavailable.")
-        if getattr(settings, "USE_S3_STORAGE", False):
-            response = redirect(default_storage.url(media.storage_object_key))
-            response["Cache-Control"] = "private, no-store"
-            return response
         stream = default_storage.open(media.storage_object_key, mode="rb")
     except (FileNotFoundError, OSError):
         raise Http404("Media file is unavailable.")
@@ -197,11 +201,77 @@ class EventMediaDetailView(EventsBaseView, APIView):
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user); return Response(status=204)
 
 
-class EventMediaPreviewView(EventsBaseView, APIView):
+class ProtectedMediaReadView(EventsBaseView, APIView):
+    """Protect success and DRF authentication/permission/error responses alike."""
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        if response.status_code in (401, 403, 404, 503):
+            logger.warning(
+                "Protected event media request denied: operation=%s status=%s resource=%s parent_id=%s media_id=%s",
+                self.media_operation,
+                response.status_code,
+                self.media_owner_field,
+                kwargs.get("pk"),
+                kwargs.get("media_id"),
+            )
+        return response
+
+    media_owner_field = "event_id"
+    preview_route = "event-media-preview"
+    media_operation = "EVENT_MEDIA_ACCESS"
+
+    def get_media(self, *, pk, media_id):
+        return get_object_or_404(
+            EventMedia, pk=media_id, is_active=True, **{self.media_owner_field: pk}
+        )
+
+
+class EventMediaAccessView(ProtectedMediaReadView):
+    @extend_schema(
+        auth=[{"sessionAuth": []}],
+        responses={
+            200: EventMediaAccessSerializer,
+            401: OpenApiResponse(description="A current CRM session is required."),
+            403: OpenApiResponse(description="Active CRM role and EVENTS_READ are required; no superuser bypass."),
+            404: OpenApiResponse(description="Active owned uploaded media is unavailable."),
+            503: OpenApiResponse(description="Private signed media delivery is temporarily unavailable."),
+        },
+        description=(
+            "Resolve active uploaded media owned by this parent after CRM session and EVENTS_READ checks. "
+            "Returns exactly delivery, url and expires_in. Local delivery uses the relative authorized API "
+            "preview URL with null expiry; S3 delivery uses a storage-signed URL valid for at most 300 "
+            "seconds, honoring shorter configured expiry. Issued S3 URLs remain valid until expiry. "
+            "All responses use private, no-store and no-referrer. External media is unavailable."
+        ),
+        tags=["events"],
+    )
     def get(self, request, pk, media_id):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+        if not can_read_media(request=request):
             return Response({"detail": "You do not have the required capability."}, status=403)
-        media = get_object_or_404(EventMedia, pk=media_id, event_id=pk, is_active=True)
+        media = self.get_media(pk=pk, media_id=media_id)
+        payload = media_access_payload(
+            media=media,
+            preview_url=reverse(self.preview_route, kwargs={"pk": pk, "media_id": media_id}),
+        )
+        return Response(EventMediaAccessSerializer(payload).data)
+
+
+class EventSeriesMediaAccessView(EventMediaAccessView):
+    media_owner_field = "series_id"
+    preview_route = "event-series-media-preview"
+    media_operation = "EVENT_SERIES_MEDIA_ACCESS"
+
+
+class EventMediaPreviewView(ProtectedMediaReadView):
+    media_operation = "EVENT_MEDIA_PREVIEW"
+
+    def get(self, request, pk, media_id):
+        if not can_read_media(request=request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        media = self.get_media(pk=pk, media_id=media_id)
         return media_preview_response(request=request, media=media)
 
 
@@ -257,12 +327,9 @@ class EventSeriesMediaDetailView(EventsBaseView, APIView):
         return Response(status=204)
 
 
-class EventSeriesMediaPreviewView(EventsBaseView, APIView):
-    def get(self, request, pk, media_id):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
-        media = get_object_or_404(EventMedia, pk=media_id, series_id=pk, is_active=True)
-        return media_preview_response(request=request, media=media)
+class EventSeriesMediaPreviewView(EventMediaPreviewView):
+    media_owner_field = "series_id"
+    media_operation = "EVENT_SERIES_MEDIA_PREVIEW"
 
 
 class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
