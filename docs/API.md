@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-11-30
+Last Updated: 2026-12-03
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -267,24 +267,40 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
-The Events API is a CRM-session-only, capability-controlled foundation. The
-complete implementation status, model behavior, limitations, access-control
-checklist, and verification evidence are maintained in [Events V1](EVENTS.md).
-The table below is the current route inventory; it is not a public Events API.
+The Events API routes below are source-inspected in the current working tree.
+They are CRM-session-only and capability-controlled; this inventory does not
+assert that migrations have been applied or that runtime behavior has been
+verified. The complete implementation status, model behavior, limitations,
+access-control checklist, and recorded verification evidence are maintained
+in [Events V1](EVENTS.md). That document also records its earlier committed
+baseline and working-tree review limitations.
 
 | Method | Endpoint | Access |
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
-| `POST` | `/api/v1/events/{id}/{transition}/` | CRM session plus transition capability |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `POST` | `/api/v1/events/{id}/{transition}/` | CRM session; mapped transition capability (`publish`, `unpublish`, `cancel`, `postpone`, `archive`, or `restore`) |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
 | `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the event |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE` and explicit confirmation |
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-series/{id}/` | CRM session; `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event Series |
+| `GET` / `POST` | `/api/v1/event-categories/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-tags/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.
