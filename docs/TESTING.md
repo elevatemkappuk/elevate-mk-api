@@ -107,6 +107,31 @@ workspace policy.
 
 ## Current hardening evidence
 
+**CI regression remediation — 2026-12-03:** The migration catalogue assertion
+now scopes its seven-row check to the historical GDPR capability subset
+(six foundation capabilities plus `LEGAL_HOLD_ADMIN`), rather than counting
+the current shared catalogue after Events capability migration `0013`. A fresh
+isolated PostgreSQL test database run passed **1,624/1,624 tests** serially on
+local Windows/Python 3.14.0/Django 6.1 in **190.822 seconds** (database setup
+9.085 seconds, teardown 4.384 seconds, total run 205.211 seconds). The exact
+CI command `python manage.py test --parallel 4 --noinput -v 1` was attempted
+locally but Windows worker-pipe initialization failed with `WinError 5` before
+test execution. This is a host limitation, not CI-equivalent parallel evidence;
+the workflow's Linux/Python 3.13.18/ PostgreSQL 16 parallel run remains to be
+verified by GitHub Actions. Local validation also passed `manage.py check`,
+`makemigrations --check --dry-run --noinput`, and `migrate --plan` (no planned
+operations). `spectacular --validate` exited successfully but reported the
+existing 245 schema warnings and 185 graceful-fallback errors. The final test
+run emitted no JWT HMAC key-length warning after both test workflows switched
+to a 32-byte-plus test-only `DJANGO_SECRET_KEY`; the password-reset delivery
+warning is expected from the mocked negative-delivery test. The reported
+staticfiles-directory warning was not reproduced: local `manage.py check`
+reported no issues and no `STATICFILES_DIRS` setting is configured. The
+parallel traceback serialization path was not exercised by a failure-free
+suite; Django's worker traceback-pickling error can obscure a worker's original
+failure when `tblib` is unavailable. `tblib` is not declared or installed, and
+no dependency was added.
+
 The current API acceptance run discovered 1,560 tests and passed 1,560/1,560,
 including the PostgreSQL concurrency coverage after correcting test-only role
 fixture metadata. Community verification passed 208/208 tests, CRM verification

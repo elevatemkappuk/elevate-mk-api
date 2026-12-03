@@ -372,7 +372,19 @@ class GovernanceApiTests(TestCase):
 
         defaults = client.get("/api/v1/staff/governance/role-defaults/")
         self.assertEqual(defaults.status_code, 200)
-        self.assertEqual(len(defaults.data["role_defaults"]), 21)
+        expected_projection_size = (
+            StaffRole.objects.filter(
+                code__in=StaffRole.canonical_codes(), is_active=True
+            ).count()
+            * CapabilityDefinition.objects.filter(is_active=True).count()
+        )
+        self.assertEqual(len(defaults.data["role_defaults"]), expected_projection_size)
+        self.assertTrue(
+            any(
+                row["capability"] == CapabilityDefinition.EVENTS_READ
+                for row in defaults.data["role_defaults"]
+            )
+        )
         self.assertTrue(all(row["permitted_actions"] for row in defaults.data["role_defaults"]))
         self.assertTrue(all(row["execution_mode"] == "DIRECT_SUPERUSER" for row in defaults.data["role_defaults"]))
 

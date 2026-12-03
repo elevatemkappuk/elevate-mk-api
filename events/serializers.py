@@ -1,0 +1,237 @@
+import json
+
+from rest_framework import serializers
+
+from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
+from events.services import sanitize_description_html
+
+
+class EventCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventCategory
+        fields = ["id", "name", "slug", "description", "is_active"]
+
+
+class EventTagSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventTag
+        fields = ["id", "name", "slug", "is_active"]
+
+
+class VenueSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Venue
+        fields = ["id", "name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information", "is_active"]
+
+
+class EventSeriesFutureUpdateSerializer(serializers.Serializer):
+    from_occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
+    changes = serializers.DictField()
+    include_customized = serializers.BooleanField(default=False)
+
+    allowed_fields = {
+        "title", "short_description", "description_html", "format", "online_platform",
+        "online_join_url", "online_access_instructions", "visibility", "venue", "category",
+        "tags", "default_duration_minutes",
+    }
+
+    def validate_changes(self, value):
+        unknown = sorted(set(value) - self.allowed_fields)
+        if unknown:
+            raise serializers.ValidationError({field: "This field cannot be applied to future occurrences." for field in unknown})
+        if not value:
+            raise serializers.ValidationError("At least one future-series change is required.")
+        return value
+
+
+class EventSeriesExcludedOccurrenceSerializer(serializers.Serializer):
+    occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class EventPublicationScheduleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventPublicationSchedule
+        fields = ["id", "event", "action", "execute_at", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at"]
+        read_only_fields = ["id", "event", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at"]
+
+
+class EventSerializer(serializers.ModelSerializer):
+    series_title = serializers.CharField(source="series.title", read_only=True, allow_null=True)
+    category_name = serializers.CharField(source="category.name", read_only=True, allow_null=True)
+    venue_name = serializers.CharField(source="venue.name", read_only=True, allow_null=True)
+    tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
+
+    class Meta:
+        model = Event
+        fields = [
+            "id", "public_id", "name", "slug", "short_description", "description_html",
+            "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
+            "timezone", "location_name", "format", "venue", "venue_snapshot", "online_platform",
+            "online_join_url", "online_access_instructions", "visibility", "status",
+            "publication_status", "first_published_at", "publication_at", "is_archived",
+            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
+        ]
+        read_only_fields = [
+            "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
+            "venue_snapshot", "status", "publication_status", "first_published_at", "publication_at",
+            "is_archived", "cancelled_at", "cancellation_reason", "created_at", "updated_at",
+        ]
+
+    def validate_description_html(self, value):
+        return sanitize_description_html(value)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
+            from staff_access.models import CapabilityDefinition
+            from staff_access.permissions import user_has_capability
+            if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+                raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
+        if attrs.get("category") is not None and not attrs["category"].is_active:
+            raise serializers.ValidationError({"category": "Only active categories may be assigned."})
+        if attrs.get("venue") is not None and not attrs["venue"].is_active:
+            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
+        if any(not tag.is_active for tag in attrs.get("tags", [])):
+            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        allowed = False
+        if request is not None:
+            from staff_access.permissions import user_has_capability
+            from staff_access.models import CapabilityDefinition
+            allowed = user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request)
+        if not allowed:
+            for field in ("online_join_url", "online_access_instructions"):
+                data.pop(field, None)
+        return data
+
+
+class EventSeriesSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventSeries
+        fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "public_id", "created_at", "updated_at"]
+
+    def validate_description_html(self, value):
+        return sanitize_description_html(value)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
+            from staff_access.models import CapabilityDefinition
+            from staff_access.permissions import user_has_capability
+            if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
+                raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
+        if "recurrence_rule" in attrs:
+            try:
+                rule = json.loads(attrs["recurrence_rule"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise serializers.ValidationError({"recurrence_rule": "Recurrence must be valid JSON."}) from exc
+            if not isinstance(rule, dict) or rule.get("frequency") not in {"WEEKLY", "MONTHLY", "ANNUALLY"}:
+                raise serializers.ValidationError({"recurrence_rule": "Frequency must be WEEKLY, MONTHLY or ANNUALLY."})
+            interval = rule.get("interval", 1)
+            if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= 52:
+                raise serializers.ValidationError({"recurrence_rule": "Interval must be between 1 and 52."})
+        if "default_duration_minutes" in attrs and attrs["default_duration_minutes"] < 1:
+            raise serializers.ValidationError({"default_duration_minutes": "Duration must be at least one minute."})
+        if "rolling_horizon_days" in attrs and not 1 <= attrs["rolling_horizon_days"] <= 366:
+            raise serializers.ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
+        if attrs.get("category") is not None and not attrs["category"].is_active:
+            raise serializers.ValidationError({"category": "Only active categories may be assigned."})
+        if attrs.get("venue") is not None and not attrs["venue"].is_active:
+            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
+        if any(not tag.is_active for tag in attrs.get("tags", [])):
+            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        allowed = False
+        if request is not None:
+            from staff_access.models import CapabilityDefinition
+            from staff_access.permissions import user_has_capability
+            allowed = user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request)
+        if not allowed:
+            data.pop("online_join_url", None)
+            data.pop("online_access_instructions", None)
+        return data
+
+
+class EventMediaAccessSerializer(serializers.Serializer):
+    delivery = serializers.ChoiceField(choices=("signed-url", "api-stream"), read_only=True)
+    url = serializers.CharField(read_only=True)
+    expires_in = serializers.IntegerField(min_value=1, max_value=300, allow_null=True, read_only=True)
+
+
+class EventActivityMediaSummarySerializer(serializers.Serializer):
+    title = serializers.CharField(allow_blank=True)
+    filename = serializers.CharField(allow_blank=True)
+    media_kind = serializers.CharField(allow_blank=True)
+    purpose = serializers.CharField(allow_blank=True)
+    source_type = serializers.CharField(allow_blank=True)
+    external_provider = serializers.CharField(allow_blank=True)
+    access_mode = serializers.CharField(allow_blank=True)
+    display_order = serializers.IntegerField(allow_null=True)
+
+
+class EventActivityEntrySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    action = serializers.CharField()
+    entity_type = serializers.CharField()
+    occurred_at = serializers.DateTimeField()
+    actor_name = serializers.CharField()
+    changes = serializers.DictField()
+    operation = serializers.CharField(allow_null=True)
+    media = EventActivityMediaSummarySerializer(allow_null=True)
+    previous_media = EventActivityMediaSummarySerializer(allow_null=True)
+
+
+class EventMediaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EventMedia
+        fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "external_provider", "external_video_id", "original_filename", "mime_type", "file_size", "title", "caption", "alt_text", "duration_seconds", "width", "height", "display_order", "access_mode", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "original_filename", "mime_type", "file_size", "created_at", "updated_at"]
+
+
+class EventPublicationScheduleRequestSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=EventPublicationSchedule.Action.choices)
+    execute_at = serializers.DateTimeField()
+    idempotency_key = serializers.CharField(max_length=160, allow_blank=False, trim_whitespace=True)
+
+    def validate_execute_at(self, value):
+        if value.tzinfo is None:
+            raise serializers.ValidationError("A timezone-aware datetime is required.")
+        return value
+
+
+class EventMediaCreateSerializer(serializers.Serializer):
+    purpose = serializers.ChoiceField(choices=EventMedia.Purpose.choices)
+    media_kind = serializers.ChoiceField(choices=EventMedia.Kind.choices)
+    file = serializers.FileField(required=False, allow_null=True)
+    external_provider = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    external_video_id = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    caption = serializers.CharField(required=False, allow_blank=True)
+    alt_text = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    access_mode = serializers.ChoiceField(choices=EventMedia.AccessMode.choices, required=False)
+
+    def validate(self, attrs):
+        if attrs.get("file") and attrs.get("external_video_id"):
+            raise serializers.ValidationError("Choose an uploaded file or an external video reference, not both.")
+        if not attrs.get("file") and not attrs.get("external_video_id"):
+            raise serializers.ValidationError("An uploaded file or external video reference is required.")
+        return attrs
+
+
+class EventMediaUpdateSerializer(serializers.Serializer):
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    caption = serializers.CharField(required=False, allow_blank=True)
+    alt_text = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    access_mode = serializers.ChoiceField(choices=EventMedia.AccessMode.choices, required=False)
+    display_order = serializers.IntegerField(min_value=0, required=False)
+    is_active = serializers.BooleanField(required=False)

@@ -68,7 +68,10 @@ class EffectiveAccessEndpointTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.data), {"capability_codes", "policy_version"})
-        self.assertEqual(response.data["capability_codes"], [CapabilityDefinition.PERSON_CONTACT_READ])
+        self.assertEqual(
+            response.data["capability_codes"],
+            sorted({CapabilityDefinition.PERSON_CONTACT_READ, CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_CREATE, CapabilityDefinition.EVENTS_EDIT, CapabilityDefinition.EVENTS_SERIES_MANAGE, CapabilityDefinition.EVENTS_MEDIA_MANAGE, CapabilityDefinition.EVENTS_VENUE_MANAGE, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ}),
+        )
         self.assertEqual(
             response.data["policy_version"],
             CapabilityPolicyState.objects.get(singleton_key=1, key="capability-governance").version,
@@ -82,6 +85,19 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.PERSON_CONTACT_READ,
                 CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
                 CapabilityDefinition.PERSON_EXPORT,
+                CapabilityDefinition.EVENTS_READ,
+                CapabilityDefinition.EVENTS_CREATE,
+                CapabilityDefinition.EVENTS_EDIT,
+                CapabilityDefinition.EVENTS_SERIES_MANAGE,
+                CapabilityDefinition.EVENTS_MEDIA_MANAGE,
+                CapabilityDefinition.EVENTS_VENUE_MANAGE,
+                CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_TAXONOMY_MANAGE,
+                CapabilityDefinition.EVENTS_PUBLISH,
+                CapabilityDefinition.EVENTS_CANCEL,
+                CapabilityDefinition.EVENTS_ARCHIVE,
+                CapabilityDefinition.EVENTS_RESTORE,
+                CapabilityDefinition.EVENTS_DELETE,
             }),
         )
 
@@ -123,6 +139,19 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.PERSON_CONTACT_READ,
                 CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
                 CapabilityDefinition.PERSON_EXPORT,
+                CapabilityDefinition.EVENTS_READ,
+                CapabilityDefinition.EVENTS_CREATE,
+                CapabilityDefinition.EVENTS_EDIT,
+                CapabilityDefinition.EVENTS_SERIES_MANAGE,
+                CapabilityDefinition.EVENTS_MEDIA_MANAGE,
+                CapabilityDefinition.EVENTS_VENUE_MANAGE,
+                CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_TAXONOMY_MANAGE,
+                CapabilityDefinition.EVENTS_PUBLISH,
+                CapabilityDefinition.EVENTS_CANCEL,
+                CapabilityDefinition.EVENTS_ARCHIVE,
+                CapabilityDefinition.EVENTS_RESTORE,
+                CapabilityDefinition.EVENTS_DELETE,
             }),
         )
         self.assertIsInstance(called_kwargs["request"], Request)

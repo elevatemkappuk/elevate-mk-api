@@ -50,11 +50,25 @@ class NormalizedSubjectBackfillMigrationTests(TestCase):
 
         self.assertTrue(AuditEventSubject.objects.filter(event=valid, person=person).exists())
         self.assertEqual(AuditEventSubject.objects.count(), 1)
-
+class CapabilityCatalogueExtensionMigrationTests(TestCase):
     def test_catalogue_extension_advances_policy_without_rewriting_baseline(self):
+        capability_foundation = import_module(
+            "staff_access.migrations.0006_capability_foundation"
+        )
+        events_extension = import_module("staff_access.migrations.0013_events_capabilities")
+        baseline_codes = {code for code, _name, _description in capability_foundation.CAPABILITIES}
+        event_codes = {code for code, _name, _description in events_extension.EVENT_CAPABILITIES}
+        extension_codes = baseline_codes | {CapabilityDefinition.LEGAL_HOLD_ADMIN}
+
         state = CapabilityPolicyState.objects.get(singleton_key=1)
-        self.assertEqual(CapabilityDefinition.objects.count(), 7)
+        self.assertEqual(CapabilityDefinition.objects.filter(code__in=baseline_codes).count(), 6)
+        self.assertEqual(CapabilityDefinition.objects.filter(code__in=event_codes).count(), len(event_codes))
+        # Preserve the historical seven-capability GDPR assertion as a scoped
+        # subset. The current shared catalogue also contains Events 0013's
+        # independent capability extension.
+        self.assertEqual(CapabilityDefinition.objects.filter(code__in=extension_codes).count(), 7)
         self.assertEqual(state.version, 2)
+        self.assertNotIn("LEGAL_HOLD_ADMIN", state.baseline_snapshot)
         self.assertEqual(
             AuditEvent.objects.filter(action=AuditEvent.Action.CAPABILITY_POLICY_BASELINED).count(),
             1,
@@ -69,7 +83,6 @@ class NormalizedSubjectBackfillMigrationTests(TestCase):
         self.assertTrue(extension.provenance_trusted)
         self.assertEqual(extension.provenance_id, "staff_access.0008_legal_hold_admin")
         self.assertEqual(extension.metadata["actor_type"], "SYSTEM_MIGRATION")
-        self.assertNotIn("LEGAL_HOLD_ADMIN", state.baseline_snapshot)
         self.assertFalse(
             RoleCapabilityDefault.objects.filter(capability__code="LEGAL_HOLD_ADMIN").exists()
         )

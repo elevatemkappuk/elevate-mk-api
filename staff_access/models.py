@@ -201,6 +201,19 @@ class CapabilityDefinition(models.Model):
     PRIVACY_AUDIT_READ = "PRIVACY_AUDIT_READ"
     LEGAL_HOLD_ADMIN = "LEGAL_HOLD_ADMIN"
     STAFF_CAPABILITY_ADMIN = "STAFF_CAPABILITY_ADMIN"
+    EVENTS_READ = "EVENTS_READ"
+    EVENTS_CREATE = "EVENTS_CREATE"
+    EVENTS_EDIT = "EVENTS_EDIT"
+    EVENTS_SERIES_MANAGE = "EVENTS_SERIES_MANAGE"
+    EVENTS_MEDIA_MANAGE = "EVENTS_MEDIA_MANAGE"
+    EVENTS_VENUE_MANAGE = "EVENTS_VENUE_MANAGE"
+    EVENTS_ONLINE_ACCESS_READ = "EVENTS_ONLINE_ACCESS_READ"
+    EVENTS_TAXONOMY_MANAGE = "EVENTS_TAXONOMY_MANAGE"
+    EVENTS_PUBLISH = "EVENTS_PUBLISH"
+    EVENTS_CANCEL = "EVENTS_CANCEL"
+    EVENTS_ARCHIVE = "EVENTS_ARCHIVE"
+    EVENTS_RESTORE = "EVENTS_RESTORE"
+    EVENTS_DELETE = "EVENTS_DELETE"
 
     CANONICAL_CAPABILITIES = (
         (PERSON_CONTACT_READ, "Person contact read", "Read permitted Person contact details."),
@@ -210,6 +223,19 @@ class CapabilityDefinition(models.Model):
         (PRIVACY_AUDIT_READ, "Privacy audit read", "Read privacy audit history where separately authorized."),
         (LEGAL_HOLD_ADMIN, "Legal hold administration", "Place, release and evaluate legal holds through governed workflows."),
         (STAFF_CAPABILITY_ADMIN, "Staff capability administration", "Administer staff capability permissions through approved governance workflows."),
+        (EVENTS_READ, "Events read", "Read event records and permitted event metadata."),
+        (EVENTS_CREATE, "Events create", "Create draft event records."),
+        (EVENTS_EDIT, "Events edit", "Edit event content and schedule details."),
+        (EVENTS_SERIES_MANAGE, "Events series management", "Create and manage recurring event series."),
+        (EVENTS_MEDIA_MANAGE, "Events media management", "Manage event and series media."),
+        (EVENTS_VENUE_MANAGE, "Events venue management", "Manage reusable venues and snapshots."),
+        (EVENTS_ONLINE_ACCESS_READ, "Events online access read", "Read protected online joining information."),
+        (EVENTS_TAXONOMY_MANAGE, "Events taxonomy management", "Manage event categories and tags."),
+        (EVENTS_PUBLISH, "Events publish", "Publish and unpublish event content."),
+        (EVENTS_CANCEL, "Events cancel", "Cancel and postpone events."),
+        (EVENTS_ARCHIVE, "Events archive", "Archive event records."),
+        (EVENTS_RESTORE, "Events restore", "Restore archived event records."),
+        (EVENTS_DELETE, "Events delete", "Permanently delete eligible event records."),
     )
 
     code = models.CharField(max_length=64, unique=True)

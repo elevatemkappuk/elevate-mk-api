@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-11-29
+Last Updated: 2026-11-30
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -63,7 +63,7 @@ visibility, and capability-revocation behavior remain unverified pending final
 Current base path and versioning convention:
 
 - Base prefix: `/api/v1/`
-- Current Elevate API routes are defined in the application URL modules mounted from `config.urls`: authentication, dashboard, people, memberships, professional profiles, skills, interests, tags, notes, imports, marketing preferences, campaigns, Community, and Brevo webhooks.
+- Current Elevate API routes are defined in the application URL modules mounted from `config.urls`: authentication, dashboard, people, memberships, professional profiles, skills, interests, tags, notes, imports, marketing preferences, campaigns, Events, Community, and Brevo webhooks.
 - Machine-readable OpenAPI schema: `/api/schema/`
 - Swagger UI: `/api/docs/`
 - ReDoc: `/api/redoc/`
@@ -264,6 +264,35 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 | `POST` | `/api/v1/marketing/campaigns/{campaign_id}/prepare-provider/` | Authenticated CRM role |
 | `GET` | `/api/v1/marketing/campaigns/{campaign_id}/recipients/` | Authenticated CRM role |
 | `POST` | `/api/v1/webhooks/brevo/marketing/` | Brevo webhook authentication |
+
+### Events V1
+
+The Events API is a CRM-session-only, capability-controlled foundation. The
+complete implementation status, model behavior, limitations, access-control
+checklist, and verification evidence are maintained in [Events V1](EVENTS.md).
+The table below is the current route inventory; it is not a public Events API.
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
+| `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
+| `POST` | `/api/v1/events/{id}/{transition}/` | CRM session plus transition capability |
+| `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
+| `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
+| `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE` and explicit confirmation |
+| `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+
+Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
+authenticate CRM-only Events routes.
+
+Django Admin is a separate technical boundary. Its standard model permissions
+and the source-inspected superuser override actions are documented in
+[Authorization](AUTHORIZATION.md) and [Events V1](EVENTS.md); they do not grant
+the CRM API capabilities listed above.
 
 ### Community account and membership endpoints
 
