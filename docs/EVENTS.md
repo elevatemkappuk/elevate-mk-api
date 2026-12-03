@@ -1,0 +1,459 @@
+# Events V1
+
+Status: **Implemented / source-inspected; not accepted as fully verified.**
+This document records the committed Stage 1 reference at API commit `cd7da29`.
+The API worktree is not clean during this review: `events/models.py`,
+`events/serializers.py`, `events/services.py`, and the Events routing source have
+uncommitted changes. The route and workflow claims below
+therefore describe the committed reference, not an accepted working-tree
+baseline. The additive protected-media section below instead records the current
+working-tree implementation and supplied review evidence on 2026-12-02.
+Runtime and full acceptance evidence remain incomplete; see
+[Events V1 verification status](EVENTS_TESTING.md).
+
+The API repository is authoritative for the Events data model, HTTP contract,
+capability checks, lifecycle services, publication worker, deletion rules, and
+integration boundaries. The Staff CRM repository owns the frontend workflow;
+see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
+
+## Implemented API foundation
+
+The Django `events` app currently contains:
+
+- `Event`, `EventParticipation`, and provider-neutral
+  `ExternalEventReference` records;
+- `EventCategory`, `EventTag`, and reusable `Venue` records, including venue
+  snapshots on events and series;
+- `EventSeries` with finite or rolling generation metadata, weekly/monthly/
+  annual recurrence, bounded preview/generation, occurrence keys, and excluded
+  occurrence rows;
+- `EventMedia` for uploaded JPEG, PNG, WebP, MP4, and PDF files plus structured
+  YouTube/Vimeo references; active-cover and gallery-count constraints are
+  implemented for event media, with the series-cover constraint present in the
+  committed migration;
+- lifecycle and publication state, sanitized event rich text, publication
+  schedules, durable deletion evidence, and operational audit events.
+
+The current API routes are:
+
+| Method | Route | Source capability or boundary |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` for reads, `EVENTS_CREATE` for creation |
+| `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ`, and `PATCH` requires `EVENTS_EDIT` |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event audit history |
+| `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event Series and Series-media history |
+
+When directory query parameters are supplied, `GET /api/v1/events/` returns
+the standard `{count, next, previous, results}` pagination envelope. Supported
+parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
+`category`, `series`, `from_date`, `to_date`, `ordering` (`name`, `-name`,
+`start_at`, `-start_at`, `updated_at`, `-updated_at`), `page` and `page_size`
+(maximum 100). A request without query parameters retains the legacy list
+array contract for existing non-directory callers.
+
+| Method | Route | Source capability or boundary |
+| --- | --- | --- |
+| `POST` | `/api/v1/events/{id}/{publish\|unpublish\|cancel\|postpone\|archive\|restore}/` | CRM session plus the capability mapped to the transition |
+| `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
+| `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH`; pending or failed schedules only |
+| `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the event |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
+| `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE`; explicit `DELETE EVENT` confirmation and deletion eligibility checks |
+| `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the series |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
+
+There are no Events public, Community, or Mobile routes. Taxonomy and venue
+models are registered in Django Admin and capabilities are seeded; the CRM API
+now exposes active lookup/create routes for taxonomy and venues. Excluded-
+occurrence management remains a service/Admin concern rather than a completed
+CRM API workflow.
+
+## Stage 1 workflow coverage
+
+The API foundation currently supports these source-backed workflows:
+
+- **Event authoring:** create and partial-update events through the CRM session
+  API. Rich text is sanitized by the service and event create/update operations
+  record audit events.
+- **Lifecycle:** publish, unpublish, cancel, postpone, archive, and restore
+  through the transition service. Cancellation requires a reason; archive is an
+  overlay and does not rewrite lifecycle or publication state.
+- **Publication scheduling:** create an idempotent publish/unpublish schedule,
+  list schedules, cancel pending or failed schedules, and process due work with
+  the existing `process_event_publication_schedules` management command. The
+  command is operational infrastructure, not a CRM screen.
+- **Event media:** list active media, add an upload or structured YouTube/Vimeo
+  reference, update metadata, deactivate media, and preview uploaded media for
+  both events and series.
+- **Staff media preview:** preview requests recheck the authenticated CRM
+  session and `EVENTS_READ`, then validate the active media owner. Configured
+  local files stream through the API without exposing storage paths. Private
+  S3 storage now uses the shared protected-media signer, capped at 300 seconds
+  while honoring shorter configured expiry, with `private, no-store`. Local
+  requests are reauthorized each time; an S3
+  URL remains usable until expiry, so capability changes cannot be described
+  as immediate revocation of already-issued URLs. The additive JSON access
+  route and existing preview route share this signing policy.
+- **Recurring events:** create/list a series, preview bounded occurrences, and
+  generate bounded occurrences idempotently. Series update/delete and excluded
+  occurrence HTTP workflows are not present.
+- **Deletion:** permanently delete an eligible never-published draft through
+  the API with `DELETE EVENT` confirmation and durable deletion evidence.
+
+These are implementation statuses, not runtime verification claims. Endpoint
+authorization, boundary behavior, scheduler recovery, recurrence edge cases,
+media validation, deletion races, and Admin parity remain unverified unless
+the evidence register says otherwise.
+
+## Behavior and operational limits
+
+Lifecycle transitions are service-backed and emit `EVENT_*` audit events.
+Archive is an overlay and does not rewrite lifecycle or publication state.
+Publication scheduling uses an idempotency key, bounded processing, and up to
+three attempts through `process_event_publication_schedules`; the command must
+be invoked by the existing operational scheduler. Schedule execution and
+recovery are implemented in source but remain untested at runtime.
+
+Recurrence rules are JSON objects with `frequency` (`WEEKLY`, `MONTHLY`, or
+`ANNUALLY`) and a positive `interval`. Finite series use `generation_until`;
+rolling series use `rolling_horizon_days`. Occurrence identity is the
+timezone-aware local-start ISO value and is protected by a series/key
+uniqueness constraint. Excluded rows prevent regeneration. Generation is
+bounded to the requested limit and the service is idempotent. Applying a
+future-series edit to already generated occurrences is not implemented.
+
+Media validation enforces the supported upload types, image/video/document
+shape, configured image/video size limits, one active event cover, and a
+maximum of 50 active gallery items. Uploads use the configured Django storage
+backend; removal attempts storage cleanup. There is no consumer media delivery
+endpoint, signed URL projection, transcoding, resumable upload, or enforcement
+of `access_mode` at a consumer boundary. External video references are
+structured metadata, not securely restricted content.
+
+Multipart Event and EventSeries creation validates the parsed request data
+without copying uploaded file objects. Storage receives the upload from its
+beginning through Django's chunked file interface, and the service restores the
+file's prior position after storage. A failed model save or audit write triggers
+cleanup of the newly stored object. Source implementation and focused regression
+specifications are present; the regression specifications remain unexecuted in
+this implementation stage.
+
+### Media gallery ordering
+
+**Implemented / source-inspected; validation Unverified.** The existing media
+`PATCH` request shape is unchanged. When `display_order` is supplied, it is a
+zero-based insertion position among active media with the same Event or
+EventSeries owner and the same purpose. Reordering rejects inactive media and
+positions outside the active collection. The operation locks the owning record
+and its active same-purpose media rows in a transaction, then compacts the
+resulting positions to zero-based consecutive values. The moved item receives
+one audit event recording its logical `from` and `to` position; sibling
+compaction does not produce duplicate entries, and a no-op does not produce a
+position-change audit entry.
+
+The existing `EVENTS_MEDIA_MANAGE` capability and parent ownership checks
+continue to guard updates. The CRM exposes ordering controls for gallery items;
+resource items have no reorder control. Backend tests exist in the worktree but
+have not been executed, and browser UAT is outstanding. See the [CRM Events
+frontend documentation](../../elevate-mk-crm/docs/events-frontend.md#media-gallery-ordering)
+for the client workflow.
+
+### Media audit activity projection (2026-12-03)
+
+**Implemented / source-inspected; system/schema checks and regression suites
+pending.** Media create, cover replacement, metadata/access changes, restore,
+reorder, and deactivation now write one operational audit record per logical
+mutation through the existing audit service in the same database transaction.
+No-op metadata updates and repeated deactivation do not create duplicate
+records. Reorder records the moved media's old/new zero-based position once,
+not a separate history row for every sibling. Cover replacement captures the
+prior cover summary in the replacement record. Django Admin media adds, edits,
+single deletes, and bulk deletes are routed through the same media services;
+ordinary Django Admin model permissions remain the gate.
+
+The Event and Event Series activity routes return bounded (newest-first, maximum
+100 row) arrays. Each projection combines parent-owned audit rows with media
+audit rows whose `EventMedia.event_id` or `EventMedia.series_id` matches that
+parent. Series activity intentionally excludes generated occurrence activity.
+Existing history remains readable where the owning media row still establishes
+the parent relationship. Old media audits without a reliable historical
+snapshot are not enriched from today's media state, and no history is backfilled.
+
+The response adds `entity_type`, `operation`, `media`, and `previous_media`
+alongside the existing activity fields. Media summaries are immutable audit
+snapshots containing display identity/type/purpose/provider/access/position,
+not storage keys or retrieval locations. The API projects only explicit safe
+change fields; it does not return raw audit metadata, signed URLs, storage
+credentials/keys, external video IDs, online access credentials, or HTML
+descriptions. Alternative-text changes are represented only as a changed flag.
+Preview, playback and download are not added to the operational timeline.
+
+The existing `EVENTS_READ` permission is retained; media mutation permissions
+remain `EVENTS_MEDIA_MANAGE`. Parent media association is enforced in the query,
+not inferred from untrusted client input. Regression specifications cover
+parent isolation, read authorization, sanitized projection, service audit
+semantics, Admin service parity, and rollback behavior; they are written but
+must remain **not executed** until final hardening. Source-only control status:
+least privilege, deny-by-default session capability checks, backend-authority,
+parent ownership filtering, no privilege elevation, and permission-aware
+projection are **Implemented**; runtime enforcement, revocation, denial-log
+assertions, and audit rollback remain **Unverified** pending regression
+execution.
+
+Access-control acceptance checklist for the new activity reads:
+
+| Control | Status | Evidence / remaining verification |
+| --- | --- | --- |
+| Least privilege and deny by default | Implemented | `EVENTS_READ` plus existing authenticated CRM operational-role admission in `events/views.py`; missing capability returns forbidden. |
+| Backend-authoritative enforcement | Implemented | Both activity views evaluate capability server-side; frontend capability checks only control presentation. |
+| Ownership and horizontal scope | Implemented | `_activity_response()` filters media through the selected parent's `event_id` or `series_id`; Series excludes occurrence-owned media. Regression specs are written, not executed. |
+| Vertical escalation and revocation | Implemented / runtime Unverified | No superuser or client-supplied role bypass; capability is resolved on each request. Executed revocation regression remains pending. |
+| Security-sensitive failure logging | Implemented / execution Unverified | `ActivityDenialLoggingMixin` logs owner type/id and authenticated actor id only; denial-log assertions are written, not executed. |
+| Privileged-operation audit | Not applicable to these reads | Activity endpoints perform no privileged mutation or authority grant. Media mutations use transactional operational audit; Django Admin writes use standard model permissions and shared services. |
+| Permission-aware data exposure | Implemented / execution Unverified | Explicit projection allowlists omit raw metadata, storage references, external video IDs, online credentials and HTML; projection specs are written, not executed. |
+| Functional authorization regression coverage | Implemented / execution Unverified | Event/Series read-role and parent-isolation specs are present in `events/tests.py`; suite execution is reserved for final hardening. |
+
+Lightweight validation on 2026-12-03: `manage.py check` passed. OpenAPI
+generation exited successfully and identified the activity response serializers
+without Events-specific serializer errors, but project-wide output still
+contains unrelated existing errors and custom-session authenticator warnings;
+the overall generated schema is not clean.
+
+### Protected staff media access (2026-12-02)
+
+**Approved / Implemented, source-inspected; local and mocked-storage browser
+flows Verified; actual S3 browser delivery blocked by CORS.** The additive
+`GET .../media/{media_id}/access/` routes for Event
+and Event Series return exactly three fields:
+
+| Field | S3 delivery | Local delivery |
+| --- | --- | --- |
+| `delivery` | `signed-url` | `api-stream` |
+| `url` | Storage-generated signed HTTPS URL | Relative, authorized API `/preview/` URL for the same parent and media |
+| `expires_in` | Positive integer seconds, at most `300` | `null` |
+
+The signer honors the shorter of 300 seconds, `AWS_QUERYSTRING_EXPIRE`, and the
+storage instance expiry. It does not change the shared storage configuration.
+Unsigned storage configuration, an unsigned custom domain, invalid expiry, or
+provider failure fails closed with `503`; missing/inactive uploads, wrong parent,
+external references, or missing files return `404`. Authentication/CRM admission
+and capability denials use `401`/`403`. Provider exceptions are not exposed.
+
+Least privilege, deny by default and backend authority require the existing CRM
+session, active operational CRM role and backend `EVENTS_READ` evaluation; mobile
+JWTs and Django technical status alone do not admit callers. Event/series media
+is looked up by active media ID **and** its requested parent ID. These resource
+scope and permission-aware response controls are **Implemented**, with horizontal
+and vertical authorization regression validation **Unverified**. See
+[authorization](AUTHORIZATION.md) and [privacy governance](GDPR.md).
+
+**Approved / Implemented, source-inspected:** protected media reads confer no
+CRM API privileges from Django `is_superuser`. `can_read_media()` intentionally
+evaluates a copy with that flag cleared, preserving ordinary effective capability
+defaults, grants and restrictions after active CRM-role admission. An admitted
+superuser therefore still needs effective `EVENTS_READ`; the flag does not bypass
+a restriction. The approved Events superuser override is limited to Django Admin.
+Generic audited capability bypasses elsewhere do not authorize an exception here
+and are unchanged. Privileged-operation auditing is **Not applicable to
+this additive read endpoint**: it introduces no privileged operation or override.
+Authorization regression execution remains **Unverified**; source security review
+is complete. Security-sensitive failure logging remains required.
+
+API access/preview responses, including handled errors, set
+`Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. The shared S3
+signer supplies `ResponseCacheControl=private, no-store`. Main's supplied actual
+storage-header check is **Verified** for that signing parameter: `200`,
+`application/pdf`, and `Cache-Control: private, no-store`; no document body was
+read. This does not verify the deployed endpoint or actual S3 browser delivery.
+The historical pre-change signed URL had no `Cache-Control`.
+Security-sensitive failures are logged with
+operation, status and resource IDs, without signed URLs, credentials or provider
+payloads (**Implemented**; executed failure-log validation **Unverified**).
+
+Revocation is **Implemented** at the next authorization request; already issued
+S3 URLs retain bearer access until expiry, with residual TTL at most 300 seconds
+on both routes. The existing `/preview/` stream/redirect contract is retained for
+older callers and image/video/open/download paths, but its S3 redirect now shares
+`media_access_payload()` with `/access/`: newly issued URLs use the same
+300-second/configured-shorter cap and `ResponseCacheControl=private, no-store`.
+The earlier 900-second/no-cache-override preview description is **Superseded**.
+Previously issued URLs retain their original expiry; downloaded bytes cannot be
+revoked. Runtime revocation checks remain **Unverified**.
+
+The CRM retrieves fresh JSON access before binary loading; direct browser S3
+GET requires bucket CORS independent of Django CORS. The approved minimal local
+rule is **Proposed operational configuration / not applied**; see the single
+[deployment procedure and JSON example](DEPLOYMENT.md#events-protected-media-browser-cors).
+Main's actual signed GET header observations still show no
+`Access-Control-Allow-Origin` for localhost or null origins; actual S3 browser
+delivery remains **Blocked by CORS**. Main owns the safe header-inspection script
+[`scripts/inspect_media_cors.py`](../scripts/inspect_media_cors.py); this
+documentation task did not execute it or contact storage.
+
+Source: [`events/urls.py`](../events/urls.py),
+[`events/views.py`](../events/views.py),
+[`events/serializers.py`](../events/serializers.py),
+[`events/media_access.py`](../events/media_access.py), and
+[`staff_access/permissions.py`](../staff_access/permissions.py).
+Architect confirmed the minimal CORS rule. Backend added 31 regression specs in
+[`events/test_media_access.py`](../events/test_media_access.py), including signing,
+both parent routes, session/capability/restriction boundaries, no superuser
+bypass, revocation, safe failures and legacy preview signing. Status:
+**Implemented / not executed**; source inspection confirms 31 test methods.
+Main reports Django system check: **Verified, 0 issues**.
+
+**Verified, focused schema evidence supplied by Main:**
+[`scripts/validate_media_access_schema.py`](../scripts/validate_media_access_schema.py)
+uses `SchemaGenerator` restricted to the two new access routes and
+`validate_schema`; execution exited `0` with **no warnings or errors**. Both
+paths declare `sessionAuth`, responses `200/401/403/404/503`, and the exact
+`delivery`/`url`/`expires_in` projection. This involved no database queries,
+mutations or test-suite execution. Separately, repository-wide schema generation
+exited `0` while reporting **244 warnings (188 unique) and 189 errors (42
+unique)**. That global result is **not clean schema validation**; it does not
+invalidate the separately clean focused check or establish repository-wide
+schema correctness.
+
+**Verified with synthetic browser data, final evidence supplied by Main:** a
+full Playwright Chromium run (`channel: 'chromium'`) passed local API streaming
+and mocked signed-storage scenarios for Event and Event Series, including PDF
+page rendering, text selection, page navigation, zoom increase from fit,
+resize/fullscreen alignment, retry with a fresh grant, byte-identical download,
+open-in-new-tab Blob navigation, and abort on close. The CRM zoom
+source/spec correction is complete; parent capability-loss abort specs are
+added but have only spec type-check evidence and remain unexecuted. See the authoritative
+[frontend evidence](../../elevate-mk-crm/docs/events-frontend.md#pdf-preview-runtime-investigation-2026-12-02).
+Actual S3 browser delivery remains **Blocked by missing
+`Access-Control-Allow-Origin`**. `GetBucketCors` returned `AccessDenied`, leaving
+existing bucket rules **Unknown / Unverified**; no storage configuration was
+changed. The production CRM origin remains **Unverified**. Source security review
+is complete; automated authorization regression tests remain **Unexecuted**.
+The newly added CRM parent capability-loss abort specs are also **Unexecuted**
+(spec type-check only). Synthetic browser responses do not verify live S3 CORS
+or live authorization. No application checks, suites or browser harness were
+rerun for this documentation update.
+
+### Permanent deletion
+
+Permanent deletion is exposed only through the API deletion service. It
+requires `DELETE EVENT`, a scheduled event that has never been published, no
+participation, and no pending or processing publication schedule. The service
+stores deletion evidence and an `EVENT_DELETED` audit event transactionally
+before deleting the event and uploaded storage objects. Active legal holds and
+referential dependencies remain protected. Django Admin has an explicit
+superuser override action requiring a reason and deletion confirmation; normal
+Admin deletion still uses the standard eligibility service.
+
+## Capability and privacy boundary
+
+Events use the existing Django CRM session boundary. Mobile JWTs are not an
+authentication path for these routes. The `0013_events_capabilities` data
+migration seeds the event capability catalog and role defaults:
+
+- `CRM_VIEWER`: `EVENTS_READ`;
+- `CRM_MANAGER`: read/create/edit/series/media/venue/online-access;
+- `CRM_ADMIN`: all seeded Events capabilities, including publication,
+  cancellation, archive/restore, taxonomy, and deletion.
+
+The backend is authoritative; CRM capability checks are presentation hints.
+Event and series response serialization removes `online_join_url` and
+`online_access_instructions` when the request has no
+`EVENTS_ONLINE_ACCESS_READ` in the current source. The projection
+fix is source-inspected but not runtime-verified.
+
+### Django Admin authorization amendment
+
+Django Admin is a separate authorization boundary. Active Django superusers
+with Admin access have full Events administrative authority without CRM roles
+or Events capabilities. Ordinary active Django staff use standard Django Admin
+authentication and model permissions and do not require CRM roles or Events
+capabilities. The Events Admin mixin delegates to Django's normal
+model-permission checks; it does not add an Events capability gate.
+
+The `EventAdmin` create, update, and ordinary delete paths use the Events
+services. Ordinary Admin deletion therefore remains subject to normal deletion
+eligibility. Superuser-only exceptional lifecycle and deletion actions are
+explicit Admin actions routed through transactional services. The override
+action menu is exposed only to Django superusers; the service additionally
+requires an authenticated active superuser in the active account lifecycle
+state. Overrides require an administrative reason, and override deletion also
+requires explicit confirmation. Audit metadata records the actor, operation,
+affected record, reason, timestamp, and state changes. Database constraints,
+legal holds, referential integrity, and storage cleanup remain enforced.
+
+Related Event Admin models use ordinary Django model permissions unless their
+Admin class explicitly makes them read-only or disables deletion. This includes
+read-only deletion evidence and non-deletable participation, external-reference,
+series, and publication-schedule records. This Admin boundary does not grant
+CRM API authority or make Django staff/superuser status an operational CRM role.
+
+### Access-control acceptance status
+
+| Control | Status | Evidence or limitation |
+| --- | --- | --- |
+| Least privilege | Implemented | Per-operation capability mapping is in `events/views.py`; capability boundary tests are not executed |
+| Deny by default | Implemented | Current source checks `EVENTS_READ` on event detail retrieval; endpoint regression tests remain unexecuted |
+| Backend authority | Implemented | API authentication and capability checks are server-side; CRM checks do not authorize requests |
+| Ownership/resource scope | Implemented | Staff-wide catalog has no tenant scope; protected media checks active media ID against the requested Event or EventSeries parent in `ProtectedMediaReadView.get_media()`; runtime scope validation remains Unverified |
+| Horizontal escalation | Unverified | Parent-bound media lookup and existing preview ownership assertions are present; new access-route and related-resource regression execution remains pending |
+| Vertical escalation | Unverified | Source mapping is present, but authorized/denied role combinations have not been executed |
+| Revocation | Implemented | Capabilities are evaluated from current backend state on each request; runtime revocation evidence is absent |
+| Security-sensitive failure logging | Implemented (protected media); execution Unverified | `ProtectedMediaReadView.finalize_response()` logs safe operation/status/resource IDs for protected media failures; failure-log regression specs exist but remain unexecuted. This does not establish coverage of other Events operations |
+| Privileged-operation auditing | Unverified | Existing mutation/Admin audit paths in `events/services.py` and `events/admin.py` still require executed coverage. Not applicable to the additive media read endpoint: it introduces no privileged operation or superuser override; `can_read_media()` enforces ordinary capabilities and restrictions |
+| Permission-aware data exposure | Implemented | Current source projects online fields for both Event and EventSeries; runtime verification remains outstanding |
+| Functional authorization regression coverage | Implemented (protected media); execution Unverified | 31 new specs in `events/test_media_access.py` supplement preview assertions in `events/tests.py`; authorization/revocation assertions are source-inspected but not executed, so acceptance remains pending QA |
+| OWASP/source security review | Verified at source | Source-level security review is complete; automated authorization tests remain unexecuted, and actual S3 CORS delivery remains blocked |
+
+## Migrations and source state
+
+Events schema changes are represented by `0001_initial`,
+`0002_eventcategory_eventmedia_eventpublicationschedule_and_more`,
+`0003_eventdeletionevidence_eventseriesexcludedoccurrence`, and the current
+committed `0004_eventmedia_series_one_active_cover`. The capability seed is
+`staff_access.0013_events_capabilities`; earlier references to
+`0008_events_capabilities` were incorrect. Migration application and
+operational rollback have not been verified and remain subject to the normal
+migration approval gate.
+
+The reviewed API implementation baseline is commit `cd7da29`, including the
+Events authorization, Admin override, audit, media-constraint, and migration
+changes. The baseline is committed, but the current working-tree changes must
+be reconciled by the API owner before they can be documented as an accepted
+implementation. The listed regression, runtime, and specialist evidence also
+remains required.
+
+## Deferred or incomplete Stage 1 work
+
+HYBRID format, registration/ticketing, Stripe, attendance, networking, push
+notifications, live Eventbrite synchronization, video transcoding, resumable
+uploads, signed consumer media delivery, excluded-occurrence HTTP management,
+full CRM taxonomy/venue editor screens, and Community/Mobile integration remain
+deferred or incomplete. Series update and future-occurrence application are
+implemented in the API; focused endpoint and concurrency evidence remains.
+Django Admin lifecycle and deletion override
+actions are implemented at source level; their end-to-end parity remains an
+evidence gap rather than an unimplemented workflow. See [Events V1 verification
+status](EVENTS_TESTING.md) for evidence and required validation.
+
+The current uncommitted API changes add further series validation and service
+operations while the routing source is changing. Those changes are therefore
+**Unverified / not accepted** and must not be treated as an active HTTP
+workflow until the API owner reconciles and validates the routing changes.
+
+The current source contract exposes read/create/update/delete media operations
+for both `/events/<id>/media/` and `/event-series/<id>/media/`, with reads gated
+by `EVENTS_READ` and mutations gated by `EVENTS_MEDIA_MANAGE`. A live local
+server probe on 2 December 2026 still advertised `POST` only for the event
+media and publication-schedule collection URLs, confirming that the running
+process was stale relative to the checked-in source; no source authorization
+bypass was introduced. Restart/reload of that local process remains an
+operational validation step.

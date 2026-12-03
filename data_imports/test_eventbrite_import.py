@@ -1,5 +1,6 @@
 from unittest import mock
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -228,17 +229,15 @@ class EventbriteImportServiceTests(TestCase):
         event = Event.objects.create(name="Existing", start_at="2024-08-31T16:30:00Z", timezone="Africa/Blantyre")
         person = Person.objects.create(first_name="Existing", last_name="Person")
         participation = EventParticipation.objects.create(event=event, person=person)
-        ExternalEventReference.objects.create(
-            provider="EVENTBRITE",
-            reference_type=ExternalEventReference.ReferenceType.EVENT,
-            external_id="1085298078769",
-            event=event,
-            participation=participation,
-        )
-        self.record()
-
-        with self.assertRaises(ImportBatchPreflightError):
-            import_eventbrite_batch(batch_id=self.batch.id)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ExternalEventReference.objects.create(
+                    provider="EVENTBRITE",
+                    reference_type=ExternalEventReference.ReferenceType.EVENT,
+                    external_id="1085298078769",
+                    event=event,
+                    participation=participation,
+                )
 
         self.assertEqual(Person.objects.count(), 1)
         self.assertEqual(Event.objects.count(), 1)

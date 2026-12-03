@@ -104,7 +104,10 @@ storage.
 The default S3 objects are private, public-read ACLs are not configured, and
 generated read URLs use query-string authentication. The default signed URL
 expiry is 900 seconds (15 minutes), configurable with
-`AWS_QUERYSTRING_EXPIRE`. Static files remain separate and continue using
+`AWS_QUERYSTRING_EXPIRE`. Events `/access/` and existing `/preview/` signing
+share a stricter cap of 300 seconds or the shorter configured lifetime, with
+`ResponseCacheControl=private, no-store`; see [Events](EVENTS.md#protected-staff-media-access-2026-12-02).
+Static files remain separate and continue using
 WhiteNoise; `collectstatic` does not place them in the application-assets
 bucket. S3 addressing is explicitly configured as regional virtual-hosted
 (`AWS_S3_ADDRESSING_STYLE=virtual`) so private presigned URLs use the
@@ -134,8 +137,94 @@ The current environment buckets are:
 The staging Railway API should use `elevate-mk-assets-staging` with the
 dedicated `elevate-mk-api-staging` IAM identity. Credentials belong only in
 Railway secret configuration and must never be committed or exposed to the
-Angular frontend. S3 CORS is not required for the current browser-to-Django-
-to-S3 flow.
+Angular frontend. Server-side Django-to-S3 access does not require bucket CORS.
+The Events browser binary loader fetches signed S3 URLs directly and requires
+the separately reviewed bucket CORS configuration below.
+
+### Events protected media browser CORS
+
+Status: **User-reported UAT works; final applied bucket CORS configuration
+Unverified by Main.** The additive protected media contract and expiry/audit
+limitations are authoritative in [Events](EVENTS.md#protected-staff-media-access-2026-12-02).
+
+The exact local-development rule is in
+[`events-media-cors.dev.json`](events-media-cors.dev.json), an S3 console-style
+JSON array containing only `AllowedOrigins: ["http://localhost:4200"]` and
+`AllowedMethods: ["GET"]`. This captures the durable requirement: allow the
+exact browser origin serving the CRM, and `GET` only for the current full-binary
+retrieval. The browser sends no credentials, custom headers, or `Range` header;
+no `AllowedHeaders` or `ExposeHeaders` are required. Do not add range support
+unless the viewer contract changes and that requirement is reviewed. This
+bucket CORS origin is distinct from the CRM build-time `MEDIA_STORAGE_ORIGINS`
+allowlist, which identifies storage destinations the CRM may fetch; see
+[CRM deployment](../../elevate-mk-crm/docs/DEPLOYMENT.md#protected-media-storage-origins).
+
+The JSON is a minimal rule example, **not** a complete replacement for an
+existing bucket CORS configuration, an IAM policy, or proof of an applied
+change. Preserve every existing bucket CORS rule when adding or updating this
+allowance. Before a future change, retrieve and retain the complete current
+configuration, review the merged result, and retain the original for rollback.
+Rollback restores that reviewed original configuration under the same
+operational controls. Do not overwrite rules that cannot be inspected.
+
+No wildcard or `null` origin is allowed. The current viewer fetches the full
+binary and sends no `Range`, `Authorization`, CSRF or custom storage headers.
+`Content-Type` is a CORS-safelisted response header. `AllowedHeaders` and
+`ExposeHeaders` are therefore omitted. `Range` support and exposure of
+`Content-Range`/`Accept-Ranges` require future review only if a range viewer is
+introduced; the observed `Accept-Ranges: bytes` does not require them today.
+S3 requests omit browser credentials; signed query parameters authorize delivery.
+Django credentialed CORS/CSRF configuration remains a separate API boundary.
+
+**Verified header evidence supplied by Main (2026-12-02):** a signed GET of the
+user-identified resource returned `200 application/pdf` and `Accept-Ranges:
+bytes`, with no `Access-Control-Allow-Origin` for `Origin: http://localhost:4200`
+or `Origin: null`. Historical pre-change signing returned no `Cache-Control`. Repeating with
+`ResponseCacheControl=private, no-store` returned `Cache-Control: private,
+no-store`, still without ACAO. No document bodies were read and no secret URL
+was retained. `GetBucketCors` returned `AccessDenied`, so the existing rules
+are **Unverified**, not proven absent. Main's repeatable
+[`inspect_media_cors.py`](../scripts/inspect_media_cors.py) reports only safe
+response metadata without URLs; it was not executed for this documentation task.
+
+The prior `GetBucketCors` denial means Main could not inspect the final applied
+configuration or confirm its exact origin, methods, or preservation of other
+rules. The earlier access denial blocked verification of the pre-change bucket
+state; it does not contradict the user's report that UAT now works. Treat the
+UAT outcome as **user-reported**, and the exact applied rule and current bucket
+configuration as **Unverified** until authorized read access provides evidence.
+
+For staging/production, substitute the **confirmed exact CRM browser origin**
+for localhost in an environment-specific reviewed rule and preserve other rules;
+`https://<confirmed-crm-origin>` is an unresolved placeholder, never an applyable
+value. The production CRM origin is **Unverified**. The
+[authentication topology](AUTHENTICATION.md#illustrative-staging-topology) is
+explicitly illustrative; the historical Railway staging URL in
+[CRM deployment](../../elevate-mk-crm/docs/DEPLOYMENT.md) does not establish the
+current production browser origin. Do not infer a CRM origin from an API URL.
+
+Main's final full Chromium browser run (`channel: 'chromium'`) **Verified** local
+API streaming and mocked signed-storage flows for Event and Event Series,
+including PDF page rendering, text selection, page navigation, zoom-in from fit,
+resize/fullscreen alignment, retry with a fresh grant, byte-identical download,
+open-in-new-tab Blob navigation, and abort on close. Zoom source/spec correction
+is complete. Parent capability-loss abort specs have been added; only spec
+type-check evidence is available and they remain unexecuted. Earlier S3
+response evidence showed missing `Access-Control-Allow-Origin`; subsequent
+successful retrieval is **reported by the user from UAT**, not independently
+verified by Main. `GetBucketCors` returned `AccessDenied`, so the final applied
+rule and current bucket rules remain **Unknown / Unverified**. The production
+CRM origin remains **Unverified**. Source security review is complete; automated authorization
+tests remain unexecuted. See the
+[frontend evidence](../../elevate-mk-crm/docs/events-frontend.md#pdf-preview-runtime-investigation-2026-12-02).
+The [Events evidence record](EVENTS.md#protected-staff-media-access-2026-12-02)
+distinguishes 31 unexecuted backend specs, a Django check with 0 issues, clean
+focused access-route schema validation, and a repository-wide schema command
+that exited 0 despite reporting warnings/errors. Coordinate
+the API addition before its CRM consumer, plus the CRM's exact storage-origin
+allowlist described in [CRM deployment](../../elevate-mk-crm/docs/DEPLOYMENT.md#protected-media-storage-origins).
+
+## API host and frontend origins
 
 Set the Railway variable `ALLOWED_HOSTS` to the hostnames Django should accept.
 For the production API, use:

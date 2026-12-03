@@ -23,6 +23,19 @@ CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST = frozenset({
     CapabilityDefinition.PERSON_CONTACT_READ,
     CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
     CapabilityDefinition.PERSON_EXPORT,
+    CapabilityDefinition.EVENTS_READ,
+    CapabilityDefinition.EVENTS_CREATE,
+    CapabilityDefinition.EVENTS_EDIT,
+    CapabilityDefinition.EVENTS_SERIES_MANAGE,
+    CapabilityDefinition.EVENTS_MEDIA_MANAGE,
+    CapabilityDefinition.EVENTS_VENUE_MANAGE,
+    CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+    CapabilityDefinition.EVENTS_TAXONOMY_MANAGE,
+    CapabilityDefinition.EVENTS_PUBLISH,
+    CapabilityDefinition.EVENTS_CANCEL,
+    CapabilityDefinition.EVENTS_ARCHIVE,
+    CapabilityDefinition.EVENTS_RESTORE,
+    CapabilityDefinition.EVENTS_DELETE,
 })
 CRM_OPERATIONAL_ROLE_CODES = tuple(code for code, _name in StaffRole.CANONICAL_ROLES)
 GOVERNANCE_DENIAL_ACTION = AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED
