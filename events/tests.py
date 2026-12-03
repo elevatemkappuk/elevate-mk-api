@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
-from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event
+from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event, update_media
 from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
@@ -103,8 +103,11 @@ class EventOperationsTests(TestCase):
 
     def test_external_media_requires_structured_provider_reference(self):
         event = Event.objects.create(name="Media Event", start_at=timezone.now(), timezone="Europe/London")
+        EventMedia.objects.create(event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, source_type=EventMedia.SourceType.EXTERNAL, external_provider="YOUTUBE", external_video_id="first")
+        EventMedia.objects.create(event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, source_type=EventMedia.SourceType.EXTERNAL, external_provider="YOUTUBE", external_video_id="second")
         media = create_media(actor=None, event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, provider="YOUTUBE", video_id="abc123")
         self.assertEqual(media.external_provider, "YOUTUBE")
+        self.assertEqual(media.display_order, 1)
 
     def test_superuser_override_is_audited_without_crm_role(self):
         user = get_user_model().objects.create_user(
@@ -193,6 +196,71 @@ class EventAuthorizationEndpointTests(TestCase):
         listing = client.get(f"/api/v1/events/{self.event.pk}/media/")
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(len(listing.data), 1)
+
+    def test_gallery_reorder_moves_into_position_and_normalizes_duplicate_legacy_orders(self):
+        gallery = [
+            EventMedia.objects.create(event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE, source_type=EventMedia.SourceType.UPLOAD, storage_object_key=f"events/gallery-{index}.png")
+            for index in range(3)
+        ]
+        resource = EventMedia.objects.create(event=self.event, purpose=EventMedia.Purpose.RESOURCE, media_kind=EventMedia.Kind.DOCUMENT, source_type=EventMedia.SourceType.UPLOAD, storage_object_key="events/resource.pdf")
+        client = self._client(self.manager)
+
+        response = client.patch(
+            f"/api/v1/events/{self.event.pk}/media/{gallery[2].pk}/",
+            {"display_order": 0},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        ordered = list(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.GALLERY, is_active=True))
+        self.assertEqual([item.pk for item in ordered], [gallery[2].pk, gallery[0].pk, gallery[1].pk])
+        self.assertEqual([item.display_order for item in ordered], [0, 1, 2])
+        resource.refresh_from_db()
+        self.assertEqual(resource.display_order, 0)
+        self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", action=AuditEvent.Action.EVENT_UPDATED, changes__display_order__isnull=False).count(), 2)
+
+    def test_series_gallery_reorder_uses_the_same_atomic_position_contract(self):
+        now = timezone.now()
+        series = EventSeries.objects.create(
+            title="Reorder series", timezone="Europe/London", first_start_at=now,
+            recurrence_rule=json.dumps({"frequency": "WEEKLY", "interval": 1}),
+            generation_until=now + timedelta(days=30),
+        )
+        gallery = [
+            EventMedia.objects.create(series=series, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, source_type=EventMedia.SourceType.EXTERNAL, external_provider="YOUTUBE", external_video_id=f"video-{index}")
+            for index in range(3)
+        ]
+        response = self._client(self.manager).patch(
+            f"/api/v1/event-series/{series.pk}/media/{gallery[0].pk}/",
+            {"display_order": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        ordered = list(EventMedia.objects.filter(series=series, purpose=EventMedia.Purpose.GALLERY, is_active=True))
+        self.assertEqual([item.pk for item in ordered], [gallery[1].pk, gallery[2].pk, gallery[0].pk])
+        self.assertEqual([item.display_order for item in ordered], [0, 1, 2])
+
+    def test_gallery_reorder_rejects_out_of_range_position_and_requires_media_capability(self):
+        media = EventMedia.objects.create(event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE, source_type=EventMedia.SourceType.UPLOAD, storage_object_key="events/gallery.png")
+        manager = self._client(self.manager)
+        self.assertEqual(manager.patch(f"/api/v1/events/{self.event.pk}/media/{media.pk}/", {"display_order": 1}, format="json").status_code, 400)
+        self.assertEqual(self._client(self.viewer).patch(f"/api/v1/events/{self.event.pk}/media/{media.pk}/", {"display_order": 0}, format="json").status_code, 403)
+
+        other_event = Event.objects.create(name="Different owner", start_at=timezone.now(), timezone="Europe/London")
+        response = manager.patch(f"/api/v1/events/{other_event.pk}/media/{media.pk}/", {"display_order": 0}, format="json")
+        self.assertEqual(response.status_code, 404)
+        media.refresh_from_db()
+        self.assertEqual(media.display_order, 0)
+
+    def test_reorder_audit_failure_rolls_back_all_order_changes(self):
+        gallery = [
+            EventMedia.objects.create(event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE, source_type=EventMedia.SourceType.UPLOAD, storage_object_key=f"events/rollback-{index}.png")
+            for index in range(3)
+        ]
+        with patch("events.services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                update_media(media=gallery[2], actor=self.manager, display_order=0)
+        self.assertEqual(list(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.GALLERY).values_list("display_order", flat=True)), [0, 0, 0])
 
     def test_authorized_preview_streams_owned_media_without_exposing_storage_key(self):
         media = EventMedia.objects.create(

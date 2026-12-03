@@ -661,6 +661,9 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
     if bool(event) == bool(series):
         raise ValidationError({"owner": "Media must belong to exactly one event or series."})
     owner_media = event.media if event else series.media
+    owner_model = Event if event else EventSeries
+    owner_id = event.pk if event else series.pk
+    owner_model.objects.select_for_update().get(pk=owner_id)
     if purpose == EventMedia.Purpose.GALLERY and owner_media.filter(purpose=purpose, is_active=True).count() >= 50:
         raise ValidationError({"purpose": "The gallery limit is 50 active items."})
     if purpose == EventMedia.Purpose.COVER:
@@ -688,7 +691,8 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         key = ""
         source_type = EventMedia.SourceType.EXTERNAL
         mime_type = ""
-    media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor)
+    last_order = owner_media.filter(purpose=purpose, is_active=True).order_by("-display_order", "-id").values_list("display_order", flat=True).first()
+    media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor, display_order=(last_order + 1 if last_order is not None else 0))
     try:
         media.full_clean()
         media.save()
@@ -702,18 +706,68 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
 
 @transaction.atomic
 def update_media(*, media, actor, **values):
+    requested_order = values.pop("display_order", None)
     if values.get("is_active") is True and not media.is_active and media.source_type == EventMedia.SourceType.UPLOAD and not default_storage.exists(media.storage_object_key):
         raise ValidationError({"is_active": "Removed uploaded media is no longer available for restoration."})
     if values.get("is_active") is True and media.purpose == EventMedia.Purpose.COVER:
         owner_media = media.event.media if media.event_id else media.series.media
         owner_media.filter(purpose=EventMedia.Purpose.COVER, is_active=True).exclude(pk=media.pk).update(is_active=False)
-    for field in ("title", "caption", "alt_text", "access_mode", "display_order", "is_active"):
+    for field in ("title", "caption", "alt_text", "access_mode", "is_active"):
         if field in values:
             setattr(media, field, values[field])
-    media.full_clean()
-    media.save()
-    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "updated"})
+    if values:
+        media.full_clean()
+        media.save()
+        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "updated"})
+    if requested_order is not None:
+        media = reorder_media(media=media, display_order=requested_order, actor=actor)
     return media
+
+
+@transaction.atomic
+def reorder_media(*, media, display_order, actor):
+    """Move active media to a zero-based position within its owner and purpose.
+
+    Locking the owning record serializes concurrent reorder operations even
+    when legacy rows have duplicate display_order values.
+    """
+    if not media.is_active:
+        raise ValidationError({"display_order": "Only active media can be reordered."})
+
+    owner_field = "event_id" if media.event_id else "series_id"
+    owner_id = media.event_id or media.series_id
+    owner_model = Event if media.event_id else EventSeries
+    owner_model.objects.select_for_update().get(pk=owner_id)
+    siblings = list(
+        EventMedia.objects.select_for_update()
+        .filter(**{owner_field: owner_id}, purpose=media.purpose, is_active=True)
+        .order_by("display_order", "id")
+    )
+    current_index = next((index for index, sibling in enumerate(siblings) if sibling.pk == media.pk), None)
+    if current_index is None:
+        raise ValidationError({"display_order": "Media is no longer available for reordering."})
+    if display_order >= len(siblings):
+        raise ValidationError({"display_order": "The requested media position is outside this collection."})
+    if display_order == current_index:
+        return media
+
+    moved = siblings.pop(current_index)
+    siblings.insert(display_order, moved)
+    for position, sibling in enumerate(siblings):
+        previous_position = sibling.display_order
+        if previous_position == position:
+            continue
+        sibling.display_order = position
+        sibling.save(update_fields=["display_order", "updated_at"])
+        record_audit_event(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            actor_user=actor,
+            entity_type="EventMedia",
+            entity_id=sibling.pk,
+            changes={"display_order": {"from": previous_position, "to": position}},
+            metadata={"operation": "reordered", "owner_type": "event" if media.event_id else "series", "owner_id": owner_id},
+        )
+    return moved
 
 
 @transaction.atomic

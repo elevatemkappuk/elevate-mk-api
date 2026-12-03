@@ -138,6 +138,25 @@ endpoint, signed URL projection, transcoding, resumable upload, or enforcement
 of `access_mode` at a consumer boundary. External video references are
 structured metadata, not securely restricted content.
 
+### Media gallery ordering
+
+**Implemented / source-inspected; validation Unverified.** The existing media
+`PATCH` request shape is unchanged. When `display_order` is supplied, it is a
+zero-based insertion position among active media with the same Event or
+EventSeries owner and the same purpose. Reordering rejects inactive media and
+positions outside the active collection. The operation locks the owning record
+and its active same-purpose media rows in a transaction, then compacts the
+resulting positions to zero-based consecutive values. Each item whose stored
+position actually changes receives an audit event recording its `from` and
+`to` position; a no-op does not produce position-change audit entries.
+
+The existing `EVENTS_MEDIA_MANAGE` capability and parent ownership checks
+continue to guard updates. The CRM exposes ordering controls for gallery items;
+resource items have no reorder control. Backend tests exist in the worktree but
+have not been executed, and browser UAT is outstanding. See the [CRM Events
+frontend documentation](../../elevate-mk-crm/docs/events-frontend.md#media-gallery-ordering)
+for the client workflow.
+
 ### Protected staff media access (2026-12-02)
 
 **Approved / Implemented, source-inspected; local and mocked-storage browser

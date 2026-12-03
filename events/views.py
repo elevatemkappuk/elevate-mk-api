@@ -192,9 +192,15 @@ class EventMediaListCreateView(EventsBaseView, APIView):
 
 class EventMediaDetailView(EventsBaseView, APIView):
     def patch(self, request, pk, media_id):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event media update denied: status=403 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
+            return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = EventMediaUpdateSerializer(data=request.data, partial=True); serializer.is_valid(raise_exception=True)
-        media = update_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user, **serializer.validated_data)
+        media = EventMedia.objects.filter(pk=media_id, event_id=pk).first()
+        if media is None:
+            logger.warning("Event media update unavailable: status=404 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
+            raise Http404
+        media = update_media(media=media, actor=request.user, **serializer.validated_data)
         return Response(EventMediaSerializer(media).data)
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
@@ -310,11 +316,16 @@ class EventSeriesMediaListCreateView(EventsBaseView, APIView):
 class EventSeriesMediaDetailView(EventsBaseView, APIView):
     def patch(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event Series media update denied: status=403 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = EventMediaUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        media = EventMedia.objects.filter(pk=media_id, series_id=pk).first()
+        if media is None:
+            logger.warning("Event Series media update unavailable: status=404 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
+            raise Http404
         media = update_media(
-            media=get_object_or_404(EventMedia, pk=media_id, series_id=pk),
+            media=media,
             actor=request.user,
             **serializer.validated_data,
         )
