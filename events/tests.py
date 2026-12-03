@@ -9,11 +9,14 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedFile, TemporaryUploadedFile
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event, update_media
+from events.admin import EventMediaAdmin, EventMediaAdminForm
+from django.contrib import admin as django_admin
 from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
@@ -184,6 +187,107 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         return client
 
+    def test_event_activity_includes_owned_media_and_filters_unapproved_audit_fields(self):
+        own = create_media(actor=self.manager, event=self.event, purpose="GALLERY", media_kind="VIDEO", provider="YOUTUBE", video_id="evtvideo1", title="Town hall")
+        other_event = Event.objects.create(name="Private other event", start_at=timezone.now(), timezone="Europe/London")
+        other = create_media(actor=self.manager, event=other_event, purpose="GALLERY", media_kind="VIDEO", provider="VIMEO", video_id="othervid1", title="Other recording")
+        AuditEvent.objects.create(
+            actor_user=self.manager, action=AuditEvent.Action.EVENT_UPDATED, entity_type="Event",
+            entity_id=str(self.event.pk), changes={
+                "name": {"from": "Old", "to": "Authorized name"},
+                "online_join_url": {"from": "https://private.example/old?token=hidden", "to": "https://private.example/new?token=hidden"},
+                "description_html": {"from": "private description", "to": "sensitive description"},
+            },
+        )
+        response = self._client(self.manager).get(f"/api/v1/events/{self.event.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.data, list)
+        media_rows = [row for row in response.data if row["entity_type"] == "EventMedia"]
+        self.assertEqual([row["media"]["title"] for row in media_rows], ["Town hall"])
+        self.assertNotIn("Other recording", str(response.data))
+        parent_row = next(row for row in response.data if row["entity_type"] == "Event")
+        self.assertEqual(parent_row["changes"], {"name": {"from": "Old", "to": "Authorized name"}})
+        self.assertNotIn("metadata", parent_row)
+        self.assertNotIn("storage_object_key", media_rows[0]["media"])
+        self.assertEqual(self._client(self.viewer).get(f"/api/v1/events/{self.event.pk}/activity/").status_code, 200)
+        no_role = self._staff("event-history-no-role@example.com")
+        with self.assertLogs("events.views", level="WARNING") as denied:
+            denied_response = self._client(no_role).get(f"/api/v1/events/{self.event.pk}/activity/")
+        self.assertEqual(denied_response.status_code, 403)
+        self.assertIn("owner_type=event", denied.output[0])
+        self.assertIn(f"owner_id={self.event.pk}", denied.output[0])
+
+    def test_series_activity_is_additive_scoped_and_does_not_include_occurrence_media(self):
+        now = timezone.now()
+        series = EventSeries.objects.create(
+            title="Activity series", timezone="Europe/London", first_start_at=now,
+            recurrence_rule=json.dumps({"frequency": "WEEKLY", "interval": 1}),
+            generation_until=now + timedelta(days=30),
+        )
+        series_media = create_media(actor=self.manager, series=series, purpose="RESOURCE", media_kind="VIDEO", provider="VIMEO", video_id="seriesvid1", title="Series video")
+        occurrence = Event.objects.create(name="Generated occurrence", series=series, series_occurrence_key=now.isoformat(), start_at=now, timezone="Europe/London")
+        create_media(actor=self.manager, event=occurrence, purpose="GALLERY", media_kind="VIDEO", provider="YOUTUBE", video_id="occvideo1", title="Occurrence video")
+        client = self._client(self.manager)
+        response = client.get(f"/api/v1/event-series/{series.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.data, list)
+        media_rows = [row for row in response.data if row["entity_type"] == "EventMedia"]
+        self.assertEqual([row["media"]["title"] for row in media_rows], ["Series video"])
+        self.assertEqual(media_rows[0]["id"], AuditEvent.objects.get(entity_type="EventMedia", entity_id=str(series_media.pk)).pk)
+        self.assertNotIn("Occurrence video", str(response.data))
+        self.assertEqual(self._client(self.viewer).get(f"/api/v1/event-series/{series.pk}/activity/").status_code, 200)
+        no_role = self._staff("no-role@example.com")
+        with self.assertLogs("events.views", level="WARNING") as denied:
+            denied_response = self._client(no_role).get(f"/api/v1/event-series/{series.pk}/activity/")
+        self.assertEqual(denied_response.status_code, 403)
+        self.assertIn("owner_type=series", denied.output[0])
+
+    def test_admin_media_creation_uses_shared_media_service(self):
+        form = EventMediaAdminForm(data={
+            "event": str(self.event.pk), "series": "", "purpose": "GALLERY", "media_kind": "IMAGE",
+            "source_type": "UPLOAD", "external_provider": "", "external_video_id": "",
+            "title": "Admin media", "caption": "", "alt_text": "", "access_mode": "STAFF_ONLY",
+            "display_order": "0",
+        }, files={"upload": SimpleUploadedFile("admin.png", b"image", content_type="image/png")})
+        self.assertTrue(form.is_valid(), form.errors)
+        obj = form.save(commit=False)
+        request = RequestFactory().post("/admin/events/eventmedia/add/")
+        request.user = self.admin
+        media_admin = EventMediaAdmin(EventMedia, django_admin.site)
+        with patch("events.services.default_storage.save", return_value="events/admin-media.png"):
+            media_admin.save_model(request, obj, form, change=False)
+        saved = EventMedia.objects.get(pk=obj.pk)
+        self.assertEqual(saved.event_id, self.event.pk)
+        self.assertEqual(saved.title, "Admin media")
+        self.assertTrue(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(saved.pk), actor_user=self.admin, metadata__operation="added").exists())
+
+    def test_admin_media_edit_and_delete_use_shared_audited_services(self):
+        media = create_media(
+            actor=self.manager, event=self.event, purpose="GALLERY", media_kind="VIDEO",
+            provider="YOUTUBE", video_id="adminvideo1", title="Before edit",
+        )
+        form = EventMediaAdminForm(data={
+            "event": str(self.event.pk), "series": "", "purpose": "GALLERY", "media_kind": "VIDEO",
+            "source_type": "EXTERNAL", "external_provider": "YOUTUBE", "external_video_id": "adminvideo1",
+            "title": "After edit", "caption": "", "alt_text": "", "access_mode": "PUBLIC",
+            "display_order": str(media.display_order), "upload": "",
+        }, instance=media)
+        self.assertTrue(form.is_valid(), form.errors)
+        changed = form.save(commit=False)
+        request = RequestFactory().post(f"/admin/events/eventmedia/{media.pk}/change/")
+        request.user = self.admin
+        media_admin = EventMediaAdmin(EventMedia, django_admin.site)
+        media_admin.save_model(request, changed, form, change=True)
+        media.refresh_from_db()
+        self.assertEqual(media.title, "After edit")
+        self.assertEqual(media.access_mode, EventMedia.AccessMode.PUBLIC)
+        self.assertTrue(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk), actor_user=self.admin, metadata__operation="details_updated").exists())
+
+        media_admin.delete_model(request, media)
+        media.refresh_from_db()
+        self.assertFalse(media.is_active)
+        self.assertTrue(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk), actor_user=self.admin, metadata__operation="removed").exists())
+
     def test_manager_can_upload_and_retrieve_media(self):
         client = self._client(self.manager)
         upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
@@ -351,7 +455,51 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual([item.display_order for item in ordered], [0, 1, 2])
         resource.refresh_from_db()
         self.assertEqual(resource.display_order, 0)
-        self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", action=AuditEvent.Action.EVENT_UPDATED, changes__display_order__isnull=False).count(), 2)
+        audit = AuditEvent.objects.filter(entity_type="EventMedia", action=AuditEvent.Action.EVENT_UPDATED, changes__display_order__isnull=False)
+        self.assertEqual(audit.count(), 1)
+        self.assertEqual(audit.get().metadata["operation"], "reordered")
+        self.assertEqual(audit.get().changes["display_order"], {"from": 2, "to": 0})
+
+    def test_media_audits_snapshot_identity_and_skip_noop_metadata_updates(self):
+        media = EventMedia.objects.create(
+            event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD, storage_object_key="private/path.png",
+            title="Original title", original_filename="photo.png", access_mode=EventMedia.AccessMode.STAFF_ONLY,
+        )
+        before = AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk)).count()
+        update_media(media=media, actor=None, title="Original title", access_mode=EventMedia.AccessMode.STAFF_ONLY)
+        self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk)).count(), before)
+        updated = update_media(media=media, actor=None, title="Updated title", access_mode=EventMedia.AccessMode.PUBLIC)
+        audit = AuditEvent.objects.get(entity_type="EventMedia", entity_id=str(media.pk))
+        self.assertEqual(audit.metadata["operation"], "details_updated")
+        self.assertEqual(audit.metadata["owner_type"], "event")
+        self.assertEqual(audit.metadata["owner_id"], self.event.pk)
+        self.assertEqual(audit.metadata["media"]["title"], "Updated title")
+        self.assertEqual(audit.changes["title"], {"from": "Original title", "to": "Updated title"})
+        self.assertEqual(audit.changes["access_mode"], {"from": "STAFF_ONLY", "to": "PUBLIC"})
+        self.assertNotIn("storage_object_key", audit.metadata["media"])
+        self.assertEqual(updated.title, "Updated title")
+
+    def test_cover_replacement_is_one_audited_logical_operation(self):
+        with patch("events.services.default_storage.save", side_effect=["events/old-cover.png", "events/new-cover.png"]):
+            old = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("old.png", b"old", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
+            old_audit_count = AuditEvent.objects.filter(entity_type="EventMedia").count()
+            new = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("new.png", b"new", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
+        old.refresh_from_db()
+        records = list(AuditEvent.objects.filter(entity_type="EventMedia").order_by("id"))
+        self.assertFalse(old.is_active)
+        self.assertEqual(len(records), old_audit_count + 1)
+        self.assertEqual(records[-1].entity_id, str(new.pk))
+        self.assertEqual(records[-1].metadata["operation"], "cover_replaced")
+        self.assertEqual(records[-1].metadata["previous_media"]["filename"], "old.png")
+
+    def test_repeated_media_removal_does_not_create_duplicate_activity(self):
+        media = EventMedia.objects.create(event=self.event, purpose="GALLERY", media_kind="IMAGE", source_type="UPLOAD", storage_object_key="events/remove.png", original_filename="remove.png")
+        with patch("events.services.default_storage.delete"):
+            from events.services import remove_media
+            remove_media(media=media, actor=None)
+            remove_media(media=media, actor=None)
+        self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk), metadata__operation="removed").count(), 1)
 
     def test_series_gallery_reorder_uses_the_same_atomic_position_contract(self):
         now = timezone.now()

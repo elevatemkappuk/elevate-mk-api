@@ -3,7 +3,7 @@ from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
-from events.services import create_event_series, delete_event, remove_media, transition_event, update_event, update_event_series
+from events.services import create_event_series, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_media, validate_external_video, validate_media_upload
 
 
 class EventAdminActionForm(forms.Form):
@@ -20,6 +20,76 @@ class EventAdminActionForm(forms.Form):
     )
 
 
+class EventMediaAdminForm(forms.ModelForm):
+    upload = forms.FileField(required=False, help_text="Required for uploaded media. Files remain in protected storage.")
+
+    class Meta:
+        model = EventMedia
+        fields = (
+            "event", "series", "purpose", "media_kind", "source_type",
+            "external_provider", "external_video_id", "title", "caption",
+            "alt_text", "access_mode", "display_order",
+        )
+
+    def _post_clean(self):
+        pending_upload = (
+            not self.instance.pk
+            and self.cleaned_data.get("source_type") == EventMedia.SourceType.UPLOAD
+            and not self.instance.storage_object_key
+        )
+        if pending_upload:
+            self.instance.storage_object_key = "pending-admin-upload"
+        try:
+            super()._post_clean()
+        finally:
+            if pending_upload:
+                self.instance.storage_object_key = ""
+
+    def clean(self):
+        cleaned = super().clean()
+        event = cleaned.get("event")
+        series = cleaned.get("series")
+        source = cleaned.get("source_type")
+        kind = cleaned.get("media_kind")
+        purpose = cleaned.get("purpose")
+        upload = cleaned.get("upload")
+        if bool(event) == bool(series):
+            raise forms.ValidationError("Select exactly one owning Event or Event Series.")
+        if self.instance.pk:
+            if upload:
+                self.add_error("upload", "Replacing a stored file is not available from this metadata form.")
+            return cleaned
+        if source == EventMedia.SourceType.UPLOAD:
+            if not upload:
+                self.add_error("upload", "Choose a file to upload.")
+            elif kind:
+                try:
+                    validate_media_upload(uploaded_file=upload, media_kind=kind)
+                except ValidationError as exc:
+                    if hasattr(exc, "message_dict"):
+                        for field, errors in exc.message_dict.items():
+                            target = "upload" if field == "file" else field
+                            for error in errors:
+                                self.add_error(target, error)
+                    else:
+                        self.add_error("upload", exc.messages[0])
+            if purpose == EventMedia.Purpose.COVER and kind != EventMedia.Kind.IMAGE:
+                self.add_error("media_kind", "A cover must be an uploaded image.")
+        elif source == EventMedia.SourceType.EXTERNAL:
+            if upload:
+                self.add_error("upload", "External videos do not use an uploaded file.")
+            try:
+                validate_external_video(provider=cleaned.get("external_provider"), video_id=cleaned.get("external_video_id"))
+            except ValidationError as exc:
+                if hasattr(exc, "message_dict"):
+                    for field, errors in exc.message_dict.items():
+                        for error in errors:
+                            self.add_error(field, error)
+                else:
+                    raise forms.ValidationError(exc.messages[0])
+            if kind != EventMedia.Kind.VIDEO:
+                self.add_error("media_kind", "External media must be a video.")
+        return cleaned
 class EventsCapabilityAdminMixin:
     def has_module_permission(self, request):
         return super().has_module_permission(request)
@@ -179,10 +249,59 @@ class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 
 @admin.register(EventMedia)
 class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    form = EventMediaAdminForm
     list_display = ("id", "purpose", "media_kind", "source_type", "event", "series", "is_active")
     list_filter = ("purpose", "media_kind", "source_type", "access_mode", "is_active")
     search_fields = ("title", "original_filename", "external_video_id")
-    readonly_fields = ("public_id", "created_at", "updated_at")
+    readonly_fields = (
+        "public_id", "created_at", "updated_at", "storage_object_key", "thumbnail_object_key",
+        "checksum", "original_filename", "mime_type", "file_size", "duration_seconds", "width",
+        "height", "uploaded_by", "is_active",
+    )
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None:
+            fields.extend(("event", "series", "purpose", "media_kind", "source_type", "external_provider", "external_video_id"))
+        else:
+            fields.append("display_order")
+        return tuple(dict.fromkeys(fields))
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            allowed = {"title", "caption", "alt_text", "access_mode", "display_order"}
+            values = {
+                field: getattr(obj, field)
+                for field in form.changed_data
+                if field in allowed
+            }
+            updated = update_media(media=obj, actor=request.user, **values)
+            obj.pk = updated.pk
+            return
+        created = create_media(
+            actor=request.user,
+            event=obj.event,
+            series=obj.series,
+            purpose=obj.purpose,
+            media_kind=obj.media_kind,
+            uploaded_file=form.cleaned_data.get("upload") if obj.source_type == EventMedia.SourceType.UPLOAD else None,
+            provider=obj.external_provider,
+            video_id=obj.external_video_id,
+            title=obj.title,
+            caption=obj.caption,
+            alt_text=obj.alt_text,
+            access_mode=obj.access_mode,
+        )
+        obj.pk = created.pk
+        obj.public_id = created.public_id
+        obj.storage_object_key = created.storage_object_key
+        obj.original_filename = created.original_filename
+        obj.mime_type = created.mime_type
+        obj.file_size = created.file_size
+        obj.display_order = created.display_order
+        obj.uploaded_by_id = created.uploaded_by_id
+        obj.created_at = created.created_at
+        obj.updated_at = created.updated_at
 
     def delete_model(self, request, obj):
         remove_media(media=obj, actor=request.user)

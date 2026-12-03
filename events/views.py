@@ -1,11 +1,13 @@
 import logging
+import re
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
-from django.db.models import Q
+from django.db.models import CharField, Q, Subquery
+from django.db.models.functions import Cast
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.pagination import PageNumberPagination
@@ -19,7 +21,7 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media)
 from staff_access.models import CapabilityDefinition
@@ -135,18 +137,154 @@ class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
         return Response(self.get_serializer(update_event(event=obj, actor=request.user, **serializer.validated_data), context={"request": request}).data)
 
 
-class EventActivityView(EventsBaseView, APIView):
-    def get(self, request, pk):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
-        events = AuditEvent.objects.filter(entity_type="Event", entity_id=str(pk)).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
-        return Response([{
+_EVENT_ACTIVITY_FIELDS = frozenset({
+    "name", "short_description", "format", "start_at", "end_at", "timezone",
+    "location_name", "visibility", "status", "publication_status", "is_archived",
+    "first_published_at", "publication_at", "category", "venue", "tags",
+})
+_SERIES_ACTIVITY_FIELDS = frozenset({
+    "title", "short_description", "format", "visibility", "timezone", "first_start_at",
+    "default_duration_minutes", "generation_mode", "generation_until", "rolling_horizon_days",
+    "is_active", "category", "venue", "tags",
+})
+_MEDIA_ACTIVITY_FIELDS = frozenset({
+    "title", "caption", "access_mode", "display_order", "is_active", "alternative_text", "cover",
+})
+
+
+def _activity_text(value):
+    if not isinstance(value, str):
+        return value
+    # Audit projections are text, never navigable links or credential-bearing URLs.
+    return re.sub(r"(?:https?|s3)://\S+", "[link omitted]", value, flags=re.IGNORECASE)[:1000]
+
+
+def _media_activity_summary(value):
+    if not isinstance(value, dict):
+        return None
+    def text_field(name):
+        raw = value.get(name)
+        return _activity_text(raw[:255]) if isinstance(raw, str) else ""
+
+    def choice_field(name, choices):
+        raw = value.get(name)
+        return raw if isinstance(raw, str) and raw in choices else ""
+
+    filename = text_field("filename").replace("\\", "/").rsplit("/", 1)[-1]
+    position = value.get("display_order")
+    return {
+        "title": text_field("title"),
+        "filename": filename,
+        "media_kind": choice_field("media_kind", EventMedia.Kind.values),
+        "purpose": choice_field("purpose", EventMedia.Purpose.values),
+        "source_type": choice_field("source_type", EventMedia.SourceType.values),
+        "external_provider": choice_field("external_provider", {"YOUTUBE", "VIMEO"}),
+        "access_mode": choice_field("access_mode", EventMedia.AccessMode.values),
+        "display_order": position if isinstance(position, int) and not isinstance(position, bool) else None,
+    }
+
+
+def _activity_changes(changes, *, allowed_fields):
+    if not isinstance(changes, dict):
+        return {}
+    projected = {}
+    for field, value in changes.items():
+        if field not in allowed_fields or not isinstance(value, dict):
+            continue
+        if field == "cover":
+            pair = {}
+            for side in ("from", "to"):
+                summary = _media_activity_summary(value.get(side))
+                if summary:
+                    pair[side] = _activity_text(summary["title"] or summary["filename"])
+            if pair:
+                projected[field] = pair
+            continue
+        pair = {}
+        for side in ("from", "to"):
+            scalar = value.get(side)
+            if isinstance(scalar, (str, int, float, bool)) or scalar is None:
+                pair[side] = _activity_text(scalar)
+        if value.get("updated") is True:
+            pair["updated"] = True
+        if pair:
+            projected[field] = pair
+    return projected
+
+
+def _media_owner_ids(*, owner_field, owner_id):
+    return Subquery(
+        EventMedia.objects.filter(**{owner_field: owner_id})
+        .annotate(audit_entity_id=Cast("pk", output_field=CharField()))
+        .values("audit_entity_id")
+    )
+
+
+def _activity_response(*, owner_type, owner_id):
+    owner_field = "event_id" if owner_type == "event" else "series_id"
+    entity_type = "Event" if owner_type == "event" else "EventSeries"
+    query = AuditEvent.objects.filter(audit_domain=AuditEvent.Domain.OPERATIONAL).filter(
+        Q(entity_type=entity_type, entity_id=str(owner_id))
+        | Q(entity_type="EventMedia", entity_id__in=_media_owner_ids(owner_field=owner_field, owner_id=owner_id))
+    ).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
+    records = list(query)
+    result = []
+    for item in records:
+        is_media = item.entity_type == "EventMedia"
+        metadata = item.metadata if isinstance(item.metadata, dict) else {}
+        snapshot = _media_activity_summary(metadata.get("media")) if is_media else None
+        previous = _media_activity_summary(metadata.get("previous_media")) if is_media else None
+        operation = metadata.get("operation", "") if (is_media or owner_type == "series") else ""
+        if operation == "created":
+            operation = "added" if is_media else "series_created"
+        elif operation == "updated":
+            operation = "details_updated" if is_media else "series_updated"
+        result.append({
             "id": item.id,
             "action": item.action,
+            "entity_type": item.entity_type,
             "occurred_at": item.occurred_at,
             "actor_name": item.actor_user.get_full_name() or item.actor_user.email if item.actor_user else "System",
-            "changes": item.changes,
-        } for item in events])
+            "changes": _activity_changes(item.changes, allowed_fields=_MEDIA_ACTIVITY_FIELDS if is_media else (_EVENT_ACTIVITY_FIELDS if owner_type == "event" else _SERIES_ACTIVITY_FIELDS)),
+            "operation": operation or None,
+            "media": snapshot,
+            "previous_media": previous,
+        })
+    return result
+
+
+class ActivityDenialLoggingMixin:
+    activity_owner_label = "parent"
+
+    def permission_denied(self, request, message=None, code=None):
+        user = request.user if getattr(request.user, "is_authenticated", False) else None
+        logger.warning(
+            "Events activity access denied: owner_type=%s owner_id=%s actor_id=%s",
+            self.activity_owner_label,
+            self.kwargs.get("pk"),
+            getattr(user, "pk", None),
+        )
+        return super().permission_denied(request, message=message, code=code)
+
+
+class EventActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIView):
+    activity_owner_label = "event"
+
+    @extend_schema(responses={200: EventActivityEntrySerializer(many=True)}, tags=["events"])
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            self.permission_denied(request, message="You do not have the required capability.")
+        return Response(_activity_response(owner_type="event", owner_id=pk))
+
+
+class EventSeriesActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIView):
+    activity_owner_label = "series"
+
+    @extend_schema(responses={200: EventActivityEntrySerializer(many=True)}, tags=["events"])
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            self.permission_denied(request, message="You do not have the required capability.")
+        return Response(_activity_response(owner_type="series", owner_id=pk))
 
 
 class EventTransitionView(EventsBaseView, APIView):

@@ -168,6 +168,29 @@ class EventMediaAccessSerializer(serializers.Serializer):
     expires_in = serializers.IntegerField(min_value=1, max_value=300, allow_null=True, read_only=True)
 
 
+class EventActivityMediaSummarySerializer(serializers.Serializer):
+    title = serializers.CharField(allow_blank=True)
+    filename = serializers.CharField(allow_blank=True)
+    media_kind = serializers.CharField(allow_blank=True)
+    purpose = serializers.CharField(allow_blank=True)
+    source_type = serializers.CharField(allow_blank=True)
+    external_provider = serializers.CharField(allow_blank=True)
+    access_mode = serializers.CharField(allow_blank=True)
+    display_order = serializers.IntegerField(allow_null=True)
+
+
+class EventActivityEntrySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    action = serializers.CharField()
+    entity_type = serializers.CharField()
+    occurred_at = serializers.DateTimeField()
+    actor_name = serializers.CharField()
+    changes = serializers.DictField()
+    operation = serializers.CharField(allow_null=True)
+    media = EventActivityMediaSummarySerializer(allow_null=True)
+    previous_media = EventActivityMediaSummarySerializer(allow_null=True)
+
+
 class EventMediaSerializer(serializers.ModelSerializer):
     class Meta:
         model = EventMedia

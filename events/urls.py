@@ -1,6 +1,6 @@
 from django.urls import path
 
-from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView, VenueView
+from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView, VenueView
 
 urlpatterns = [
     path("events/", EventListCreateView.as_view(), name="event-list-create"),
@@ -16,6 +16,7 @@ urlpatterns = [
     path("events/<int:pk>/<str:transition>/", EventTransitionView.as_view(), name="event-transition"),
     path("event-series/", EventSeriesListCreateView.as_view(), name="event-series-list-create"),
     path("event-series/<int:pk>/", EventSeriesDetailView.as_view(), name="event-series-detail"),
+    path("event-series/<int:pk>/activity/", EventSeriesActivityView.as_view(), name="event-series-activity"),
     path("event-series/<int:pk>/future-update/", EventSeriesFutureUpdateView.as_view(), name="event-series-future-update"),
     path("event-series/<int:pk>/recurrence-preview/", EventRecurrencePreviewView.as_view(), name="event-series-recurrence-preview"),
     path("event-series/<int:pk>/generate/", EventRecurrenceGenerateView.as_view(), name="event-series-generate"),

@@ -41,6 +41,7 @@ The current API routes are:
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` for reads, `EVENTS_CREATE` for creation |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ`, and `PATCH` requires `EVENTS_EDIT` |
 | `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event audit history |
+| `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event Series and Series-media history |
 
 When directory query parameters are supplied, `GET /api/v1/events/` returns
 the standard `{count, next, previous, results}` pagination envelope. Supported
@@ -154,9 +155,10 @@ zero-based insertion position among active media with the same Event or
 EventSeries owner and the same purpose. Reordering rejects inactive media and
 positions outside the active collection. The operation locks the owning record
 and its active same-purpose media rows in a transaction, then compacts the
-resulting positions to zero-based consecutive values. Each item whose stored
-position actually changes receives an audit event recording its `from` and
-`to` position; a no-op does not produce position-change audit entries.
+resulting positions to zero-based consecutive values. The moved item receives
+one audit event recording its logical `from` and `to` position; sibling
+compaction does not produce duplicate entries, and a no-op does not produce a
+position-change audit entry.
 
 The existing `EVENTS_MEDIA_MANAGE` capability and parent ownership checks
 continue to guard updates. The CRM exposes ordering controls for gallery items;
@@ -164,6 +166,67 @@ resource items have no reorder control. Backend tests exist in the worktree but
 have not been executed, and browser UAT is outstanding. See the [CRM Events
 frontend documentation](../../elevate-mk-crm/docs/events-frontend.md#media-gallery-ordering)
 for the client workflow.
+
+### Media audit activity projection (2026-12-03)
+
+**Implemented / source-inspected; system/schema checks and regression suites
+pending.** Media create, cover replacement, metadata/access changes, restore,
+reorder, and deactivation now write one operational audit record per logical
+mutation through the existing audit service in the same database transaction.
+No-op metadata updates and repeated deactivation do not create duplicate
+records. Reorder records the moved media's old/new zero-based position once,
+not a separate history row for every sibling. Cover replacement captures the
+prior cover summary in the replacement record. Django Admin media adds, edits,
+single deletes, and bulk deletes are routed through the same media services;
+ordinary Django Admin model permissions remain the gate.
+
+The Event and Event Series activity routes return bounded (newest-first, maximum
+100 row) arrays. Each projection combines parent-owned audit rows with media
+audit rows whose `EventMedia.event_id` or `EventMedia.series_id` matches that
+parent. Series activity intentionally excludes generated occurrence activity.
+Existing history remains readable where the owning media row still establishes
+the parent relationship. Old media audits without a reliable historical
+snapshot are not enriched from today's media state, and no history is backfilled.
+
+The response adds `entity_type`, `operation`, `media`, and `previous_media`
+alongside the existing activity fields. Media summaries are immutable audit
+snapshots containing display identity/type/purpose/provider/access/position,
+not storage keys or retrieval locations. The API projects only explicit safe
+change fields; it does not return raw audit metadata, signed URLs, storage
+credentials/keys, external video IDs, online access credentials, or HTML
+descriptions. Alternative-text changes are represented only as a changed flag.
+Preview, playback and download are not added to the operational timeline.
+
+The existing `EVENTS_READ` permission is retained; media mutation permissions
+remain `EVENTS_MEDIA_MANAGE`. Parent media association is enforced in the query,
+not inferred from untrusted client input. Regression specifications cover
+parent isolation, read authorization, sanitized projection, service audit
+semantics, Admin service parity, and rollback behavior; they are written but
+must remain **not executed** until final hardening. Source-only control status:
+least privilege, deny-by-default session capability checks, backend-authority,
+parent ownership filtering, no privilege elevation, and permission-aware
+projection are **Implemented**; runtime enforcement, revocation, denial-log
+assertions, and audit rollback remain **Unverified** pending regression
+execution.
+
+Access-control acceptance checklist for the new activity reads:
+
+| Control | Status | Evidence / remaining verification |
+| --- | --- | --- |
+| Least privilege and deny by default | Implemented | `EVENTS_READ` plus existing authenticated CRM operational-role admission in `events/views.py`; missing capability returns forbidden. |
+| Backend-authoritative enforcement | Implemented | Both activity views evaluate capability server-side; frontend capability checks only control presentation. |
+| Ownership and horizontal scope | Implemented | `_activity_response()` filters media through the selected parent's `event_id` or `series_id`; Series excludes occurrence-owned media. Regression specs are written, not executed. |
+| Vertical escalation and revocation | Implemented / runtime Unverified | No superuser or client-supplied role bypass; capability is resolved on each request. Executed revocation regression remains pending. |
+| Security-sensitive failure logging | Implemented / execution Unverified | `ActivityDenialLoggingMixin` logs owner type/id and authenticated actor id only; denial-log assertions are written, not executed. |
+| Privileged-operation audit | Not applicable to these reads | Activity endpoints perform no privileged mutation or authority grant. Media mutations use transactional operational audit; Django Admin writes use standard model permissions and shared services. |
+| Permission-aware data exposure | Implemented / execution Unverified | Explicit projection allowlists omit raw metadata, storage references, external video IDs, online credentials and HTML; projection specs are written, not executed. |
+| Functional authorization regression coverage | Implemented / execution Unverified | Event/Series read-role and parent-isolation specs are present in `events/tests.py`; suite execution is reserved for final hardening. |
+
+Lightweight validation on 2026-12-03: `manage.py check` passed. OpenAPI
+generation exited successfully and identified the activity response serializers
+without Events-specific serializer errors, but project-wide output still
+contains unrelated existing errors and custom-session authenticator warnings;
+the overall generated schema is not clean.
 
 ### Protected staff media access (2026-12-02)
 

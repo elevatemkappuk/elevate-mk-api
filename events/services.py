@@ -656,6 +656,63 @@ def validate_external_video(*, provider, video_id):
     return provider, video_id
 
 
+def validate_media_upload(*, uploaded_file, media_kind):
+    allowed = {"image/jpeg", "image/png", "image/webp", "video/mp4", "application/pdf"}
+    if uploaded_file.content_type not in allowed:
+        raise ValidationError({"file": "Unsupported media type."})
+    if media_kind == EventMedia.Kind.IMAGE and not uploaded_file.content_type.startswith("image/"):
+        raise ValidationError({"media_kind": "Image media requires an image upload."})
+    if media_kind == EventMedia.Kind.VIDEO and uploaded_file.content_type != "video/mp4":
+        raise ValidationError({"media_kind": "Video media requires an MP4 upload."})
+    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != "application/pdf":
+        raise ValidationError({"media_kind": "Resource media requires a PDF upload."})
+    limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
+    if uploaded_file.size > limit:
+        raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
+
+
+def _media_audit_snapshot(media):
+    """Return a durable, deliberately small media identity for operational history."""
+    return {
+        "purpose": media.purpose,
+        "media_kind": media.media_kind,
+        "source_type": media.source_type,
+        "title": media.title[:255],
+        "filename": media.original_filename.replace("\\", "/").rsplit("/", 1)[-1][:255],
+        "external_provider": media.external_provider,
+        "access_mode": media.access_mode,
+        "display_order": media.display_order,
+    }
+
+
+def _media_owner_audit_snapshot(*, event=None, series=None):
+    owner = event or series
+    return {
+        "owner_type": "event" if event else "series",
+        "owner_id": owner.pk,
+        "owner_name": (event.name if event else series.title)[:255],
+    }
+
+
+def _record_media_audit(*, media, actor, operation, changes=None, previous_media=None):
+    owner = _media_owner_audit_snapshot(event=media.event if media.event_id else None, series=media.series if media.series_id else None)
+    metadata = {
+        "operation": operation,
+        **owner,
+        "media": _media_audit_snapshot(media),
+    }
+    if previous_media is not None:
+        metadata["previous_media"] = _media_audit_snapshot(previous_media)
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventMedia",
+        entity_id=media.pk,
+        changes=changes or {},
+        metadata=metadata,
+    )
+
+
 @transaction.atomic
 def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose, media_kind, title="", caption="", alt_text="", access_mode=EventMedia.AccessMode.STAFF_ONLY, provider="", video_id=""):
     if bool(event) == bool(series):
@@ -666,21 +723,11 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
     owner_model.objects.select_for_update().get(pk=owner_id)
     if purpose == EventMedia.Purpose.GALLERY and owner_media.filter(purpose=purpose, is_active=True).count() >= 50:
         raise ValidationError({"purpose": "The gallery limit is 50 active items."})
+    previous_cover = None
     if purpose == EventMedia.Purpose.COVER:
-        owner_media.filter(purpose=purpose, is_active=True).update(is_active=False)
+        previous_cover = owner_media.select_for_update().filter(purpose=purpose, is_active=True).first()
     if uploaded_file:
-        allowed = {"image/jpeg", "image/png", "image/webp", "video/mp4", "application/pdf"}
-        if uploaded_file.content_type not in allowed:
-            raise ValidationError({"file": "Unsupported media type."})
-        if media_kind == EventMedia.Kind.IMAGE and not uploaded_file.content_type.startswith("image/"):
-            raise ValidationError({"media_kind": "Image media requires an image upload."})
-        if media_kind == EventMedia.Kind.VIDEO and uploaded_file.content_type != "video/mp4":
-            raise ValidationError({"media_kind": "Video media requires an MP4 upload."})
-        if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != "application/pdf":
-            raise ValidationError({"media_kind": "Resource media requires a PDF upload."})
-        limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
-        if uploaded_file.size > limit:
-            raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
+        validate_media_upload(uploaded_file=uploaded_file, media_kind=media_kind)
         filename = PurePosixPath((uploaded_file.name or "upload").replace("\\", "/")).name or "upload"
         try:
             original_position = uploaded_file.tell()
@@ -702,12 +749,24 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         key = ""
         source_type = EventMedia.SourceType.EXTERNAL
         mime_type = ""
+    if previous_cover is not None:
+        previous_cover.is_active = False
+        previous_cover.save(update_fields=["is_active", "updated_at"])
     last_order = owner_media.filter(purpose=purpose, is_active=True).order_by("-display_order", "-id").values_list("display_order", flat=True).first()
     media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor, display_order=(last_order + 1 if last_order is not None else 0))
     try:
         media.full_clean()
         media.save()
-        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "created", "event_id": event.pk if event else None, "series_id": series.pk if series else None})
+        _record_media_audit(
+            media=media,
+            actor=actor,
+            operation="cover_replaced" if previous_cover is not None else "added",
+            changes=(
+                {"cover": {"from": _media_audit_snapshot(previous_cover), "to": _media_audit_snapshot(media)}}
+                if previous_cover is not None else {}
+            ),
+            previous_media=previous_cover,
+        )
     except Exception:
         if key:
             default_storage.delete(key)
@@ -718,20 +777,51 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
 @transaction.atomic
 def update_media(*, media, actor, **values):
     requested_order = values.pop("display_order", None)
+    previous_cover = None
     if values.get("is_active") is True and not media.is_active and media.source_type == EventMedia.SourceType.UPLOAD and not default_storage.exists(media.storage_object_key):
         raise ValidationError({"is_active": "Removed uploaded media is no longer available for restoration."})
     if values.get("is_active") is True and media.purpose == EventMedia.Purpose.COVER:
         owner_media = media.event.media if media.event_id else media.series.media
-        owner_media.filter(purpose=EventMedia.Purpose.COVER, is_active=True).exclude(pk=media.pk).update(is_active=False)
+        previous_cover = owner_media.select_for_update().filter(purpose=EventMedia.Purpose.COVER, is_active=True).exclude(pk=media.pk).first()
+        if previous_cover is not None:
+            previous_cover.is_active = False
+            previous_cover.save(update_fields=["is_active", "updated_at"])
+    previous_values = {field: getattr(media, field) for field in ("title", "caption", "alt_text", "access_mode", "is_active")}
     for field in ("title", "caption", "alt_text", "access_mode", "is_active"):
         if field in values:
             setattr(media, field, values[field])
-    if values:
+    changes = {}
+    for field in ("title", "caption", "access_mode", "is_active"):
+        if field in values and previous_values[field] != getattr(media, field):
+            audit_field = "access_mode" if field == "access_mode" else field
+            changes[audit_field] = {"from": previous_values[field], "to": getattr(media, field)}
+    if "alt_text" in values and previous_values["alt_text"] != media.alt_text:
+        # Record that this field changed without copying potentially personal
+        # descriptive text into the operational activity projection.
+        changes["alternative_text"] = {"updated": True}
+    if previous_cover is not None:
+        changes["cover"] = {"from": _media_audit_snapshot(previous_cover), "to": _media_audit_snapshot(media)}
+    if changes:
         media.full_clean()
         media.save()
-        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "updated"})
     if requested_order is not None:
-        media = reorder_media(media=media, display_order=requested_order, actor=actor)
+        media, order_delta = _reorder_media(media=media, display_order=requested_order)
+        if order_delta:
+            changes["display_order"] = order_delta
+    if changes:
+        operation = "reordered" if set(changes) == {"display_order"} else "access_level_changed" if set(changes) == {"access_mode"} else "details_updated"
+        if previous_cover is not None:
+            operation = "cover_replaced"
+        elif changes.get("is_active") == {"from": False, "to": True}:
+            operation = "restored"
+        elif changes.get("is_active") == {"from": True, "to": False}:
+            operation = "removed"
+        # Keep deltas limited to explicitly supported display fields.
+        _record_media_audit(media=media, actor=actor, operation=operation, changes=changes, previous_media=previous_cover)
+        if operation == "removed" and media.storage_object_key and not EventMedia.objects.filter(storage_object_key=media.storage_object_key, is_active=True).exclude(pk=media.pk).exists():
+            default_storage.delete(media.storage_object_key)
+    if requested_order is not None:
+        return media
     return media
 
 
@@ -742,6 +832,13 @@ def reorder_media(*, media, display_order, actor):
     Locking the owning record serializes concurrent reorder operations even
     when legacy rows have duplicate display_order values.
     """
+    media, delta = _reorder_media(media=media, display_order=display_order)
+    if delta:
+        _record_media_audit(media=media, actor=actor, operation="reordered", changes={"display_order": delta})
+    return media
+
+
+def _reorder_media(*, media, display_order):
     if not media.is_active:
         raise ValidationError({"display_order": "Only active media can be reordered."})
 
@@ -760,7 +857,9 @@ def reorder_media(*, media, display_order, actor):
     if display_order >= len(siblings):
         raise ValidationError({"display_order": "The requested media position is outside this collection."})
     if display_order == current_index:
-        return media
+        return media, None
+
+    original_position = current_index
 
     moved = siblings.pop(current_index)
     siblings.insert(display_order, moved)
@@ -770,23 +869,17 @@ def reorder_media(*, media, display_order, actor):
             continue
         sibling.display_order = position
         sibling.save(update_fields=["display_order", "updated_at"])
-        record_audit_event(
-            action=AuditEvent.Action.EVENT_UPDATED,
-            actor_user=actor,
-            entity_type="EventMedia",
-            entity_id=sibling.pk,
-            changes={"display_order": {"from": previous_position, "to": position}},
-            metadata={"operation": "reordered", "owner_type": "event" if media.event_id else "series", "owner_id": owner_id},
-        )
-    return moved
+    return moved, {"from": original_position, "to": moved.display_order}
 
 
 @transaction.atomic
 def remove_media(*, media, actor):
+    if not media.is_active:
+        return media
     storage_key = media.storage_object_key
     media.is_active = False
     media.save(update_fields=["is_active", "updated_at"])
-    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventMedia", entity_id=media.pk, metadata={"operation": "removed"})
+    _record_media_audit(media=media, actor=actor, operation="removed", changes={"is_active": {"from": True, "to": False}})
     if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
         default_storage.delete(storage_key)
     return media
