@@ -6,12 +6,13 @@ workspace and API `AGENTS.md` files establish policy and authority boundaries;
 this guide records the operational details without changing application or
 production security settings.
 
-During feature implementation, permanent tests may be created and maintained
-without execution. Final hardening execution is now authorized: disposable
-isolated test databases, complete API regression, cross-repository regression,
-static checks and builds may be used. Provider calls and operational databases
-remain excluded. Current acceptance evidence must identify the exact command,
-database isolation, count, duration, failures, skips and limitations.
+Tests should be created and maintained alongside implementation. Execute only
+the tests and checks authorized for the current task. Use disposable isolated
+test databases; operational databases and live provider calls are excluded.
+Record acceptance evidence with the exact command, database isolation, counts,
+duration, failures, skips and limitations. Keep implementation completion,
+focused verification, local regression verification and GitHub CI verification
+as separate statuses.
 
 ## Automatic test infrastructure
 
@@ -54,6 +55,58 @@ Tests specifically verifying production password hashing must explicitly use
 production-equivalent hashing configuration. Test-only speed settings must not
 leak into application or deployment settings.
 
+## General test reliability standards
+
+These requirements apply to every test, in addition to the API-specific fixture
+and database rules above:
+
+- Verify meaningful behavior, including negative authorization and security
+  outcomes where applicable. Each test must establish and clean up its own
+  required state; do not depend on execution order or shared mutable state.
+- Substitute external services with controlled test doubles. Prefer explicit
+  dependency boundaries over fragile global patches when shared state or import
+  caching could make the test and subject use different dependency instances.
+  Restore patched globals and mocks in guaranteed cleanup.
+- Coordinate asynchronous, concurrent and transactional behavior using
+  explicit synchronization and deterministic fixtures. Avoid arbitrary sleeps,
+  fixed polling/retry loops and timing assumptions. Assert cancellation,
+  rollback and stale-work outcomes when those behaviors are under test.
+- Expected failures must be consumed and asserted through the intended error
+  path. Unexpected asynchronous errors are test failures. Do not suppress
+  genuine errors or weaken, remove or skip meaningful assertions to obtain a
+  passing result.
+- Use the committed `.python-version` as the Python runtime authority and
+  `requirements.txt` as the dependency declaration. There is no Python
+  dependency lockfile in this repository; do not describe the requirements
+  manifest as a fully locked environment. Use the workflow's reproducible
+  install procedure, and record material OS/runtime differences instead of
+  claiming equivalence without evidence.
+- Preserve meaningful regression coverage for authentication and credential
+  separation, session/token revocation, authorization and capabilities,
+  privacy/GDPR, staff governance, protected media, database constraints, audit
+  integrity and transactional behavior. Use synthetic test credentials and
+  controlled external-service substitutes; automated tests must not contact
+  live providers, send real email or expose live secrets.
+
+## Database and migration regression standards
+
+- Run automated database tests only against disposable, isolated test
+  databases. Never point Django's test runner at staging, production, or a
+  persistent manual-UAT database.
+- Fresh test schemas are initialized from the committed migrations. Migration
+  tests must verify dependency ordering, catalogue evolution, and historical
+  behavior using the migration executor's historical app registry where
+  relevant; do not query current models to stand in for historical schema state.
+- Keep data from later migrations out of historical assertions. Restore the
+  schema and required data state during cleanup. Preserve historical migration
+  invariants and baseline-policy immutability; never rewrite a previously
+  deployed migration to make a test pass or change expected historical counts
+  without first establishing the correct migration state.
+- Choose `SimpleTestCase`, `TestCase`, and `TransactionTestCase` according to
+  actual database, transaction, locking, concurrency and migration needs. Keep
+  parallel testing enabled where supported; diagnose serial/parallel failures
+  rather than disabling parallelism to hide isolation or traceback problems.
+
 ## Canonical local commands
 
 Run commands from the API repository with the project virtual environment:
@@ -91,19 +144,38 @@ python manage.py test --parallel 4 --noinput -v 1
 
 It is implemented by `.github/workflows/full-backend-tests.yml`, which uses
 PostgreSQL and the repository's automatic test runner. The faster
-`backend-validation.yml` workflow performs system, migration, OpenAPI, and
-selected contract checks; it does not replace the full backend suite.
+[`backend-validation.yml`](../.github/workflows/backend-validation.yml) workflow
+performs system, migration, OpenAPI, and selected contract checks; it does not
+replace the full backend suite. The full workflow is
+[`full-backend-tests.yml`](../.github/workflows/full-backend-tests.yml).
 
-During implementation, write and maintain focused, security, concurrency and
-regression tests, but do not execute test suites. Test execution is deferred
-until final hardening after the complete authorized Staff Management
-implementation is finished. At that point execute the complete API, CRM,
-Community and Mobile regression suites plus the required security,
-authorization, migration and concurrency validation. Do not treat interim
-test execution as stage acceptance. CI runs its established comprehensive
-workflows. Separate approval remains required for tests, migrations, scanners,
-operational data, or other restricted operations when required by the
-workspace policy.
+Keep the supported Linux parallel suite enabled. When serial and parallel
+results differ, reproduce the affected tests in the relevant mode and inspect
+the original worker failure; a secondary worker traceback-serialization error
+may obscure it. Do not permanently turn off parallel execution to conceal
+isolation or reporting defects. The Windows `WinError 5` limitation recorded
+below is environment-specific and does not establish Linux behavior.
+
+For authorized regression verification, proceed from focused tests to related
+groups and then the complete relevant API suite. Repeat tests based on risk,
+especially for concurrency, migration, isolation or previously nondeterministic
+failures; do not repeat the complete suite without a reason. Run applicable
+Django checks, migration drift checks and schema validation alongside tests.
+These local levels do not substitute for the GitHub Actions checks required for
+CI acceptance.
+
+`Backend validation` runs on pull requests and pushes targeting `staging` and
+`master`; it checks Django configuration, migration drift, OpenAPI and selected
+contract tests. `Full backend tests` runs on pull requests targeting `master`
+or by manual dispatch and executes the full suite with four parallel workers on
+Linux/PostgreSQL. See [docs/DEPLOYMENT.md](DEPLOYMENT.md) and the linked
+workflow files for their exact triggers and commands. For a `master` promotion,
+verify both relevant workflows; the faster validation workflow is not full-suite
+evidence. Record focused, related, complete-local-suite and GitHub workflow
+results separately, against the commit each actually tested. Never claim CI
+acceptance from a local pass or from an unrun workflow. Test execution,
+migrations, scanners, operational data access and other restricted actions
+remain subject to their separate approvals.
 
 ## Current hardening evidence
 
@@ -132,10 +204,12 @@ suite; Django's worker traceback-pickling error can obscure a worker's original
 failure when `tblib` is unavailable. `tblib` is not declared or installed, and
 no dependency was added.
 
-The current API acceptance run discovered 1,560 tests and passed 1,560/1,560,
-including the PostgreSQL concurrency coverage after correcting test-only role
-fixture metadata. Community verification passed 208/208 tests, CRM verification
-passed 522/522 tests, and Mobile unit verification passed 22/22 tests. The
+Historical cross-repository acceptance snapshot (the API count is superseded
+by the 1,624-test run above): the API discovered 1,560 tests and passed
+1,560/1,560, including PostgreSQL concurrency coverage after correcting
+test-only role fixture metadata. Community verification passed 208/208 tests,
+CRM verification passed 522/522 tests, and Mobile unit verification passed
+22/22 tests. The
 Mobile end-to-end check remains unexecuted because
 the Playwright browser binary is unavailable and dependency installation is
 outside the approved scope. API OpenAPI schema generation emits existing
@@ -144,7 +218,8 @@ release-readiness limitation.
 
 ## Performance evidence and troubleshooting
 
-The final fresh serial run passed **1,474/1,474** tests in **151.026 seconds**;
+An earlier fresh serial run (superseded by the 1,624-test run above) passed
+**1,474/1,474** tests in **151.026 seconds**;
 database setup took **5.141 seconds**, teardown took **3.453 seconds**, and
 total elapsed time was **160.381 seconds**. Discovery found 1,474 tests in
 0.682 seconds. A representative 175-test group improved from 437.304 seconds
