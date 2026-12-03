@@ -31,7 +31,7 @@ jobs:
           --health-retries 5
 
     env:
-      DJANGO_SECRET_KEY: ci-only-placeholder
+      DJANGO_SECRET_KEY: elevate-mk-github-actions-test-only-signing-key-2026-12-03
       DJANGO_DEBUG: "False"
       ELEVATE_ENVIRONMENT: local
       ALLOWED_HOSTS: localhost,127.0.0.1

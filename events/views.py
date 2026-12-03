@@ -65,6 +65,14 @@ def _create_media_from_request(*, request, owner):
         raise serializers.ValidationError(detail) from exc
 
 
+def _update_media_from_request(*, media, actor, values):
+    try:
+        return update_media(media=media, actor=actor, **values)
+    except DjangoValidationError as exc:
+        detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+        raise serializers.ValidationError(detail) from exc
+
+
 def media_preview_response(*, request, media):
     delivery = media_access_payload(media=media, preview_url="")
     if delivery["delivery"] == "signed-url":
@@ -364,7 +372,11 @@ class EventMediaDetailView(EventsBaseView, APIView):
         if media is None:
             logger.warning("Event media update unavailable: status=404 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             raise Http404
-        media = update_media(media=media, actor=request.user, **serializer.validated_data)
+        media = _update_media_from_request(
+            media=media,
+            actor=request.user,
+            values=serializer.validated_data,
+        )
         return Response(EventMediaSerializer(media).data)
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
@@ -473,10 +485,10 @@ class EventSeriesMediaDetailView(EventsBaseView, APIView):
         if media is None:
             logger.warning("Event Series media update unavailable: status=404 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             raise Http404
-        media = update_media(
+        media = _update_media_from_request(
             media=media,
             actor=request.user,
-            **serializer.validated_data,
+            values=serializer.validated_data,
         )
         return Response(EventMediaSerializer(media).data)
 
