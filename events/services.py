@@ -20,7 +20,7 @@ from django.utils.text import slugify
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
     SERVER_MANAGED_LOCATION_FIELDS,
@@ -114,9 +114,9 @@ def create_event(*, actor, **values):
         field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
         raise ValidationError({field: "This field is server-managed."})
     if values.get("venue") is not None:
-        _require_active_venue(values["venue"])
+        values["venue"] = _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
-    _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
+    values["venue_space"] = _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
         values["slug"] = base_slug
@@ -144,10 +144,11 @@ def update_event(*, event, actor, **values):
     values["updated_by"] = actor
     venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
     if venue_changed:
-        _require_active_venue(values["venue"])
+        values["venue"] = _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
         values.setdefault("venue_space", None)
-    _validate_venue_space(values.get("venue", event.venue), values.get("venue_space", event.venue_space), require_active=("venue_space" in values or venue_changed))
+    if "venue_space" in values or venue_changed:
+        values["venue_space"] = _validate_venue_space(values.get("venue", event.venue), values.get("venue_space", event.venue_space), require_active=True)
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
@@ -173,15 +174,23 @@ def _audit_value(value):
 
 
 def _require_active_venue(venue):
-    if venue is not None and not venue.is_active:
+    if venue is None:
+        return None
+    locked = Venue.objects.select_for_update().get(pk=venue.pk)
+    if not locked.is_active:
         raise ValidationError({"venue": "Only active venues may be assigned."})
+    return locked
 
 
 def _validate_venue_space(venue, space, *, require_active=False):
-    if space is not None and (venue is None or space.venue_id != venue.pk):
+    if space is None:
+        return None
+    locked = VenueSpace.objects.select_for_update().get(pk=space.pk)
+    if venue is None or locked.venue_id != venue.pk:
         raise ValidationError({"venue_space": "The selected space must belong to the selected venue."})
-    if require_active and space is not None and not space.is_active:
+    if require_active and not locked.is_active:
         raise ValidationError({"venue_space": "Only active venue spaces may be assigned."})
+    return locked
 
 
 @transaction.atomic
@@ -194,9 +203,9 @@ def create_event_series(*, actor, **values):
         field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
         raise ValidationError({field: "This field is server-managed."})
     if values.get("venue") is not None:
-        _require_active_venue(values["venue"])
+        values["venue"] = _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
-    _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
+    values["venue_space"] = _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
     series = EventSeries(**values)
     series.full_clean()
     series.save()
@@ -221,10 +230,11 @@ def update_event_series(*, series, actor, **values):
         raise ValidationError({"venue_snapshot": "This field is server-managed."})
     venue_changed = "venue" in values and (series.venue_id != getattr(values["venue"], "pk", None))
     if venue_changed:
-        _require_active_venue(values["venue"])
+        values["venue"] = _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
         values.setdefault("venue_space", None)
-    _validate_venue_space(values.get("venue", series.venue), values.get("venue_space", series.venue_space), require_active=("venue_space" in values or venue_changed))
+    if "venue_space" in values or venue_changed:
+        values["venue_space"] = _validate_venue_space(values.get("venue", series.venue), values.get("venue_space", series.venue_space), require_active=True)
     changed = {}
     for key, value in values.items():
         if key == "updated_by":

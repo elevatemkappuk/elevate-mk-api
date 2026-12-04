@@ -25,6 +25,7 @@ class Migration(migrations.Migration):
         migrations.AddField("venue", "internal_notes", models.TextField(blank=True)),
         migrations.AddField("venue", "maximum_capacity", models.PositiveIntegerField(blank=True, null=True)),
         migrations.AddField("venue", "lifecycle_state", models.CharField(choices=[("ACTIVE", "Active"), ("INACTIVE", "Inactive"), ("ARCHIVED", "Archived")], default="ACTIVE", max_length=12)),
+        migrations.RunPython(map_venue_lifecycle, migrations.RunPython.noop),
         migrations.CreateModel(
             name="VenueSpace",
             fields=[
@@ -71,7 +72,6 @@ class Migration(migrations.Migration):
         migrations.AddConstraint("venue", models.CheckConstraint(condition=Q(latitude__isnull=True) | Q(latitude__gte=-90, latitude__lte=90), name="venue_latitude_bounds")),
         migrations.AddConstraint("venue", models.CheckConstraint(condition=Q(longitude__isnull=True) | Q(longitude__gte=-180, longitude__lte=180), name="venue_longitude_bounds")),
         migrations.AddConstraint("venue", models.CheckConstraint(condition=Q(maximum_capacity__isnull=True) | Q(maximum_capacity__gt=0), name="venue_capacity_positive")),
-        migrations.AddConstraint("venue", models.CheckConstraint(condition=(Q(lifecycle_state="ACTIVE") & Q(is_active=True)) | (Q(lifecycle_state__in=["INACTIVE", "ARCHIVED"]) & Q(is_active=False)), name="venue_lifecycle_active_consistent")),
         migrations.AddIndex("venue", models.Index(fields=["lifecycle_state", "is_active", "name"], name="venue_lifecycle_name_idx")),
         migrations.AddConstraint("venuespace", models.UniqueConstraint(fields=["venue", "name"], name="venue_space_venue_name_unique")),
         migrations.AddConstraint("venuespace", models.UniqueConstraint(condition=~Q(code=""), fields=["venue", "code"], name="venue_space_venue_code_unique")),
@@ -84,5 +84,5 @@ class Migration(migrations.Migration):
         migrations.AddConstraint("venuespacehirerate", models.UniqueConstraint(fields=["space", "name", "unit"], name="venue_space_hire_rate_unique")), migrations.AddConstraint("venuespacehirerate", models.CheckConstraint(condition=Q(amount__gte=0), name="venue_space_hire_rate_nonnegative")),
         migrations.AddConstraint("venuefacility", models.UniqueConstraint(fields=["venue", "facility"], name="venue_facility_unique")), migrations.AddConstraint("venuespacefacility", models.UniqueConstraint(fields=["space", "facility"], name="venue_space_facility_unique")),
         migrations.AddConstraint("venuecontact", models.UniqueConstraint(fields=["venue", "name", "email"], name="venue_contact_identity_unique")), migrations.AddConstraint("venuecontact", models.UniqueConstraint(condition=Q(is_primary=True, is_active=True), fields=["venue"], name="venue_contact_active_primary_unique")),
-        migrations.RunPython(map_venue_lifecycle, migrations.RunPython.noop),
+        migrations.AddConstraint("venue", models.CheckConstraint(condition=(Q(lifecycle_state="ACTIVE") & Q(is_active=True)) | (Q(lifecycle_state__in=["INACTIVE", "ARCHIVED"]) & Q(is_active=False)), name="venue_lifecycle_active_consistent")),
     ]

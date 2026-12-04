@@ -399,9 +399,9 @@ The current Events app contains these models:
 - `Venue`: primary aggregate with structured address, paired optional latitude/longitude, website, parking, capacity, lifecycle state, general accessibility/directions, and protected restricted-arrival/internal notes. Permanent deletion is prohibited; `is_active` remains a compatibility representation of ACTIVE versus INACTIVE/ARCHIVED. Event and series retain server-managed historical `venue_snapshot` JSON values.
 - `VenueSpace`: optional room/hall/subdivision owned by a Venue. It has independent capacity and lifecycle state and inherits the parent Venue geography by relationship rather than duplicating address/coordinates. Permanent deletion is prohibited.
 - `VenueLayoutCapacity` and `VenueSpaceLayoutCapacity`: positive layout-specific capacities with unique `(venue, layout_code)` or `(space, layout_code)` pairs and source-level parent-capacity validation.
-- `VenueHireRate` and `VenueSpaceHireRate`: independently maintained non-negative rates with currency and unit, protected Venue/Space ownership, and unique owner/name/unit tuples.
+- `VenueHireRate` and `VenueSpaceHireRate`: independently maintained rates with currency, unit, charging basis (`FIXED`, `STARTING_FROM`, `FREE`, or `QUOTE_REQUIRED`), optional amount, conditions, and VAT notes; protected ownership and unique owner/name/unit tuples apply. Currency codes are normalized to uppercase and validated against the application-owned ISO 4217 alphabetic registry in `events/currency.py`, based on the ISO 4217 Maintenance Agency (SIX Group) code list. `GBP` remains the default; the registry requires review when the standard is amended.
 - `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs.
-- `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. These fields have no ordinary Events serializer exposure in Stage 2.
+- `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. Venue and Space photos support at most one active cover each. Photo upload/replacement/delivery remains outside Stage 3.
 - `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, server-managed location source/details foundation, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
 - `Event`: retains `location_name`, `venue`, and `venue_snapshot`; adds nullable protected `venue_space`, server-managed `location_source`, and server-managed `location_details`. Compatibility readers add safe space name/source information without exposing protected location details.
 - `EventSeriesExcludedOccurrence`: series-owned excluded occurrence key and optional reason; unique per `(series, occurrence_key)`.
@@ -421,6 +421,33 @@ Key relational and database integrity rules defined by the models/migrations:
 - Venue/Space lifecycle checks keep the compatibility `is_active` flag aligned with ACTIVE versus INACTIVE/ARCHIVED. Coordinates are all-null or both present; capacities are null or positive; active Venue contacts have at most one primary contact per Venue. Venue/Space ownership and all location-management references use `PROTECT`.
 - Event/Series Space assignments are validated so the Space belongs to the selected Venue. Existing venue snapshots and legacy location fields are not backfilled or rewritten.
 - Stage 2 treats Venue coordinates, website, parking, lifecycle, and Space identity as general Events-read metadata under the approved current staff-wide catalog. Restricted arrival instructions, internal notes, contacts, rates, facilities, storage keys, and photo metadata remain outside ordinary projections. New assignments, publication, scheduling, and occurrence generation reject inactive Spaces; historical references are retained.
+
+### Stage 3 operational database impact
+
+**Implemented / source-inspected; migration application, runtime checks, and
+automated tests remain unverified.** Stage 3 extends the existing Venue/Space
+domain additively. Space arrival/accessibility/internal-note fields, rate
+charging-basis fields, facility categories, and active-cover flags are
+nullable or defaulted where required for existing rows. Rate shape constraints
+prevent invalid amount/basis combinations; active cover uniqueness is scoped to
+each Venue or Space. No existing Event, Series, Venue, Space, or snapshot row
+is deleted or rewritten, and Event deletion policy is unchanged.
+
+Service-level invariants include parent-scoped Space ownership, active-parent
+requirements for reactivation and new Event/Series assignment, capacity
+reduction checks against layouts and child Spaces, reasoned lifecycle changes,
+and protected-field projections. Venue and Space deletion remains prohibited.
+
+### Migration integrity closure
+
+The lifecycle ordering defect was corrected after stakeholder confirmation that
+the relevant migrations have not been applied to any database. The lifecycle
+field is introduced, existing `is_active` values are deterministically mapped,
+and the Venue lifecycle consistency constraint is then applied. The correction
+does not alter IDs, relationships, snapshots, timestamps, Eventbrite
+provenance, or operational history. Migration `0006` remains additive and
+continues to depend on `0005`. Rollback remains unverified and requires the
+normal backup/recovery approval gate.
 
 The models also validate IANA timezones, online joining information, finite/rolling series bounds and supported recurrence frequencies/intervals, and media source requirements in model/serializer code. These validation rules are not all database constraints.
 

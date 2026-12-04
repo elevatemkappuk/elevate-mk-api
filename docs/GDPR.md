@@ -73,6 +73,18 @@ focused suite was rerun. Caller
 coverage, public activation and operational deployment remain unverified.
 Automatic retention disposal and sensitive-data access paths remain deferred.
 
+## Events venue privacy projections
+
+Events venue operations use capability-aware projections. General Venue and
+Space identity/address data is available only through the Events CRM boundary;
+operational notes, restricted arrival instructions, contacts, rates, facility
+assignments, storage keys, and photo metadata are not included in ordinary
+Events responses. Mutation responses are reduced when the caller has write
+authority without the corresponding read capability. Venue activity responses
+redact location-shaped audit payloads to change markers and do not rewrite
+historical audit rows. This Stage 3 classification is source-inspected and
+runtime verification remains outstanding.
+
 ## Database and migration references
 
 The additive schema is documented in [DATABASE.md](DATABASE.md). Migrations

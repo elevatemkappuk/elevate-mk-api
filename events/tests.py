@@ -2,6 +2,7 @@ from datetime import timedelta
 from io import BytesIO
 import json
 import struct
+import importlib
 from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
@@ -13,7 +14,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueLayoutCapacity, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
@@ -24,6 +25,8 @@ from memberships.models import Membership
 from people.models import Person
 from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
 from events.location_contract import LocationSource, redact_location_audit_payload
+from events.venue_services import location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
+from events.venue_serializers import VenueManagementSerializer
 
 
 class VenueSnapshotFoundationTests(TestCase):
@@ -828,3 +831,116 @@ class Stage2VenueLocationFoundationTests(TestCase):
         space = VenueSpace.objects.create(venue=venue, name="Room", is_active=False)
         with self.assertRaises(ValidationError):
             create_event(actor=None, name="Event", start_at=timezone.now(), timezone="Europe/London", venue=venue, venue_space=space)
+
+
+class Stage3VenueOperationalFoundationTests(TestCase):
+    def setUp(self):
+        self.capability = patch("events.venue_services.user_has_capability", return_value=True)
+        self.capability.start()
+        self.addCleanup(self.capability.stop)
+
+    def test_archive_is_blocked_by_upcoming_event_dependency(self):
+        venue = Venue.objects.create(name="Hall")
+        Event.objects.create(name="Upcoming", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", venue=venue)
+        with self.assertRaises(ValidationError):
+            transition_venue(venue=venue, actor=None, action="archive", reason="Closed", confirm=True)
+        self.assertGreater(location_dependencies(venue=venue)["upcoming_event_count"], 0)
+
+    def test_restore_returns_archived_venue_to_inactive(self):
+        venue = Venue.objects.create(name="Hall", lifecycle_state=VenueLifecycleState.ARCHIVED, is_active=False)
+        restored = transition_venue(venue=venue, actor=None, action="restore", reason="Review complete", confirm=True)
+        self.assertEqual(restored.lifecycle_state, VenueLifecycleState.INACTIVE)
+        self.assertFalse(restored.is_active)
+
+    def test_space_reactivation_requires_active_parent(self):
+        venue = Venue.objects.create(name="Hall", lifecycle_state=VenueLifecycleState.INACTIVE, is_active=False)
+        space = VenueSpace.objects.create(venue=venue, name="Room", lifecycle_state=VenueLifecycleState.INACTIVE, is_active=False)
+        with self.assertRaises(ValidationError):
+            transition_space(space=space, actor=None, action="reactivate", reason="Ready", confirm=True)
+
+    def test_quote_required_rate_cannot_have_amount(self):
+        venue = Venue.objects.create(name="Hall")
+        rate = VenueHireRate(venue=venue, name="Quote", charging_basis=VenueHireRate.ChargingBasis.QUOTE_REQUIRED, amount=10)
+        with self.assertRaises(ValidationError):
+            rate.full_clean()
+
+    def test_general_reader_omits_protected_operational_fields_without_capability(self):
+        venue = Venue.objects.create(name="Hall", parking="Private", internal_notes="Secret", restricted_arrival_instructions="Code")
+        request = Mock()
+        request.user = Mock()
+        with patch("events.venue_serializers.user_has_capability", return_value=False):
+            data = VenueManagementSerializer(venue, context={"request": request}).data
+        self.assertNotIn("parking", data)
+        self.assertNotIn("internal_notes", data)
+        self.assertNotIn("restricted_arrival_instructions", data)
+
+    def test_duplicate_candidates_can_exclude_current_record(self):
+        venue = Venue.objects.create(name="Hall", town="Milton Keynes", postcode="MK1 1AA")
+        self.assertEqual(normalized_duplicate_candidates(name="Hall", town="Milton Keynes", postcode="MK1 1AA", exclude_id=venue.pk), [])
+
+    def test_archived_venue_is_read_only_outside_lifecycle_service(self):
+        venue = Venue.objects.create(name="Hall", lifecycle_state=VenueLifecycleState.ARCHIVED, is_active=False)
+        from events.venue_services import update_venue
+        with self.assertRaises(ValidationError):
+            update_venue(venue=venue, actor=None, name="Renamed")
+
+    def test_inactive_venue_and_space_remain_editable_but_not_assignable(self):
+        venue = Venue.objects.create(name="Hall", lifecycle_state=VenueLifecycleState.INACTIVE, is_active=False)
+        space = VenueSpace.objects.create(venue=venue, name="Room", lifecycle_state=VenueLifecycleState.INACTIVE, is_active=False)
+        from events.venue_services import update_space, update_venue
+        self.assertEqual(update_venue(venue=venue, actor=None, name="Updated Hall").name, "Updated Hall")
+        self.assertEqual(update_space(space=space, actor=None, description="Updated room").description, "Updated room")
+        with self.assertRaises(ValidationError):
+            create_event(actor=None, name="Blocked", start_at=timezone.now(), timezone="Europe/London", venue=venue)
+
+    def test_rate_currency_uses_iso_4217_registry_and_normalizes_lowercase(self):
+        venue = Venue.objects.create(name="Hall")
+        space = VenueSpace.objects.create(venue=venue, name="Room")
+        from events.venue_services import save_space_rate, save_venue_rate
+        for code in ("GBP", "EUR", "USD"):
+            rate = save_venue_rate(venue=venue, actor=None, name=f"Hire {code}", amount="10.00", currency_code=code)
+            self.assertEqual(rate.currency_code, code)
+        rate = save_space_rate(space=space, actor=None, name="Space hire", amount="10.00", currency_code="gbp")
+        self.assertEqual(rate.currency_code, "GBP")
+        with self.assertRaises(ValidationError):
+            save_venue_rate(venue=venue, actor=None, name="Bad", amount="10.00", currency_code="ZZZ")
+
+    def test_lifecycle_mapping_function_only_maps_compatibility_state(self):
+        migration = importlib.import_module("events.migrations.0005_venue_location_domain")
+
+        class QuerySet:
+            def __init__(self):
+                self.calls = []
+
+            def filter(self, **filters):
+                self.calls.append(("filter", filters))
+                return self
+
+            def update(self, **values):
+                self.calls.append(("update", values))
+                return 1
+
+        queryset = QuerySet()
+
+        class VenueModel:
+            objects = queryset
+
+        class Apps:
+            def get_model(self, app, model):
+                self.request = (app, model)
+                return VenueModel
+
+        migration.map_venue_lifecycle(Apps(), None)
+        self.assertEqual(queryset.calls, [
+            ("filter", {"is_active": True}),
+            ("update", {"lifecycle_state": "ACTIVE"}),
+            ("filter", {"is_active": False}),
+            ("update", {"lifecycle_state": "INACTIVE"}),
+        ])
+
+    def test_lifecycle_mapping_precedes_venue_consistency_constraint(self):
+        migration = importlib.import_module("events.migrations.0005_venue_location_domain")
+        operation_names = [getattr(operation, "name", "") for operation in migration.Migration.operations]
+        mapping_index = next(index for index, operation in enumerate(migration.Migration.operations) if getattr(operation, "code", None) == migration.map_venue_lifecycle)
+        constraint_index = operation_names.index("venue_lifecycle_active_consistent")
+        self.assertLess(mapping_index, constraint_index)

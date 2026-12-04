@@ -301,6 +301,16 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/event-categories/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
 | `GET` / `POST` | `/api/v1/event-tags/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
 | `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/duplicates/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{id}/lifecycle/` | Archive/restore capability; reason and confirmation required |
+| `GET` | `/api/v1/venues/{id}/dependencies/` | `EVENTS_READ`; dependency counts and safe identifiers |
+| `GET` | `/api/v1/venues/{id}/associations/` | `EVENTS_READ`; safe Event/Series association projection |
+| `GET` | `/api/v1/venues/{id}/activity/` | `EVENTS_READ`; redacted audit projection |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/spaces/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
+| `GET` / `POST` | `/api/v1/facilities/` | Operations read/manage |
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.

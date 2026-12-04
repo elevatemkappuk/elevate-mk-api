@@ -1,7 +1,7 @@
 # Events V1
 
 Status: **Implemented / source-inspected; not accepted as fully verified.**
-This document records the committed Stage 1 reference and approved Stage 2 source implementation.
+This document records the committed Stage 1 reference and the approved Stage 2 and Stage 3 source implementation.
 Stage 1C prerequisite hardening is recorded below as source-inspected and
 runtime-unverified until the deferred test and migration gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
@@ -86,6 +86,37 @@ deferred; this stage introduces no new bypass.
 
 ## Implemented API foundation
 
+## Stage 3 venue operations
+
+**Implemented / source-inspected; tests, runtime checks, and operational database
+changes remain unexecuted.** Venue management is API-only in this stage and
+uses CRM session authentication with capability checks on every request.
+
+- `GET /api/v1/venues/` provides a compatibility-preserving directory; it
+  defaults to ACTIVE and INACTIVE venues, supports explicit lifecycle filters,
+  search, optional pagination, and facility filtering for operations readers.
+- Venue and nested Space detail, dependency, association, activity, duplicate,
+  layout, rate, facility, and contact routes are available under the venue
+  routes listed below. There are no delete routes for Venues or Spaces.
+- Venue and Space lifecycle changes require the dedicated manage capability,
+  an explicit action, a reason, and confirmation. Archive is blocked when
+  upcoming Events or active Series depend on the record; restoration returns
+  the record to INACTIVE. Reactivating a Space requires an active parent Venue.
+- General identity/address/capacity data, operational notes, and restricted
+  arrival instructions have separate write/read capability boundaries. Mutation
+  responses are reduced to an identifier when the caller lacks the matching
+  read capability. Activity projections redact location-shaped audit payloads.
+- Rate unit/pricing type remains independent from charging basis: unit supports
+  hourly, daily, session, event, and other, while charging basis supports
+  fixed, starting-from, free, and quote-required states with database and
+  service validation. Currency codes use the application ISO 4217 registry.
+  Cover flags are unique among
+  active Venue and Space photos; photo upload/replacement and signed delivery
+  remain outside this stage.
+- Event and EventSeries location assignment paths lock the selected Venue and
+  Space during validation and continue to preserve historical snapshots. No
+  structured Event/Series write, refresh, or recovery workflow is added here.
+
 The Django `events` app currently contains:
 
 - `Event`, `EventParticipation`, and provider-neutral
@@ -132,6 +163,17 @@ array contract for existing non-directory callers.
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/duplicates/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{id}/lifecycle/` | `EVENTS_VENUE_ARCHIVE` or `EVENTS_VENUE_RESTORE` |
+| `GET` | `/api/v1/venues/{id}/{dependencies\|associations\|activity}/` | `EVENTS_READ`; protected projections are capability-aware |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/spaces/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/layouts/`, `/spaces/{space_id}/layouts/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/rates/`, `/spaces/{space_id}/rates/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/facilities/`, `/api/v1/venues/{venue_id}/facilities/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/contacts/` | Venue contact management/read |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |

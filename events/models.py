@@ -281,6 +281,10 @@ class VenueSpace(models.Model):
     floor = models.CharField(max_length=80, blank=True)
     room_number = models.CharField(max_length=80, blank=True)
     description = models.TextField(blank=True)
+    arrival_instructions = models.TextField(blank=True)
+    accessibility_information = models.TextField(blank=True)
+    restricted_arrival_instructions = models.TextField(blank=True)
+    internal_notes = models.TextField(blank=True)
     maximum_capacity = models.PositiveIntegerField(null=True, blank=True)
     lifecycle_state = models.CharField(max_length=12, choices=VenueLifecycleState.choices, default=VenueLifecycleState.ACTIVE)
     is_active = models.BooleanField(default=True)
@@ -352,6 +356,12 @@ class VenueSpaceLayoutCapacity(models.Model):
 
 
 class VenueHireRate(models.Model):
+    class ChargingBasis(models.TextChoices):
+        FIXED = "FIXED", "Fixed price"
+        STARTING_FROM = "STARTING_FROM", "Starting from"
+        FREE = "FREE", "Free"
+        QUOTE_REQUIRED = "QUOTE_REQUIRED", "Quotation required"
+
     class Unit(models.TextChoices):
         HOURLY = "HOURLY", "Hourly"
         DAILY = "DAILY", "Daily"
@@ -361,36 +371,43 @@ class VenueHireRate(models.Model):
 
     venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="hire_rates")
     name = models.CharField(max_length=120)
-    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     currency_code = models.CharField(max_length=3, default="GBP")
     unit = models.CharField(max_length=12, choices=Unit.choices, default=Unit.EVENT)
+    charging_basis = models.CharField(max_length=16, choices=ChargingBasis.choices, default=ChargingBasis.FIXED)
+    conditions = models.TextField(blank=True)
+    vat_notes = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["venue_id", "name", "id"]
-        constraints = [models.UniqueConstraint(fields=["venue", "name", "unit"], name="venue_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__gte=0), name="venue_hire_rate_nonnegative")]
+        constraints = [models.UniqueConstraint(fields=["venue", "name", "unit"], name="venue_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__isnull=True) | Q(amount__gte=0), name="venue_hire_rate_nonnegative"), models.CheckConstraint(condition=(Q(charging_basis="QUOTE_REQUIRED", amount__isnull=True)) | (Q(charging_basis="FREE", amount=0)) | (Q(charging_basis__in=["FIXED", "STARTING_FROM"], amount__isnull=False)), name="venue_hire_rate_basis_shape")]
 
 
 class VenueSpaceHireRate(models.Model):
     space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="hire_rates")
     name = models.CharField(max_length=120)
-    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     currency_code = models.CharField(max_length=3, default="GBP")
     unit = models.CharField(max_length=12, choices=VenueHireRate.Unit.choices, default=VenueHireRate.Unit.EVENT)
+    charging_basis = models.CharField(max_length=16, choices=VenueHireRate.ChargingBasis.choices, default=VenueHireRate.ChargingBasis.FIXED)
+    conditions = models.TextField(blank=True)
+    vat_notes = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["space_id", "name", "id"]
-        constraints = [models.UniqueConstraint(fields=["space", "name", "unit"], name="venue_space_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__gte=0), name="venue_space_hire_rate_nonnegative")]
+        constraints = [models.UniqueConstraint(fields=["space", "name", "unit"], name="venue_space_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__isnull=True) | Q(amount__gte=0), name="venue_space_hire_rate_nonnegative"), models.CheckConstraint(condition=(Q(charging_basis="QUOTE_REQUIRED", amount__isnull=True)) | (Q(charging_basis="FREE", amount=0)) | (Q(charging_basis__in=["FIXED", "STARTING_FROM"], amount__isnull=False)), name="venue_space_hire_rate_basis_shape")]
 
 
 class FacilityDefinition(models.Model):
     name = models.CharField(max_length=120)
     slug = models.SlugField(max_length=140, unique=True)
+    category = models.CharField(max_length=120, blank=True)
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -454,6 +471,7 @@ class VenuePhoto(models.Model):
     title = models.CharField(max_length=255, blank=True)
     alt_text = models.CharField(max_length=255, blank=True)
     display_order = models.PositiveIntegerField(default=0)
+    is_cover = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_photos_uploaded")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -461,6 +479,7 @@ class VenuePhoto(models.Model):
 
     class Meta:
         ordering = ["venue_id", "display_order", "id"]
+        constraints = [models.UniqueConstraint(fields=["venue"], condition=Q(is_active=True, is_cover=True), name="venue_photo_one_active_cover_unique")]
 
 
 class VenueSpacePhoto(models.Model):
@@ -471,6 +490,7 @@ class VenueSpacePhoto(models.Model):
     title = models.CharField(max_length=255, blank=True)
     alt_text = models.CharField(max_length=255, blank=True)
     display_order = models.PositiveIntegerField(default=0)
+    is_cover = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_space_photos_uploaded")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -478,6 +498,7 @@ class VenueSpacePhoto(models.Model):
 
     class Meta:
         ordering = ["space_id", "display_order", "id"]
+        constraints = [models.UniqueConstraint(fields=["space"], condition=Q(is_active=True, is_cover=True), name="venue_space_photo_one_active_cover_unique")]
 
 
 class EventSeries(models.Model):

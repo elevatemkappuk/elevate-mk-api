@@ -42,6 +42,16 @@ outside this documentation pass.
 
 Implemented but not executed:
 
+- Stage 3 Venue/Space lifecycle, dependency blocking, parent-scope,
+  capability-aware projection, charging-basis, duplicate-candidate, and
+  compatibility-reader regression specifications in `events/tests.py`;
+- Stage 3 source checks for additive model constraints, protected mutation
+  responses, safe activity projections, and inactive Venue/Space assignment
+  guards.
+- Stage 3 closure specifications for archived-record write rejection, ISO
+  4217 registry validation across Venue and Space rates, lowercase
+  normalization, and deterministic compatibility lifecycle mapping.
+
 - API legacy participation/provider-reference compatibility and rich-text
   sanitization coverage;
 - API annual-series generation idempotency, durable deletion evidence,
@@ -78,6 +88,7 @@ performed.
 | High | Current API working tree changes Events routing | The committed route reference remains `cd7da29`, but current HTTP behavior cannot be accepted or runtime-verified until the API owner reconciles and validates the routing changes |
 | High | Current CRM working tree changes Event pages and adds untracked series components/routes | The committed CRM reference remains `3882104`; current series/detail behavior is unverified and the working tree is not an accepted build baseline |
 | Medium | Capability seed is `staff_access.0013_events_capabilities`; prior documentation named `0008` | Corrected in `EVENTS.md`; no remaining documentation discrepancy |
+| Resolved | Stage 2 lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
 
