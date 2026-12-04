@@ -16,7 +16,7 @@ class LocationSource:
     VALUES = frozenset({ONLINE, REUSABLE_VENUE, ONE_OFF_STRUCTURED, LEGACY_UNSTRUCTURED})
 
 
-SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot"})
+SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot", "location_source", "location_details"})
 LOCATION_AUDIT_REDACTED_FIELDS = frozenset({
     "venue_snapshot",
     "address_line_1",
@@ -46,7 +46,8 @@ LOCATION_RESTRICTED_FIELDS = frozenset()
 # keys from being exposed through ordinary Events responses.
 VENUE_GENERAL_RESPONSE_FIELDS = (
     "name", "address_line_1", "address_line_2", "town", "postcode",
-    "country_code", "directions", "accessibility_information", "is_active",
+    "country_code", "directions", "accessibility_information", "latitude", "longitude",
+    "official_website", "parking", "lifecycle_state", "is_active",
 )
 LEGACY_SNAPSHOT_RESPONSE_FIELDS = (
     "name", "address_line_1", "address_line_2", "town", "postcode",

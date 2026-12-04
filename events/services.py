@@ -116,6 +116,7 @@ def create_event(*, actor, **values):
     if values.get("venue") is not None:
         _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
+    _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
         values["slug"] = base_slug
@@ -145,6 +146,8 @@ def update_event(*, event, actor, **values):
     if venue_changed:
         _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
+        values.setdefault("venue_space", None)
+    _validate_venue_space(values.get("venue", event.venue), values.get("venue_space", event.venue_space), require_active=("venue_space" in values or venue_changed))
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
@@ -174,6 +177,13 @@ def _require_active_venue(venue):
         raise ValidationError({"venue": "Only active venues may be assigned."})
 
 
+def _validate_venue_space(venue, space, *, require_active=False):
+    if space is not None and (venue is None or space.venue_id != venue.pk):
+        raise ValidationError({"venue_space": "The selected space must belong to the selected venue."})
+    if require_active and space is not None and not space.is_active:
+        raise ValidationError({"venue_space": "Only active venue spaces may be assigned."})
+
+
 @transaction.atomic
 def create_event_series(*, actor, **values):
     tags = values.pop("tags", None)
@@ -186,6 +196,7 @@ def create_event_series(*, actor, **values):
     if values.get("venue") is not None:
         _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
+    _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
     series = EventSeries(**values)
     series.full_clean()
     series.save()
@@ -212,6 +223,8 @@ def update_event_series(*, series, actor, **values):
     if venue_changed:
         _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
+        values.setdefault("venue_space", None)
+    _validate_venue_space(values.get("venue", series.venue), values.get("venue_space", series.venue_space), require_active=("venue_space" in values or venue_changed))
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
@@ -366,7 +379,7 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
         "title": "name", "short_description": "short_description", "description_html": "description_html",
         "format": "format", "online_platform": "online_platform", "online_join_url": "online_join_url",
         "online_access_instructions": "online_access_instructions", "visibility": "visibility",
-        "venue": "venue", "category": "category",
+        "venue": "venue", "venue_space": "venue_space", "location_source": "location_source", "category": "category",
     }
     event_values = {event_key: normalized[series_key] for series_key, event_key in event_fields.items() if series_key in normalized}
     if "venue" in event_values and previous_venue_id != getattr(event_values["venue"], "pk", None):
@@ -408,6 +421,8 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     if transition == "publish":
         if event.venue_id and not event.venue.is_active:
             raise ValidationError({"event": "Events cannot be published while their venue is inactive."})
+        if event.venue_space_id and not event.venue_space.is_active:
+            raise ValidationError({"event": "Events cannot be published while their venue space is inactive."})
         if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}):
             raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
         event.publication_status = Event.PublicationStatus.PUBLISHED
@@ -465,6 +480,8 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     event = Event.objects.select_for_update().get(pk=event.pk)
     if action == EventPublicationSchedule.Action.PUBLISH and event.venue_id and not event.venue.is_active:
         raise ValidationError({"event": "Events cannot be scheduled for publication while their venue is inactive."})
+    if action == EventPublicationSchedule.Action.PUBLISH and event.venue_space_id and not event.venue_space.is_active:
+        raise ValidationError({"event": "Events cannot be scheduled for publication while their venue space is inactive."})
     if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
         raise ValidationError({"event": "Archived, cancelled, or completed events cannot be scheduled."})
     schedule, created = EventPublicationSchedule.objects.get_or_create(
@@ -570,6 +587,8 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
     series = EventSeries.objects.select_for_update().get(pk=series.pk)
     if series.venue_id and not series.venue.is_active:
         raise ValidationError({"venue": "Occurrences cannot be generated while the series venue is inactive."})
+    if series.venue_space_id and not series.venue_space.is_active:
+        raise ValidationError({"venue_space": "Occurrences cannot be generated while the series venue space is inactive."})
     preview = recurrence_preview(series=series, limit=limit)
     created = []
     for item in preview:
@@ -585,6 +604,9 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
                 "timezone": series.timezone,
                 "format": series.format,
                 "venue": series.venue,
+                "venue_space": series.venue_space,
+                "location_source": series.location_source,
+                "location_details": series.location_details,
                 "venue_snapshot": series.venue_snapshot or (series.venue.snapshot() if series.venue_id else {}),
                 "online_platform": series.online_platform,
                 "online_join_url": series.online_join_url,

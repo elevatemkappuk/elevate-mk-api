@@ -1,7 +1,7 @@
 # Events V1
 
 Status: **Implemented / source-inspected; not accepted as fully verified.**
-This document records the committed Stage 1 reference at API commit `21775c2`.
+This document records the committed Stage 1 reference and approved Stage 2 source implementation.
 Stage 1C prerequisite hardening is recorded below as source-inspected and
 runtime-unverified until the deferred test and migration gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
@@ -15,9 +15,9 @@ see its [Events frontend documentation](../../elevate-mk-crm/docs/events-fronten
 ## Venue and location foundation — Stage 1
 
 **Implemented in the current working tree; runtime and migration verification
-are pending.** Stage 1 establishes the compatibility and security foundation
-for future venue/location work without adding the Stage 2 structured-location
-schema.
+are pending.** Stage 1 established the compatibility and security foundation
+for venue/location work. Stage 2 is now implemented additively in the API
+source.
 
 - `Event.venue_snapshot` and `EventSeries.venue_snapshot` are server-owned.
   Explicit client submissions are rejected, and create/replacement flows derive
@@ -25,10 +25,20 @@ schema.
 - Editing unrelated fields, or submitting the same Venue ID again, does not
   refresh a snapshot. An explicit Venue replacement does refresh it. Existing
   snapshots remain historical values when a Venue is later edited.
-- `events.location_contract.LocationSource` defines the non-persistent,
+- `events.location_contract.LocationSource` defines the persisted,
   compatibility-safe vocabulary `ONLINE`, `REUSABLE_VENUE`,
   `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED`. Persistence and structured
-  one-off location fields remain deferred to Stage 2.
+  one-off location fields now persist as a server-managed foundation.
+- Event and EventSeries add an optional protected VenueSpace relation and
+  server-managed location source/details fields; `location_name`, Venue IDs,
+  and historical snapshots remain compatible.
+- Venue remains the aggregate root. VenueSpace is optional and independently
+  stores subdivision identity, lifecycle, and capacity. Layouts, hire rates,
+  facilities, contacts, and photo metadata are independently maintained and
+  protected from ordinary Events response exposure.
+- Venue and Space permanent deletion is blocked at model level. The migration
+  maps existing `is_active` values to Venue lifecycle state without rewriting
+  snapshots or archiving records.
 - The additive capability foundation defines venue operations, venue contact,
   restricted location, snapshot refresh, venue archive, and venue restore
   capabilities. Manager defaults receive operational/contact/restricted
@@ -483,12 +493,10 @@ committed `0004_eventmedia_series_one_active_cover`. The capability seed is
 operational rollback have not been verified and remain subject to the normal
 migration approval gate.
 
-The reviewed API implementation baseline is commit `cd7da29`, including the
-Events authorization, Admin override, audit, media-constraint, and migration
-changes. The baseline is committed, but the current working-tree changes must
-be reconciled by the API owner before they can be documented as an accepted
-implementation. The listed regression, runtime, and specialist evidence also
-remains required.
+The Stage 1C API baseline is commit `42499d0`; Stage 2 changes are currently
+uncommitted in the API working tree. No migration, operational database,
+automated test suite, dependency installation, commit, or deployment was
+performed for Stage 2.
 
 ## Deferred or incomplete Stage 1 work
 

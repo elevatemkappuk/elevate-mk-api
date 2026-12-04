@@ -1,6 +1,6 @@
 # Elevate MK Database
 Status: Living Documentation
-Last Updated: 2026-12-03
+Last Updated: 2026-12-04
 
 ## Scope
 This document describes the Elevate-owned database/domain structures currently implemented in the Django API codebase.
@@ -388,7 +388,7 @@ The Eventbrite importer accepts only a fully reconciled `READY_FOR_IMPORT` Event
 
 ## Events Domain
 
-Status: **Implemented / source-inspected; migration application and runtime behavior unverified.** The Events model definitions are in `events/models.py`; the schema history in this repository is represented by `events/migrations/0001_initial.py` through `0004_eventmedia_series_one_active_cover.py`. This is source and migration-file evidence only; it does not establish that these migrations have been applied to any database. See [Events V1](EVENTS.md) for API behavior, access controls, limitations, and recorded verification status.
+Status: **Implemented / source-inspected; runtime behavior and automated tests unverified.** The current Events model definitions are in `events/models.py`. Stage 2 is additive and preserves existing records and compatibility fields. See [Events V1](EVENTS.md) for API behavior, access controls, limitations, and recorded verification status.
 
 The current Events app contains these models:
 
@@ -396,8 +396,14 @@ The current Events app contains these models:
 - `EventParticipation`: protected many-to-one links to `Event` and `people.Person`; one participation per Person/Event. Status defaults to `REGISTERED`; ticket quantity and registration time are optional.
 - `ExternalEventReference`: external provider identity and optional `data_imports.ImportRecord` provenance, linked to an Event and optionally a participation. Its provider/type/external ID tuple is unique; `EVENT` references must have no participation and `PARTICIPATION` references must have one.
 - `EventCategory` and `EventTag`: unique-slug lookup taxonomies, each with active state and timestamps. Events and series may reference multiple tags.
-- `Venue`: reusable location and accessibility information with optional creating/updating User references. Event and series also retain a `venue_snapshot` JSON value.
-- `EventSeries`: reusable occurrence definition with category/tags/venue, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events refer back to their series and occurrence key.
+- `Venue`: primary aggregate with structured address, paired optional latitude/longitude, website, parking, capacity, lifecycle state, general accessibility/directions, and protected restricted-arrival/internal notes. Permanent deletion is prohibited; `is_active` remains a compatibility representation of ACTIVE versus INACTIVE/ARCHIVED. Event and series retain server-managed historical `venue_snapshot` JSON values.
+- `VenueSpace`: optional room/hall/subdivision owned by a Venue. It has independent capacity and lifecycle state and inherits the parent Venue geography by relationship rather than duplicating address/coordinates. Permanent deletion is prohibited.
+- `VenueLayoutCapacity` and `VenueSpaceLayoutCapacity`: positive layout-specific capacities with unique `(venue, layout_code)` or `(space, layout_code)` pairs and source-level parent-capacity validation.
+- `VenueHireRate` and `VenueSpaceHireRate`: independently maintained non-negative rates with currency and unit, protected Venue/Space ownership, and unique owner/name/unit tuples.
+- `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs.
+- `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. These fields have no ordinary Events serializer exposure in Stage 2.
+- `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, server-managed location source/details foundation, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
+- `Event`: retains `location_name`, `venue`, and `venue_snapshot`; adds nullable protected `venue_space`, server-managed `location_source`, and server-managed `location_details`. Compatibility readers add safe space name/source information without exposing protected location details.
 - `EventSeriesExcludedOccurrence`: series-owned excluded occurrence key and optional reason; unique per `(series, occurrence_key)`.
 - `EventMedia`: media owned by exactly one Event or EventSeries, optionally linked to a protected source-media row for occurrence copies. It stores upload or external-video metadata, presentation/access fields, and uploader/timestamps.
 - `EventDeletionEvidence`: durable deletion evidence containing unique Event public ID, name, actor reference, confirmation text, eligibility data, and deletion time; it retains a snapshot rather than a foreign key to the deleted Event.
@@ -412,6 +418,9 @@ Key relational and database integrity rules defined by the models/migrations:
 - Event media must have exactly one owner; covers must be uploaded images; source metadata must match upload or external-video mode. Conditional uniqueness permits at most one active cover for each Event and each series. Event/series ownership cascades media deletion; copied source media is protected.
 - Publication schedule idempotency keys are unique and `(status, execute_at)` is indexed for due-work lookup. Schedule rows cascade with their Event.
 - Series excluded-occurrence rows cascade with their series and are unique by series/key.
+- Venue/Space lifecycle checks keep the compatibility `is_active` flag aligned with ACTIVE versus INACTIVE/ARCHIVED. Coordinates are all-null or both present; capacities are null or positive; active Venue contacts have at most one primary contact per Venue. Venue/Space ownership and all location-management references use `PROTECT`.
+- Event/Series Space assignments are validated so the Space belongs to the selected Venue. Existing venue snapshots and legacy location fields are not backfilled or rewritten.
+- Stage 2 treats Venue coordinates, website, parking, lifecycle, and Space identity as general Events-read metadata under the approved current staff-wide catalog. Restricted arrival instructions, internal notes, contacts, rates, facilities, storage keys, and photo metadata remain outside ordinary projections. New assignments, publication, scheduling, and occurrence generation reject inactive Spaces; historical references are retained.
 
 The models also validate IANA timezones, online joining information, finite/rolling series bounds and supported recurrence frequencies/intervals, and media source requirements in model/serializer code. These validation rules are not all database constraints.
 
@@ -430,7 +439,32 @@ Event or EventSeries -> EventMedia
 
 ### Events migration history
 
-The source tree contains four Events migrations: `0001_initial` creates Event, EventParticipation, and ExternalEventReference; `0002` adds category, tag, venue, series, media, and publication schedule structures and associated constraints/indexes; `0003` adds deletion evidence and excluded occurrences; `0004` adds the conditional unique active series-cover constraint. The migration files and current model declarations are **source-inspected**. Whether they are applied to an operational database is **unverified** here; no database was accessed and no migration was run for this documentation task.
+The current model declarations are **source-inspected**. Existing records, compatibility fields, and historical snapshots remain preserved.
+
+### Stage 2 database impact
+
+**Implemented / source-inspected; migration application, runtime and test verification unverified.**
+
+- Stage 2 schema changes are additive: they create the new Venue/Space domain tables and add nullable Event/Series location fields, so existing rows remain valid.
+- Existing `Venue.is_active`, Event/Series `venue`, `location_name`, and `venue_snapshot` values are preserved. The data operation only maps the compatibility boolean to the new lifecycle state; it does not archive, delete, refresh, or rewrite snapshots.
+- `location_details` is editable only by server-side code and is intentionally absent from current serializers. Contacts, restricted arrival instructions, internal notes, rates, facilities, and photo metadata are not exposed through ordinary Events responses.
+- Venue and Space deletion is blocked at model and existing Admin boundaries; related objects use protected foreign keys. Event deletion behavior is unchanged.
+
+### Stage 1C database impact
+
+**Implemented / source-inspected; runtime and migration verification unverified.**
+
+- No tables, columns, indexes, constraints, or data migrations were added by
+  Stage 1C.
+- Existing `Venue`, `Event.venue`, `EventSeries.venue`, `location_name`, and
+  `venue_snapshot` storage remain compatible and are not rewritten.
+- Existing Venue rows retain their `is_active` representation. New or changed
+  assignments are service-validated against active Venues; historical
+  references may remain after a Venue becomes inactive.
+- API snapshot projection filters unknown legacy JSON keys at response time;
+  it does not backfill, redact, reclassify, or rewrite stored JSON.
+- Stage 1C audit safeguards affect newly created audit payloads only. Historical
+  `AuditEvent` rows are append-only and were not rewritten.
 
 ## Community Domain
 

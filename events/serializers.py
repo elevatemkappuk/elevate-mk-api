@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
 from events.location_contract import (
+    LocationSource,
     SERVER_MANAGED_LOCATION_FIELDS,
     VENUE_GENERAL_RESPONSE_FIELDS,
     project_legacy_snapshot,
@@ -70,6 +71,8 @@ class EventSerializer(serializers.ModelSerializer):
     series_title = serializers.CharField(source="series.title", read_only=True, allow_null=True)
     category_name = serializers.CharField(source="category.name", read_only=True, allow_null=True)
     venue_name = serializers.CharField(source="venue.name", read_only=True, allow_null=True)
+    venue_space_name = serializers.CharField(source="venue_space.name", read_only=True, allow_null=True)
+    location_source = serializers.SerializerMethodField()
     tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
 
     class Meta:
@@ -77,19 +80,30 @@ class EventSerializer(serializers.ModelSerializer):
         fields = [
             "id", "public_id", "name", "slug", "short_description", "description_html",
             "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
-            "timezone", "location_name", "format", "venue", "venue_snapshot", "online_platform",
+            "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
             "publication_status", "first_published_at", "publication_at", "is_archived",
             "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
-            "venue_snapshot", "status", "publication_status", "first_published_at", "publication_at",
+            "venue_snapshot", "venue_space", "location_source", "status", "publication_status", "first_published_at", "publication_at",
             "is_archived", "cancelled_at", "cancellation_reason", "created_at", "updated_at",
         ]
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def get_location_source(self, instance):
+        if instance.location_source:
+            return instance.location_source
+        if instance.format == Event.Format.ONLINE:
+            return LocationSource.ONLINE
+        if instance.venue_id:
+            return LocationSource.REUSABLE_VENUE
+        if instance.location_name:
+            return LocationSource.LEGACY_UNSTRUCTURED
+        return None
 
     def validate(self, attrs):
         if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):
@@ -125,13 +139,25 @@ class EventSerializer(serializers.ModelSerializer):
 
 
 class EventSeriesSerializer(serializers.ModelSerializer):
+    venue_space_name = serializers.CharField(source="venue_space.name", read_only=True, allow_null=True)
+    location_source = serializers.SerializerMethodField()
+
     class Meta:
         model = EventSeries
-        fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
-        read_only_fields = ["id", "public_id", "venue_snapshot", "created_at", "updated_at"]
+        fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_space", "venue_space_name", "location_source", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "public_id", "venue_snapshot", "venue_space", "location_source", "created_at", "updated_at"]
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def get_location_source(self, instance):
+        if instance.location_source:
+            return instance.location_source
+        if instance.format == Event.Format.ONLINE:
+            return LocationSource.ONLINE
+        if instance.venue_id:
+            return LocationSource.REUSABLE_VENUE
+        return None
 
     def validate(self, attrs):
         if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):

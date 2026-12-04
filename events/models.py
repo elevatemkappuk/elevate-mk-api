@@ -8,6 +8,30 @@ from django.db import models
 from django.db.models import Q
 
 from people.models import Person
+from events.location_contract import LocationSource
+
+
+LOCATION_SOURCE_CHOICES = tuple(
+    (value, value.replace("_", " ").title())
+    for value in (LocationSource.ONLINE, LocationSource.REUSABLE_VENUE, LocationSource.ONE_OFF_STRUCTURED, LocationSource.LEGACY_UNSTRUCTURED)
+)
+
+
+class VenueLifecycleState(models.TextChoices):
+    ACTIVE = "ACTIVE", "Active"
+    INACTIVE = "INACTIVE", "Inactive"
+    ARCHIVED = "ARCHIVED", "Archived"
+
+
+class NonDeletingQuerySet(models.QuerySet):
+    def delete(self):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Permanent deletion is prohibited for this resource.")
+
+
+class NonDeletingManager(models.Manager):
+    def get_queryset(self):
+        return NonDeletingQuerySet(self.model, using=self._db)
 
 
 class Event(models.Model):
@@ -45,6 +69,9 @@ class Event(models.Model):
     location_name = models.CharField(max_length=255, blank=True)
     format = models.CharField(max_length=20, choices=Format.choices, default=Format.IN_PERSON)
     venue = models.ForeignKey("events.Venue", on_delete=models.PROTECT, related_name="events", null=True, blank=True)
+    venue_space = models.ForeignKey("events.VenueSpace", on_delete=models.PROTECT, related_name="events", null=True, blank=True)
+    location_source = models.CharField(max_length=32, choices=LOCATION_SOURCE_CHOICES, null=True, blank=True)
+    location_details = models.JSONField(default=dict, blank=True, editable=False)
     venue_snapshot = models.JSONField(default=dict, blank=True)
     online_platform = models.CharField(max_length=100, blank=True)
     online_join_url = models.TextField(blank=True)
@@ -85,6 +112,14 @@ class Event(models.Model):
             raise ValidationError({"online_join_url": "Online events require joining information."})
         if self.status == self.Status.CANCELLED and not self.cancellation_reason.strip():
             raise ValidationError({"cancellation_reason": "Cancellation reason is required."})
+        if self.venue_space_id and not self.venue_id:
+            raise ValidationError({"venue_space": "A space requires its parent venue."})
+        if self.venue_space_id and self.venue_id and self.venue_space.venue_id != self.venue_id:
+            raise ValidationError({"venue_space": "The selected space must belong to the selected venue."})
+        if self.location_source == LocationSource.REUSABLE_VENUE and not self.venue_id:
+            raise ValidationError({"location_source": "Reusable venue locations require a venue."})
+        if self.location_source == LocationSource.ONE_OFF_STRUCTURED and not self.location_details:
+            raise ValidationError({"location_details": "Structured locations require location details."})
 
     def __str__(self):
         return self.name
@@ -187,6 +222,7 @@ class EventTag(models.Model):
 
 
 class Venue(models.Model):
+    objects = NonDeletingManager()
     name = models.CharField(max_length=255)
     address_line_1 = models.CharField(max_length=255, blank=True)
     address_line_2 = models.CharField(max_length=255, blank=True)
@@ -195,6 +231,14 @@ class Venue(models.Model):
     country_code = models.CharField(max_length=2, blank=True)
     directions = models.TextField(blank=True)
     accessibility_information = models.TextField(blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    official_website = models.URLField(max_length=500, blank=True)
+    parking = models.TextField(blank=True)
+    restricted_arrival_instructions = models.TextField(blank=True)
+    internal_notes = models.TextField(blank=True)
+    maximum_capacity = models.PositiveIntegerField(null=True, blank=True)
+    lifecycle_state = models.CharField(max_length=12, choices=VenueLifecycleState.choices, default=VenueLifecycleState.ACTIVE)
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venues_created")
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venues_updated")
@@ -203,9 +247,237 @@ class Venue(models.Model):
 
     class Meta:
         ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(condition=(Q(latitude__isnull=True) & Q(longitude__isnull=True)) | (Q(latitude__isnull=False) & Q(longitude__isnull=False)), name="venue_coordinates_paired"),
+            models.CheckConstraint(condition=Q(latitude__isnull=True) | Q(latitude__gte=-90, latitude__lte=90), name="venue_latitude_bounds"),
+            models.CheckConstraint(condition=Q(longitude__isnull=True) | Q(longitude__gte=-180, longitude__lte=180), name="venue_longitude_bounds"),
+            models.CheckConstraint(condition=Q(maximum_capacity__isnull=True) | Q(maximum_capacity__gt=0), name="venue_capacity_positive"),
+            models.CheckConstraint(condition=(Q(lifecycle_state=VenueLifecycleState.ACTIVE) & Q(is_active=True)) | (Q(lifecycle_state__in=[VenueLifecycleState.INACTIVE, VenueLifecycleState.ARCHIVED]) & Q(is_active=False)), name="venue_lifecycle_active_consistent"),
+        ]
+        indexes = [models.Index(fields=["lifecycle_state", "is_active", "name"], name="venue_lifecycle_name_idx")]
+
+    def save(self, *args, **kwargs):
+        if self.lifecycle_state == VenueLifecycleState.ACTIVE and not self.is_active:
+            self.lifecycle_state = VenueLifecycleState.INACTIVE
+        elif self.lifecycle_state in {VenueLifecycleState.INACTIVE, VenueLifecycleState.ARCHIVED}:
+            self.is_active = False
+        else:
+            self.is_active = True
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Venues cannot be permanently deleted.")
 
     def snapshot(self):
         return {field: getattr(self, field) for field in ("name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information")}
+
+
+class VenueSpace(models.Model):
+    objects = NonDeletingManager()
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="spaces")
+    name = models.CharField(max_length=255)
+    code = models.CharField(max_length=80, blank=True)
+    floor = models.CharField(max_length=80, blank=True)
+    room_number = models.CharField(max_length=80, blank=True)
+    description = models.TextField(blank=True)
+    maximum_capacity = models.PositiveIntegerField(null=True, blank=True)
+    lifecycle_state = models.CharField(max_length=12, choices=VenueLifecycleState.choices, default=VenueLifecycleState.ACTIVE)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_spaces_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_spaces_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "name", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["venue", "name"], name="venue_space_venue_name_unique"),
+            models.UniqueConstraint(fields=["venue", "code"], condition=~Q(code=""), name="venue_space_venue_code_unique"),
+            models.CheckConstraint(condition=Q(maximum_capacity__isnull=True) | Q(maximum_capacity__gt=0), name="venue_space_capacity_positive"),
+            models.CheckConstraint(condition=(Q(lifecycle_state=VenueLifecycleState.ACTIVE) & Q(is_active=True)) | (Q(lifecycle_state__in=[VenueLifecycleState.INACTIVE, VenueLifecycleState.ARCHIVED]) & Q(is_active=False)), name="venue_space_lifecycle_consistent"),
+        ]
+        indexes = [models.Index(fields=["venue", "lifecycle_state", "is_active"], name="venue_space_state_idx")]
+
+    def clean(self):
+        if self.maximum_capacity and self.venue_id and self.venue.maximum_capacity and self.maximum_capacity > self.venue.maximum_capacity:
+            raise ValidationError({"maximum_capacity": "Space capacity cannot exceed the parent venue capacity."})
+
+    def save(self, *args, **kwargs):
+        if self.lifecycle_state == VenueLifecycleState.ACTIVE and not self.is_active:
+            self.lifecycle_state = VenueLifecycleState.INACTIVE
+        elif self.lifecycle_state in {VenueLifecycleState.INACTIVE, VenueLifecycleState.ARCHIVED}:
+            self.is_active = False
+        else:
+            self.is_active = True
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Venue spaces cannot be permanently deleted.")
+
+
+class VenueLayoutCapacity(models.Model):
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="layout_capacities")
+    layout_code = models.CharField(max_length=80)
+    capacity = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "layout_code", "id"]
+        constraints = [models.UniqueConstraint(fields=["venue", "layout_code"], name="venue_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_layout_capacity_positive")]
+
+    def clean(self):
+        if self.venue_id and self.venue.maximum_capacity and self.capacity > self.venue.maximum_capacity:
+            raise ValidationError({"capacity": "Layout capacity cannot exceed the venue capacity."})
+
+
+class VenueSpaceLayoutCapacity(models.Model):
+    space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="layout_capacities")
+    layout_code = models.CharField(max_length=80)
+    capacity = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["space_id", "layout_code", "id"]
+        constraints = [models.UniqueConstraint(fields=["space", "layout_code"], name="venue_space_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_space_layout_capacity_positive")]
+
+    def clean(self):
+        if self.space_id and self.space.maximum_capacity and self.capacity > self.space.maximum_capacity:
+            raise ValidationError({"capacity": "Layout capacity cannot exceed the space capacity."})
+        if self.space_id and self.space.venue.maximum_capacity and self.capacity > self.space.venue.maximum_capacity:
+            raise ValidationError({"capacity": "Layout capacity cannot exceed the venue capacity."})
+
+
+class VenueHireRate(models.Model):
+    class Unit(models.TextChoices):
+        HOURLY = "HOURLY", "Hourly"
+        DAILY = "DAILY", "Daily"
+        SESSION = "SESSION", "Session"
+        EVENT = "EVENT", "Event"
+        OTHER = "OTHER", "Other"
+
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="hire_rates")
+    name = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency_code = models.CharField(max_length=3, default="GBP")
+    unit = models.CharField(max_length=12, choices=Unit.choices, default=Unit.EVENT)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "name", "id"]
+        constraints = [models.UniqueConstraint(fields=["venue", "name", "unit"], name="venue_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__gte=0), name="venue_hire_rate_nonnegative")]
+
+
+class VenueSpaceHireRate(models.Model):
+    space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="hire_rates")
+    name = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency_code = models.CharField(max_length=3, default="GBP")
+    unit = models.CharField(max_length=12, choices=VenueHireRate.Unit.choices, default=VenueHireRate.Unit.EVENT)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["space_id", "name", "id"]
+        constraints = [models.UniqueConstraint(fields=["space", "name", "unit"], name="venue_space_hire_rate_unique"), models.CheckConstraint(condition=Q(amount__gte=0), name="venue_space_hire_rate_nonnegative")]
+
+
+class FacilityDefinition(models.Model):
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=140, unique=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+
+
+class VenueFacility(models.Model):
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="facilities")
+    facility = models.ForeignKey(FacilityDefinition, on_delete=models.PROTECT, related_name="venue_assignments")
+    notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "facility_id", "id"]
+        constraints = [models.UniqueConstraint(fields=["venue", "facility"], name="venue_facility_unique")]
+
+
+class VenueSpaceFacility(models.Model):
+    space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="facilities")
+    facility = models.ForeignKey(FacilityDefinition, on_delete=models.PROTECT, related_name="space_assignments")
+    notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["space_id", "facility_id", "id"]
+        constraints = [models.UniqueConstraint(fields=["space", "facility"], name="venue_space_facility_unique")]
+
+
+class VenueContact(models.Model):
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="contacts")
+    name = models.CharField(max_length=255)
+    role = models.CharField(max_length=120, blank=True)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=80, blank=True)
+    notes = models.TextField(blank=True)
+    is_primary = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "name", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["venue", "name", "email"], name="venue_contact_identity_unique"),
+            models.UniqueConstraint(fields=["venue"], condition=Q(is_primary=True, is_active=True), name="venue_contact_active_primary_unique"),
+        ]
+
+
+class VenuePhoto(models.Model):
+    venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="photos")
+    storage_object_key = models.CharField(max_length=500)
+    original_filename = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=120, blank=True)
+    title = models.CharField(max_length=255, blank=True)
+    alt_text = models.CharField(max_length=255, blank=True)
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_photos_uploaded")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["venue_id", "display_order", "id"]
+
+
+class VenueSpacePhoto(models.Model):
+    space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="photos")
+    storage_object_key = models.CharField(max_length=500)
+    original_filename = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=120, blank=True)
+    title = models.CharField(max_length=255, blank=True)
+    alt_text = models.CharField(max_length=255, blank=True)
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_space_photos_uploaded")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["space_id", "display_order", "id"]
 
 
 class EventSeries(models.Model):
@@ -220,6 +492,9 @@ class EventSeries(models.Model):
     category = models.ForeignKey(EventCategory, on_delete=models.PROTECT, null=True, blank=True, related_name="series")
     tags = models.ManyToManyField(EventTag, blank=True, related_name="series")
     venue = models.ForeignKey(Venue, on_delete=models.PROTECT, null=True, blank=True, related_name="series")
+    venue_space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, null=True, blank=True, related_name="series")
+    location_source = models.CharField(max_length=32, choices=LOCATION_SOURCE_CHOICES, null=True, blank=True)
+    location_details = models.JSONField(default=dict, blank=True, editable=False)
     venue_snapshot = models.JSONField(default=dict, blank=True)
     format = models.CharField(max_length=20, choices=Event.Format.choices, default=Event.Format.IN_PERSON)
     online_platform = models.CharField(max_length=100, blank=True)
@@ -255,6 +530,14 @@ class EventSeries(models.Model):
             raise ValidationError({"default_duration_minutes": "Duration must be at least one minute."})
         if self.generation_mode == self.GenerationMode.ROLLING and not 1 <= self.rolling_horizon_days <= 366:
             raise ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
+        if self.venue_space_id and not self.venue_id:
+            raise ValidationError({"venue_space": "A space requires its parent venue."})
+        if self.venue_space_id and self.venue_id and self.venue_space.venue_id != self.venue_id:
+            raise ValidationError({"venue_space": "The selected space must belong to the selected venue."})
+        if self.location_source == LocationSource.REUSABLE_VENUE and not self.venue_id:
+            raise ValidationError({"location_source": "Reusable venue locations require a venue."})
+        if self.location_source == LocationSource.ONE_OFF_STRUCTURED and not self.location_details:
+            raise ValidationError({"location_details": "Structured locations require location details."})
         try:
             rule = json.loads(self.recurrence_rule)
         except (TypeError, ValueError, json.JSONDecodeError) as exc:

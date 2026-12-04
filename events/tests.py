@@ -13,7 +13,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, Venue
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueLayoutCapacity, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
@@ -38,6 +38,12 @@ class VenueSnapshotFoundationTests(TestCase):
         for serializer in (EventSerializer(instance=event, data={"venue_snapshot": {"name": "forged"}}, partial=True), EventSeriesSerializer(instance=series, data={"venue_snapshot": {"name": "forged"}}, partial=True)):
             self.assertFalse(serializer.is_valid())
             self.assertIn("venue_snapshot", serializer.errors)
+
+    def test_event_location_foundation_fields_remain_server_managed(self):
+        event = Event(name="Event", start_at=self.starts_at, timezone="Europe/London")
+        serializer = EventSerializer(instance=event, data={"location_source": LocationSource.ONLINE, "location_details": {"secret": "value"}}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        self.assertTrue("location_source" in serializer.errors or "location_details" in serializer.errors)
 
     def test_event_unrelated_and_unchanged_venue_updates_preserve_snapshot(self):
         event = create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
@@ -774,3 +780,51 @@ class EventAuthorizationEndpointTests(TestCase):
         superuser.is_superuser = True
         superuser.save(update_fields=["is_staff", "is_superuser"])
         self.assertEqual(self._client(superuser).get(f"/api/v1/events/{self.event.pk}/media/").status_code, 403)
+
+
+class Stage2VenueLocationFoundationTests(TestCase):
+    def test_venue_lifecycle_and_coordinates_are_compatible_and_paired(self):
+        venue = Venue.objects.create(name="Hall", is_active=False)
+        self.assertEqual(venue.lifecycle_state, "INACTIVE")
+        venue.latitude = 52.0
+        with self.assertRaises(ValidationError):
+            venue.full_clean()
+
+    def test_space_is_optional_and_capacity_is_independent_but_bounded(self):
+        venue = Venue.objects.create(name="Hall", maximum_capacity=100)
+        space = VenueSpace.objects.create(venue=venue, name="Room", maximum_capacity=40)
+        self.assertEqual(space.venue_id, venue.id)
+        layout = VenueSpaceLayoutCapacity(space=space, layout_code="THEATRE", capacity=50)
+        with self.assertRaises(ValidationError):
+            layout.full_clean()
+
+    def test_capacity_and_contact_constraints_are_source_defined(self):
+        venue = Venue.objects.create(name="Hall", maximum_capacity=100)
+        VenueLayoutCapacity.objects.create(venue=venue, layout_code="THEATRE", capacity=80)
+        FacilityDefinition.objects.create(name="WiFi", slug="wifi")
+        VenueContact.objects.create(venue=venue, name="A", email="a@example.com", is_primary=True)
+        with self.assertRaises(IntegrityError):
+            VenueContact.objects.create(venue=venue, name="B", email="b@example.com", is_primary=True)
+
+    def test_venue_and_space_permanent_deletion_is_blocked(self):
+        venue = Venue.objects.create(name="Hall")
+        space = VenueSpace.objects.create(venue=venue, name="Room")
+        with self.assertRaises(PermissionDenied):
+            venue.delete()
+        with self.assertRaises(PermissionDenied):
+            space.delete()
+
+    def test_location_details_are_not_exposed_by_compatibility_readers(self):
+        venue = Venue.objects.create(name="Hall")
+        space = VenueSpace.objects.create(venue=venue, name="Room")
+        event = Event(name="Event", start_at=timezone.now(), timezone="Europe/London", venue=venue, venue_space=space, location_details={"secret": "value"})
+        data = EventSerializer(event).data
+        self.assertEqual(data["venue_space_name"], "Room")
+        self.assertNotIn("location_details", data)
+        self.assertIn("location_name", data)
+
+    def test_inactive_space_cannot_be_newly_assigned(self):
+        venue = Venue.objects.create(name="Hall")
+        space = VenueSpace.objects.create(venue=venue, name="Room", is_active=False)
+        with self.assertRaises(ValidationError):
+            create_event(actor=None, name="Event", start_at=timezone.now(), timezone="Europe/London", venue=venue, venue_space=space)
