@@ -207,6 +207,15 @@ class CapabilityDefinition(models.Model):
     EVENTS_SERIES_MANAGE = "EVENTS_SERIES_MANAGE"
     EVENTS_MEDIA_MANAGE = "EVENTS_MEDIA_MANAGE"
     EVENTS_VENUE_MANAGE = "EVENTS_VENUE_MANAGE"
+    EVENTS_VENUE_OPERATIONS_READ = "EVENTS_VENUE_OPERATIONS_READ"
+    EVENTS_VENUE_OPERATIONS_MANAGE = "EVENTS_VENUE_OPERATIONS_MANAGE"
+    EVENTS_VENUE_CONTACT_READ = "EVENTS_VENUE_CONTACT_READ"
+    EVENTS_VENUE_CONTACT_MANAGE = "EVENTS_VENUE_CONTACT_MANAGE"
+    EVENTS_LOCATION_RESTRICTED_READ = "EVENTS_LOCATION_RESTRICTED_READ"
+    EVENTS_LOCATION_RESTRICTED_MANAGE = "EVENTS_LOCATION_RESTRICTED_MANAGE"
+    EVENTS_LOCATION_SNAPSHOT_REFRESH = "EVENTS_LOCATION_SNAPSHOT_REFRESH"
+    EVENTS_VENUE_ARCHIVE = "EVENTS_VENUE_ARCHIVE"
+    EVENTS_VENUE_RESTORE = "EVENTS_VENUE_RESTORE"
     EVENTS_ONLINE_ACCESS_READ = "EVENTS_ONLINE_ACCESS_READ"
     EVENTS_TAXONOMY_MANAGE = "EVENTS_TAXONOMY_MANAGE"
     EVENTS_PUBLISH = "EVENTS_PUBLISH"
@@ -229,6 +238,15 @@ class CapabilityDefinition(models.Model):
         (EVENTS_SERIES_MANAGE, "Events series management", "Create and manage recurring event series."),
         (EVENTS_MEDIA_MANAGE, "Events media management", "Manage event and series media."),
         (EVENTS_VENUE_MANAGE, "Events venue management", "Manage reusable venues and snapshots."),
+        (EVENTS_VENUE_OPERATIONS_READ, "Events venue operations read", "Read permitted venue and space operational information."),
+        (EVENTS_VENUE_OPERATIONS_MANAGE, "Events venue operations management", "Manage permitted venue and space operational information."),
+        (EVENTS_VENUE_CONTACT_READ, "Events venue contact read", "Read permitted venue contact information."),
+        (EVENTS_VENUE_CONTACT_MANAGE, "Events venue contact management", "Manage venue contact information."),
+        (EVENTS_LOCATION_RESTRICTED_READ, "Events restricted location read", "Read restricted arrival and location information."),
+        (EVENTS_LOCATION_RESTRICTED_MANAGE, "Events restricted location management", "Manage restricted arrival and location information."),
+        (EVENTS_LOCATION_SNAPSHOT_REFRESH, "Events location snapshot refresh", "Refresh eligible historical Event and Series location snapshots."),
+        (EVENTS_VENUE_ARCHIVE, "Events venue archive", "Archive eligible venues and spaces."),
+        (EVENTS_VENUE_RESTORE, "Events venue restore", "Restore archived venues and spaces to inactive state."),
         (EVENTS_ONLINE_ACCESS_READ, "Events online access read", "Read protected online joining information."),
         (EVENTS_TAXONOMY_MANAGE, "Events taxonomy management", "Manage event categories and tags."),
         (EVENTS_PUBLISH, "Events publish", "Publish and unpublish event content."),

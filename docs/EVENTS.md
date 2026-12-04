@@ -16,6 +16,40 @@ capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
 
+## Venue and location foundation — Stage 1
+
+**Implemented in the current working tree; runtime and migration verification
+are pending.** Stage 1 establishes the compatibility and security foundation
+for future venue/location work without adding the Stage 2 structured-location
+schema.
+
+- `Event.venue_snapshot` and `EventSeries.venue_snapshot` are server-owned.
+  Explicit client submissions are rejected, and create/replacement flows derive
+  snapshots from the selected Venue on the server.
+- Editing unrelated fields, or submitting the same Venue ID again, does not
+  refresh a snapshot. An explicit Venue replacement does refresh it. Existing
+  snapshots remain historical values when a Venue is later edited.
+- `events.location_contract.LocationSource` defines the non-persistent,
+  compatibility-safe vocabulary `ONLINE`, `REUSABLE_VENUE`,
+  `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED`. Persistence and structured
+  one-off location fields remain deferred to Stage 2.
+- The additive capability foundation defines venue operations, venue contact,
+  restricted location, snapshot refresh, venue archive, and venue restore
+  capabilities. Manager defaults receive operational/contact/restricted
+  management capabilities; Admin defaults receive all Stage 1 venue/location
+  capabilities. Viewer defaults are unchanged.
+- Ordinary Venue permanent deletion is disabled in Django Admin, including
+  bulk-delete hooks. There is no Venue delete API route. Event deletion rules
+  are unchanged.
+
+Focused serializer, service, compatibility, and Admin regression tests are
+written in `events/tests.py`, but are intentionally **not executed** in this
+stage. The capability migration is definition-only in this worktree and has
+not been applied to a database. Publication-worker recovery/lease work and
+media MIME/locking hardening remain outstanding later-stage work. The generic
+Django-superuser capability bypass is explicitly outside Stage 1 and remains
+deferred; this stage introduces no new bypass.
+
 ## Implemented API foundation
 
 The Django `events` app currently contains:

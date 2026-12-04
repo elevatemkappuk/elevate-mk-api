@@ -246,6 +246,15 @@ class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     list_filter = ("is_active", "country_code")
     search_fields = ("name", "town", "postcode")
 
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def delete_model(self, request, obj):
+        raise PermissionDenied("Venues cannot be permanently deleted; archive support is provided in a later stage.")
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Venues cannot be permanently deleted; archive support is provided in a later stage.")
+
 
 @admin.register(EventMedia)
 class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):

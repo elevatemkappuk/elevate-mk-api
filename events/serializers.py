@@ -3,6 +3,7 @@ import json
 from rest_framework import serializers
 
 from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
+from events.location_contract import SERVER_MANAGED_LOCATION_FIELDS
 from events.services import sanitize_description_html
 
 
@@ -82,6 +83,9 @@ class EventSerializer(serializers.ModelSerializer):
         return sanitize_description_html(value)
 
     def validate(self, attrs):
+        if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):
+            field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data)))
+            raise serializers.ValidationError({field: "This field is server-managed."})
         request = self.context.get("request")
         if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
             from staff_access.models import CapabilityDefinition
@@ -114,12 +118,15 @@ class EventSeriesSerializer(serializers.ModelSerializer):
     class Meta:
         model = EventSeries
         fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
-        read_only_fields = ["id", "public_id", "created_at", "updated_at"]
+        read_only_fields = ["id", "public_id", "venue_snapshot", "created_at", "updated_at"]
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
 
     def validate(self, attrs):
+        if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):
+            field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data)))
+            raise serializers.ValidationError({field: "This field is server-managed."})
         request = self.context.get("request")
         if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
             from staff_access.models import CapabilityDefinition

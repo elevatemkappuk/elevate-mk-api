@@ -169,6 +169,44 @@ Currently implemented:
 - Internal Notes are restricted to `CRM_ADMIN` and `CRM_MANAGER`
 - `CRM_VIEWER` has no Internal Notes read or write access
 
+### Events venue/location capability foundation — Stage 1
+
+The API now defines these additive capability codes:
+
+- `EVENTS_VENUE_OPERATIONS_READ` / `EVENTS_VENUE_OPERATIONS_MANAGE`
+- `EVENTS_VENUE_CONTACT_READ` / `EVENTS_VENUE_CONTACT_MANAGE`
+- `EVENTS_LOCATION_RESTRICTED_READ` / `EVENTS_LOCATION_RESTRICTED_MANAGE`
+- `EVENTS_LOCATION_SNAPSHOT_REFRESH`
+- `EVENTS_VENUE_ARCHIVE` / `EVENTS_VENUE_RESTORE`
+
+The capability-definition migration gives `CRM_MANAGER` the operations,
+contact, and restricted-location read/manage defaults. `CRM_ADMIN` receives all
+listed defaults. `CRM_VIEWER` receives none of these additions. The codes are
+included in the backend effective-access disclosure allowlist so the CRM can
+project them through the existing capability infrastructure.
+
+Stage 1 does not implement venue archive/restore endpoints, snapshot-refresh
+operations, structured one-off location persistence, or new privacy-contact
+fields. Those remain later-stage work and must add backend-authoritative
+resource scope, revocation, audit, and permission-aware exposure before use.
+
+Access-control acceptance status for this foundation:
+
+| Control | Status | Evidence / limitation |
+| --- | --- | --- |
+| Least privilege and deny by default | Implemented | Additive codes are seeded only to approved Manager/Admin defaults; no Viewer defaults. Runtime migration/evaluator execution is unverified. |
+| Backend-authoritative enforcement | Implemented | Capability definitions/defaults and disclosure allowlist are server-side. No client capability claims are trusted. |
+| Ownership/resource scope | Not applicable | Stage 1 adds capability vocabulary only; no new venue/location mutation endpoint is exposed. |
+| Horizontal/vertical escalation protection | Implemented / runtime Unverified | No new bypass is introduced; existing authorization evaluation remains the boundary. Regression execution is deferred. |
+| Revocation | Implemented / runtime Unverified | Existing capability evaluator remains authoritative and request-time; no new cached grant path is added. |
+| Security-sensitive failure logging | Not applicable | No new protected mutation/read endpoint is introduced in Stage 1. |
+| Privileged-operation auditing | Not applicable | No snapshot-refresh/archive/restore operation is implemented yet. |
+| Permission-aware data exposure | Implemented / runtime Unverified | New codes are exposed only through the existing allowlisted effective-access projection. |
+| Functional authorization regression coverage | Implemented / execution Unverified | Existing Staff Access expectations are updated; tests are written but not run under Stage 1 approval. |
+
+The generic Django-superuser capability-evaluator bypass remains a separately
+deferred prior finding and is not remediated by this Stage 1 change.
+
 ## Person Audit History Visibility
 Current backend rule:
 

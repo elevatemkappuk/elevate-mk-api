@@ -21,6 +21,7 @@ from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
+from events.location_contract import LOCATION_AUDIT_REDACTED_FIELDS, SERVER_MANAGED_LOCATION_FIELDS
 
 
 ALLOWED_RICH_TEXT_TAGS = {"p", "br", "strong", "em", "ul", "ol", "li", "a", "h2", "h3", "blockquote"}
@@ -105,7 +106,10 @@ def create_event(*, actor, **values):
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if values.get("venue") is not None and not values.get("venue_snapshot"):
+    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
+        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
+        raise ValidationError({field: "This field is server-managed."})
+    if values.get("venue") is not None:
         values["venue_snapshot"] = values["venue"].snapshot()
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
@@ -128,15 +132,20 @@ def update_event(*, event, actor, **values):
     tags = values.pop("tags", None)
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
+    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
+        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
+        raise ValidationError({field: "This field is server-managed."})
     values["updated_by"] = actor
-    if "venue" in values:
+    venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
+    if venue_changed:
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
             continue
         if hasattr(event, key) and getattr(event, key) != value:
-            changed[key] = {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
+            if key not in LOCATION_AUDIT_REDACTED_FIELDS:
+                changed[key] = {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
             setattr(event, key, value)
     event.full_clean()
     event.save()
@@ -160,7 +169,10 @@ def create_event_series(*, actor, **values):
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if values.get("venue") is not None and not values.get("venue_snapshot"):
+    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
+        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
+        raise ValidationError({field: "This field is server-managed."})
+    if values.get("venue") is not None:
         values["venue_snapshot"] = values["venue"].snapshot()
     series = EventSeries(**values)
     series.full_clean()
@@ -182,14 +194,18 @@ def update_event_series(*, series, actor, **values):
     tags = values.pop("tags", None)
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
-    if "venue" in values:
+    if "venue_snapshot" in values:
+        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    venue_changed = "venue" in values and (series.venue_id != getattr(values["venue"], "pk", None))
+    if venue_changed:
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
             continue
         if hasattr(series, key) and getattr(series, key) != value:
-            changed[key] = {"from": _audit_value(getattr(series, key)), "to": _audit_value(value)}
+            if key not in LOCATION_AUDIT_REDACTED_FIELDS:
+                changed[key] = {"from": _audit_value(getattr(series, key)), "to": _audit_value(value)}
             setattr(series, key, value)
     series.updated_by = actor
     series.full_clean()
@@ -288,6 +304,7 @@ def remove_series_exclusion(*, series, occurrence_key):
 @transaction.atomic
 def apply_series_future_update(*, series, actor, from_occurrence_key, changes, include_customized=False):
     series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    previous_venue_id = series.venue_id
     boundary = parse_datetime(str(from_occurrence_key))
     if boundary is None or timezone.is_naive(boundary):
         raise ValidationError({"from_occurrence_key": "The start occurrence must be a timezone-aware ISO datetime."})
@@ -333,7 +350,7 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
         "venue": "venue", "category": "category",
     }
     event_values = {event_key: normalized[series_key] for series_key, event_key in event_fields.items() if series_key in normalized}
-    if "venue" in event_values:
+    if "venue" in event_values and previous_venue_id != getattr(event_values["venue"], "pk", None):
         event_values["venue_snapshot"] = normalized["venue"].snapshot() if normalized["venue"] is not None else {}
     updated_ids = []
     events = series.events.select_for_update().filter(start_at__gte=boundary)

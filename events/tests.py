@@ -6,21 +6,92 @@ from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedFile, TemporaryUploadedFile
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, Venue
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event, update_media
-from events.admin import EventMediaAdmin, EventMediaAdminForm
+from events.services import create_event, create_event_series, update_event, update_event_series
+from events.serializers import EventSerializer, EventSeriesSerializer
+from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
 from django.contrib import admin as django_admin
 from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
 from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
+from events.location_contract import LocationSource
+
+
+class VenueSnapshotFoundationTests(TestCase):
+    def setUp(self):
+        self.starts_at = timezone.now()
+        self.venue = Venue.objects.create(name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes", postcode="MK1 1AA")
+        self.other_venue = Venue.objects.create(name="Gallery", address_line_1="2 High Street", town="Milton Keynes", postcode="MK2 2BB")
+
+    def test_event_and_series_serializers_reject_client_snapshots(self):
+        event = Event(name="Event", start_at=self.starts_at, timezone="Europe/London")
+        series = EventSeries(title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}')
+        for serializer in (EventSerializer(instance=event, data={"venue_snapshot": {"name": "forged"}}, partial=True), EventSeriesSerializer(instance=series, data={"venue_snapshot": {"name": "forged"}}, partial=True)):
+            self.assertFalse(serializer.is_valid())
+            self.assertIn("venue_snapshot", serializer.errors)
+
+    def test_event_unrelated_and_unchanged_venue_updates_preserve_snapshot(self):
+        event = create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
+        original = event.venue_snapshot
+        self.venue.name = "Renamed Civic Hall"
+        self.venue.save(update_fields=["name"])
+        update_event(event=event, actor=None, short_description="Updated")
+        update_event(event=event, actor=None, venue=self.venue)
+        event.refresh_from_db()
+        self.assertEqual(event.venue_snapshot, original)
+
+    def test_event_explicit_venue_replacement_refreshes_snapshot(self):
+        event = create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
+        update_event(event=event, actor=None, venue=self.other_venue)
+        event.refresh_from_db()
+        self.assertEqual(event.venue_snapshot["name"], self.other_venue.name)
+        latest = AuditEvent.objects.filter(entity_type="Event", entity_id=event.pk, action=AuditEvent.Action.EVENT_UPDATED).latest("id")
+        self.assertNotIn("venue_snapshot", latest.changes)
+
+    def test_series_unrelated_and_unchanged_venue_updates_preserve_snapshot(self):
+        series = create_event_series(actor=None, title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING, venue=self.venue)
+        original = series.venue_snapshot
+        self.venue.name = "Renamed Civic Hall"
+        self.venue.save(update_fields=["name"])
+        update_event_series(series=series, actor=None, short_description="Updated")
+        update_event_series(series=series, actor=None, venue=self.venue)
+        series.refresh_from_db()
+        self.assertEqual(series.venue_snapshot, original)
+
+    def test_series_explicit_venue_replacement_refreshes_snapshot(self):
+        series = create_event_series(actor=None, title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING, venue=self.venue)
+        update_event_series(series=series, actor=None, venue=self.other_venue)
+        series.refresh_from_db()
+        self.assertEqual(series.venue_snapshot["name"], self.other_venue.name)
+
+    def test_legacy_location_name_remains_available(self):
+        event = Event.objects.create(name="Legacy location", start_at=self.starts_at, timezone="Europe/London", location_name="One-off room")
+        self.assertEqual(EventSerializer(event).data["location_name"], "One-off room")
+        self.assertEqual(LocationSource.VALUES, {"ONLINE", "REUSABLE_VENUE", "ONE_OFF_STRUCTURED", "LEGACY_UNSTRUCTURED"})
+
+    def test_service_paths_reject_client_snapshot_overrides(self):
+        with self.assertRaises(ValidationError):
+            create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue_snapshot={"name": "forged"})
+        with self.assertRaises(ValidationError):
+            create_event_series(actor=None, title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING, venue_snapshot={"name": "forged"})
+
+    def test_venue_admin_disables_permanent_delete_paths(self):
+        venue_admin = VenueAdmin(Venue, django_admin.site)
+        request = RequestFactory().get("/admin/events/venue/")
+        self.assertFalse(venue_admin.has_delete_permission(request, self.venue))
+        with self.assertRaises(PermissionDenied):
+            venue_admin.delete_model(request, self.venue)
+        with self.assertRaises(PermissionDenied):
+            venue_admin.delete_queryset(request, Venue.objects.filter(pk=self.venue.pk))
 
 
 class EventsDomainTests(TestCase):
