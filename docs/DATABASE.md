@@ -298,6 +298,10 @@ production, staging, deployment or cross-repository runtime behavior.
   the local test database was preserved.
 - **Deployment-unverified:** production, staging, deployment behavior, and
   live migration safety remain unverified.
+- **Stage 2A local migration verification:** the authorized local PostgreSQL
+  database was confirmed as `elevate` on `localhost:5432`; the approved
+  catalogue migrations were applied successfully after a verified local
+  backup. No staging or production database was accessed.
 - **Historical runtime evidence (superseded):** the final 21-test governance suite passed in
   166.170 seconds; the combined focused run of governance, capability
   foundation, and final CRM-admin concurrency tests passed 35 tests in
@@ -430,7 +434,8 @@ Key relational and database integrity rules defined by the models/migrations:
 
 ### Catalogue foundation migration 0009
 
-**Implemented / source-inspected; not applied to any operational database.**
+**Implemented / applied and verified on the authorized local development
+database; not applied to staging or production.**
 Migration `events.0009_catalogue_foundation` depends on
 `events.0008_stage5_venue_photo_security_and_ordering` and:
 
@@ -463,6 +468,16 @@ Migration `events.0010_catalogue_initialization_audit` records one idempotent
 actorless system event after the foundation migration, using actual execution
 time and resulting row counts. It does not fabricate a staff actor or historical
 user action.
+
+Stage 2A verification confirmed the local preflight conditions before execution:
+both legacy layout-capacity tables were empty, facility and assignment tables
+contained no rows, and no normalized facility-name/category or assignment-pair
+conflicts existed. A secure local PostgreSQL custom-format backup was created
+and verified readable before migration execution. The four approved migrations
+completed successfully, and the post-migration catalogue contains four active
+categories, 23 active facility definitions and nine active layout types. The
+initialization audit event has no actor, uses the actual migration timestamp,
+and exists exactly once. No automated tests were executed.
 
 ### Operational database impact
 

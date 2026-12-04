@@ -50,7 +50,8 @@ source.
 
 ### Venue catalogue foundation
 
-**Implemented / source-inspected; migration and automated tests not executed.**
+**Implemented / applied and verified on the authorized local development database;
+automated tests were not executed.**
 The Events bounded context now contains protected `FacilityCategory` and
 `LayoutType` catalogues. Facility definitions use normalized backend-owned
 name keys and optional category relationships. Layout capacity assignments use
@@ -58,7 +59,7 @@ required layout-type references, positive-capacity validation, unique
 parent/layout-type pairs and soft removal. Existing `layout_code` API fields
 remain compatibility projections of the backend-owned layout slug.
 
-Migration `events.0009_catalogue_foundation` is an unexecuted guarded schema
+Migration `events.0009_catalogue_foundation` is an irreversible guarded schema
 transition. It
 fails safely if either legacy layout table contains records, preserves
 existing facility category text where unambiguous, and seeds only missing
@@ -83,6 +84,13 @@ explicit reactivation. Impact responses expose authorized aggregate counts only.
 Bulk assignment uses a read-only owner-scoped impact preview and state-bound
 impact token; the mutation requires that token, an explicit confirmation and a
 reason, then recomputes the token under the owner lock before committing.
+
+Stage 2A local verification applied `audit.0032_alter_auditevent_action`,
+`events.0009_catalogue_foundation`,
+`events.0010_catalogue_initialization_audit`, and
+`staff_access.0015_events_catalogue_capabilities` successfully. The local
+database contained four active categories, 23 active facility definitions and
+nine active layout types after initialization, with no generated assignments.
 
 ## Prerequisite hardening
 
