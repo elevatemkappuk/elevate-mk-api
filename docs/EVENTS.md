@@ -632,3 +632,21 @@ operational validation step.
 The source implementation is present in the API working tree and remains unapplied and unexecuted. Venue and VenueSpace photographs are independently owned, soft-removed, and stored under opaque per-owner namespaces. Uploads are server-decoded with Pillow, limited to JPEG, PNG, or WebP, bounded by size and dimensions, EXIF-transposed, and re-encoded without source metadata. API projections exclude storage keys, original filenames, uploader identities, and provider details.
 
 Parent-scoped routes cover list/create, detail update/soft removal, protected access, local preview, and gallery reorder for both Venues and nested Spaces. CRM reads require `EVENTS_READ` plus `EVENTS_VENUE_OPERATIONS_READ`; CRM writes require `EVENTS_VENUE_MANAGE` plus `EVENTS_VENUE_OPERATIONS_MANAGE`. Venue, Space, capacity, rate, facility, contact, and photo Admin registrations use the existing domain services and data-integrity validation. Django Admin remains trusted and uses standard Admin authentication and model permissions; CRM capability gates do not apply to Admin. Permanent deletion remains disabled. The additive photo-security migration backfills opaque namespaces per row, normalizes gallery order, and adds ordering constraints; it has not been executed. Dedicated Admin workflows for freshness, snapshot refresh, bulk refresh, recurrence recovery, and publication recovery remain deferred.
+
+Photograph listing accepts optional `status=active`, `status=inactive`, or
+`status=all` query values for both Venue and nested Space collections. Omitted
+status remains active-only for compatibility; invalid values return `400`.
+Inactive rows expose only the safe photograph projection and do not grant
+protected binary access. Reactivation uses the existing detail `PATCH`
+contract, and a replacement multipart `file` is required when the stored
+object has been cleaned up. Owner scoping, capabilities, archived-record
+restrictions, cover uniqueness, gallery ordering and audit history remain
+service-enforced.
+
+The current Event and Event Series location contract supports `ONLINE`,
+`REUSABLE_VENUE`, `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED` sources,
+optional Venue Spaces, server-managed snapshots, navigation, freshness,
+controlled preview/apply refresh, atomic bulk refresh, future-series updates,
+recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
+never client-writable; response projection remains capability-aware and legacy
+free-text records remain readable through compatibility readers.

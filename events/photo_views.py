@@ -2,6 +2,7 @@ from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.urls import reverse
 from rest_framework import permissions, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -44,6 +45,7 @@ class VenuePhotoBaseView(APIView):
 
 class VenuePhotoListCreateView(VenuePhotoBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+    photo_statuses = {"active", "inactive", "all"}
 
     def get(self, request, venue_pk, space_pk=None):
         if not (self._read(request)):
@@ -52,7 +54,13 @@ class VenuePhotoListCreateView(VenuePhotoBaseView):
             owner = self.owner({"venue_pk": venue_pk, "space_pk": space_pk})
         except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
             raise Http404
-        return Response([photo_response(photo) for photo in self.model().objects.filter(**{self.owner_field(): owner.pk}, is_active=True)])
+        photo_status = request.query_params.get("status", "active").lower()
+        if photo_status not in self.photo_statuses:
+            raise ValidationError({"status": "Use one of: active, inactive, all."})
+        queryset = self.model().objects.filter(**{self.owner_field(): owner.pk})
+        if photo_status != "all":
+            queryset = queryset.filter(is_active=photo_status == "active")
+        return Response([photo_response(photo) for photo in queryset.order_by("-is_cover", "display_order", "id")])
 
     def post(self, request, venue_pk, space_pk=None):
         if not self._manage(request):
