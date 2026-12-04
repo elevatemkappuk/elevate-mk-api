@@ -357,6 +357,24 @@ def upsert_space_layout(*, space, actor, request=None, layout_code, capacity):
     return layout
 
 
+@transaction.atomic
+def remove_venue_layout(*, layout, actor, request=None):
+    _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
+    locked = _require_nonarchived_venue_for_write(layout.venue)
+    layout = VenueLayoutCapacity.objects.select_for_update().get(pk=layout.pk, venue_id=locked.pk)
+    layout.delete()
+    _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_REMOVED", fields={"layout_code"})
+
+
+@transaction.atomic
+def remove_space_layout(*, layout, actor, request=None):
+    _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
+    _, locked = _lock_nonarchived_space_for_write(layout.space)
+    layout = VenueSpaceLayoutCapacity.objects.select_for_update().get(pk=layout.pk, space_id=locked.pk)
+    layout.delete()
+    _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_REMOVED", fields={"layout_code"})
+
+
 def _validate_rate(values):
     currency = str(values.get("currency_code", "GBP")).upper()
     if currency not in ISO_4217_CURRENCY_CODES:
@@ -434,10 +452,11 @@ def assign_facility(*, owner, facility, actor, request=None, space=False, notes=
     else:
         owner = _require_nonarchived_venue_for_write(owner)
     facility = FacilityDefinition.objects.select_for_update().get(pk=facility.pk)
-    if not facility.is_active:
-        raise ValidationError({"facility": "Inactive facility definitions cannot be newly assigned."})
     model = VenueSpaceFacility if space else VenueFacility
     field = "space" if space else "venue"
+    existing = model.objects.filter(**{field: owner, "facility": facility}).first()
+    if not facility.is_active and existing is None:
+        raise ValidationError({"facility": "Inactive facility definitions cannot be newly assigned."})
     assignment, created = model.objects.get_or_create(**{field: owner, "facility": facility}, defaults={"notes": notes, "is_active": is_active})
     if not created:
         assignment.notes = notes

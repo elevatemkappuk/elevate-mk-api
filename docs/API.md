@@ -3370,17 +3370,21 @@ POST       /venues/{venue_id}/spaces/{space_id}/lifecycle/
 GET        /venues/{venue_id}/spaces/{space_id}/dependencies/
 GET        /venues/{venue_id}/spaces/{space_id}/activity/
 GET, POST  /venues/{venue_id}/layouts/
+PATCH, DELETE /venues/{venue_id}/layouts/{layout_id}/
 GET, POST  /venues/{venue_id}/spaces/{space_id}/layouts/
+PATCH, DELETE /venues/{venue_id}/spaces/{space_id}/layouts/{layout_id}/
 GET, POST  /venues/{venue_id}/rates/
-GET,PATCH,DELETE /venues/{venue_id}/rates/{rate_id}/
+GET,PATCH /venues/{venue_id}/rates/{rate_id}/
 GET, POST  /venues/{venue_id}/spaces/{space_id}/rates/
-GET,PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/rates/{rate_id}/
+GET,PATCH /venues/{venue_id}/spaces/{space_id}/rates/{rate_id}/
 GET, POST  /venues/{venue_id}/facilities/
+PATCH,DELETE /venues/{venue_id}/facilities/{assignment_id}/
 GET, POST  /venues/{venue_id}/spaces/{space_id}/facilities/
+PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/facilities/{assignment_id}/
 GET, POST  /venues/{venue_id}/contacts/
-GET,PATCH,DELETE /venues/{venue_id}/contacts/{contact_id}/
+GET,PATCH /venues/{venue_id}/contacts/{contact_id}/
 GET, POST  /facilities/
-GET,PATCH,DELETE /facilities/{facility_id}/
+GET,PATCH /facilities/{facility_id}/
 GET, POST  /venues/{venue_id}/photos/
 PATCH,DELETE /venues/{venue_id}/photos/{photo_id}/
 POST       /venues/{venue_id}/photos/reorder/
