@@ -301,6 +301,14 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/event-categories/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
 | `GET` / `POST` | `/api/v1/event-tags/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
 | `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` | `/api/v1/events/{id}/location/navigation/` | `EVENTS_READ`; snapshot-based HTTPS Google Maps destination |
+| `GET` | `/api/v1/events/{id}/location/freshness/` | `EVENTS_READ` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; protected difference indicator |
+| `POST` | `/api/v1/events/{id}/location-refresh/{preview|apply}/` | `EVENTS_EDIT` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; apply binds `expected_candidate_revision` |
+| `GET` | `/api/v1/event-series/{id}/location/navigation/` | `EVENTS_READ`; snapshot-based HTTPS Google Maps destination |
+| `GET` | `/api/v1/event-series/{id}/location/freshness/` | `EVENTS_READ` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; protected difference indicator |
+| `POST` | `/api/v1/event-series/{id}/location-refresh/{preview|apply}/` | `EVENTS_SERIES_MANAGE` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; apply binds `expected_candidate_revision` |
+| `POST` | `/api/v1/event-series/{id}/recovery/{preview|apply}/` | `EVENTS_SERIES_MANAGE`; explicit recurrence recovery |
+| `POST` | `/api/v1/location-refresh/{events|event-series}/bulk/` | Explicit selected records; atomic refresh |
 | `GET` / `POST` | `/api/v1/venues/duplicates/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/venues/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `POST` | `/api/v1/venues/{id}/lifecycle/` | Archive/restore capability; reason and confirmation required |

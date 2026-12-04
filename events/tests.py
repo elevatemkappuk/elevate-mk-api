@@ -14,9 +14,9 @@ from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
-from events.services import create_event, create_event_series, update_event, update_event_series
+from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
 from django.contrib import admin as django_admin
@@ -944,3 +944,36 @@ class Stage3VenueOperationalFoundationTests(TestCase):
         mapping_index = next(index for index, operation in enumerate(migration.Migration.operations) if getattr(operation, "code", None) == migration.map_venue_lifecycle)
         constraint_index = operation_names.index("venue_lifecycle_active_consistent")
         self.assertLess(mapping_index, constraint_index)
+
+    def test_reusable_location_snapshot_is_schema_versioned_and_not_refreshed_by_unrelated_edit(self):
+        venue = Venue.objects.create(name="Hall", address_line_1="1 Main Street", town="Milton Keynes", postcode="MK1 1AA", country_code="GB")
+        event = create_event(actor=None, name="Event", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", venue=venue)
+        captured = event.venue_snapshot["captured_at"]
+        update_event(event=event, actor=None, short_description="Unrelated")
+        event.refresh_from_db()
+        self.assertEqual(event.venue_snapshot["captured_at"], captured)
+        self.assertEqual(event.venue_snapshot["schema_version"], 1)
+        self.assertTrue(location_navigation_payload(event)["url"].startswith("https://www.google.com/maps/"))
+
+    def test_one_off_defaults_country_and_incomplete_physical_location_cannot_publish(self):
+        event = create_event(actor=None, name="One off", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", location_source=LocationSource.ONE_OFF_STRUCTURED, location_details={"town": "Milton Keynes"})
+        self.assertEqual(event.location_details["country_code"], "GB")
+        with self.assertRaises(ValidationError):
+            transition_event(event=event, actor=None, transition="publish")
+
+    def test_snapshot_preserves_custom_display_and_space_instruction_overrides(self):
+        venue = Venue.objects.create(name="Hall", address_line_1="1 Main Street", town="Milton Keynes", postcode="MK1 1AA", country_code="GB", accessibility_information="Venue access")
+        space = VenueSpace.objects.create(venue=venue, name="Room", accessibility_information="Room access", arrival_instructions="Room arrival")
+        snapshot = _capture_location_snapshot(source=LocationSource.REUSABLE_VENUE, venue=venue, space=space, details={"display_name": "Private room", "arrival_instructions": "Use side entrance"}, display_name="Private room")
+        self.assertEqual(snapshot["display_name"], "Private room")
+        self.assertEqual(snapshot["accessibility_information"], "Room access")
+        self.assertEqual(snapshot["arrival_instructions"], "Use side entrance")
+        self.assertEqual(snapshot["venue"]["id"], venue.pk)
+        self.assertEqual(snapshot["space"]["id"], space.pk)
+
+    def test_recovery_state_is_durable_and_source_revision_is_not_timestamp_delimiter(self):
+        series = EventSeries.objects.create(title="Series", timezone="Europe/London", first_start_at=timezone.now() + timedelta(days=2), recurrence_rule='{"frequency":"WEEKLY"}')
+        recovery = EventSeriesRecovery.objects.create(series=series, reason_code="VENUE_UNAVAILABLE")
+        self.assertEqual(recovery.status, EventSeriesRecovery.Status.REQUIRED)
+        snapshot = _capture_location_snapshot(source=LocationSource.ONE_OFF_STRUCTURED, details={"town": "Milton Keynes", "country_code": "GB"})
+        self.assertEqual(len(snapshot["revision"]), 64)

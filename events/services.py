@@ -3,6 +3,7 @@ import calendar
 import hashlib
 import json
 import uuid
+from decimal import Decimal
 from datetime import datetime, timedelta
 from html import escape
 from html.parser import HTMLParser
@@ -20,12 +21,16 @@ from django.utils.text import slugify
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
     SERVER_MANAGED_LOCATION_FIELDS,
     redact_location_audit_payload,
+    project_location_snapshot,
 )
+from events.location_contract import LocationSource, RESTRICTED_LOCATION_FIELDS, SNAPSHOT_SCHEMA_VERSION, STRUCTURED_LOCATION_FIELDS
+from staff_access.models import CapabilityDefinition
+from staff_access.permissions import user_has_capability
 
 
 ALLOWED_RICH_TEXT_TAGS = {"p", "br", "strong", "em", "ul", "ol", "li", "a", "h2", "h3", "blockquote"}
@@ -97,6 +102,143 @@ def _audit(*, action, event, actor, changes=None):
     )
 
 
+def _location_source(values, current=None):
+    if "location_source" in values:
+        return values["location_source"]
+    if values.get("format", getattr(current, "format", None)) == Event.Format.ONLINE:
+        return LocationSource.ONLINE
+    if current and current.location_source:
+        return current.location_source
+    if values.get("venue", getattr(current, "venue", None)) is not None:
+        return LocationSource.REUSABLE_VENUE
+    if values.get("location_name", getattr(current, "location_name", "")):
+        return LocationSource.LEGACY_UNSTRUCTURED
+    return None
+
+
+def _validate_location_details(details, *, actor, request=None, source):
+    details = dict(details or {})
+    unknown = set(details) - STRUCTURED_LOCATION_FIELDS
+    if unknown:
+        raise ValidationError({field: "Unsupported location detail." for field in sorted(unknown)})
+    if RESTRICTED_LOCATION_FIELDS.intersection(details) and not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE, request=request):
+        raise PermissionDenied("Restricted location management capability is required.")
+    if source != LocationSource.ONE_OFF_STRUCTURED and any(field in details for field in {"address_line_1", "address_line_2", "town", "region", "postcode", "country_code", "latitude", "longitude"}):
+        raise ValidationError({"location_details": "Structured address fields require ONE_OFF_STRUCTURED."})
+    country = details.get("country_code")
+    if source == LocationSource.ONE_OFF_STRUCTURED and country in (None, ""):
+        country = "GB"
+        details["country_code"] = country
+    if country is not None:
+        country = str(country).upper()
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            raise ValidationError({"country_code": "Country code must be a two-letter ISO code."})
+        details["country_code"] = country
+    latitude, longitude = details.get("latitude"), details.get("longitude")
+    if (latitude is None) != (longitude is None):
+        raise ValidationError({"latitude": "Latitude and longitude must be supplied together."})
+    if latitude is not None and not Decimal("-90") <= Decimal(str(latitude)) <= Decimal("90"):
+        raise ValidationError({"latitude": "Latitude must be between -90 and 90."})
+    if longitude is not None and not Decimal("-180") <= Decimal(str(longitude)) <= Decimal("180"):
+        raise ValidationError({"longitude": "Longitude must be between -180 and 180."})
+    return details
+
+
+def _capture_location_snapshot(*, source, venue=None, space=None, details=None, display_name=""):
+    details = dict(details or {})
+    revision_material = {
+        "source": source,
+        "venue_id": getattr(venue, "pk", None),
+        "venue_updated_at": str(getattr(venue, "updated_at", "")),
+        "space_id": getattr(space, "pk", None),
+        "space_updated_at": str(getattr(space, "updated_at", "")),
+        "details": details,
+        "display_name": display_name,
+    }
+    snapshot = {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "captured_at": timezone.now().isoformat(),
+        "revision": hashlib.sha256(json.dumps(revision_material, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
+        "location_source": source,
+        "venue": {"id": venue.pk, "name": venue.name} if venue else None,
+        "space": {"id": space.pk, "name": space.name, "floor": space.floor, "room_number": space.room_number} if space else None,
+        "display_name": display_name or details.get("display_name", ""),
+    }
+    if source == LocationSource.REUSABLE_VENUE and venue:
+        snapshot.update({field: getattr(venue, field) for field in ("address_line_1", "address_line_2", "town", "postcode", "country_code", "latitude", "longitude", "directions", "parking", "accessibility_information")})
+        if space:
+            snapshot["accessibility_information"] = space.accessibility_information or snapshot["accessibility_information"]
+        snapshot["arrival_instructions"] = space.arrival_instructions if space else ""
+        snapshot["restricted_arrival_instructions"] = (space.restricted_arrival_instructions if space else venue.restricted_arrival_instructions)
+    elif source == LocationSource.ONE_OFF_STRUCTURED:
+        snapshot.update({key: details.get(key, "") for key in STRUCTURED_LOCATION_FIELDS if key != "display_name"})
+    snapshot["overrides"] = {key: details[key] for key in ("directions", "parking", "accessibility_information", "arrival_instructions", "restricted_arrival_instructions", "display_name") if key in details}
+    for key in snapshot["overrides"]:
+        if key != "display_name":
+            snapshot[key] = snapshot["overrides"][key]
+        else:
+            snapshot["display_name"] = snapshot["overrides"][key]
+    return snapshot
+
+
+def _prepare_location(values, *, current=None, actor, request=None, assignment_changed=False):
+    source = _location_source(values, current)
+    event_format = values.get("format", getattr(current, "format", Event.Format.IN_PERSON))
+    if event_format == Event.Format.ONLINE and source != LocationSource.ONLINE:
+        raise ValidationError({"location_source": "Online Events require the ONLINE location source."})
+    if event_format != Event.Format.ONLINE and source == LocationSource.ONLINE:
+        raise ValidationError({"location_source": "Physical Events cannot use the ONLINE location source."})
+    venue = values.get("venue", getattr(current, "venue", None))
+    space = values.get("venue_space", getattr(current, "venue_space", None))
+    details = _validate_location_details(values.get("location_details", getattr(current, "location_details", {})), actor=actor, request=request, source=source)
+    if source == LocationSource.ONLINE:
+        if venue or space or details:
+            raise ValidationError({"location_source": "Online locations cannot include a Venue, Space, or physical location details."})
+        venue = space = None
+    elif source == LocationSource.REUSABLE_VENUE:
+        if venue is None:
+            raise ValidationError({"venue": "Reusable venue locations require a Venue."})
+        venue = _require_active_venue(venue)
+        space = _validate_venue_space(venue, space, require_active=True)
+    elif source == LocationSource.ONE_OFF_STRUCTURED:
+        if venue or space:
+            raise ValidationError({"venue": "Structured one-off locations cannot reference a reusable Venue or Space."})
+    elif source == LocationSource.LEGACY_UNSTRUCTURED:
+        venue = space = None
+    if assignment_changed or source != getattr(current, "location_source", None) or ("location_details" in values and details != getattr(current, "location_details", {})):
+        values["venue_snapshot"] = _capture_location_snapshot(source=source, venue=venue, space=space, details=details, display_name=values.get("location_name", getattr(current, "location_name", ""))) if source else {}
+    values["location_source"] = source
+    values["location_details"] = details
+    values["venue"] = venue
+    values["venue_space"] = space
+    return values
+
+
+def _require_publishable_location(event):
+    source = event.location_source or _location_source({}, event)
+    if source == LocationSource.ONLINE:
+        return
+    if source == LocationSource.REUSABLE_VENUE:
+        snapshot = event.venue_snapshot or {}
+    elif source == LocationSource.ONE_OFF_STRUCTURED:
+        snapshot = event.location_details or {}
+    else:
+        raise ValidationError({"location_source": "A structured location is required before publication."})
+    missing = [field for field in ("address_line_1", "town", "country_code") if not str(snapshot.get(field, "")).strip()]
+    if missing:
+        raise ValidationError({"location": "Physical publication requires address line 1, town or city, and country."})
+    if not str(snapshot.get("postcode", "")).strip():
+        raise ValidationError({"postcode": "A postcode is required for physical publication."})
+
+
+def _lock_event_location(record):
+    venue = Venue.objects.select_for_update().get(pk=record.venue_id) if record.venue_id else None
+    space = VenueSpace.objects.select_for_update().get(pk=record.venue_space_id) if record.venue_space_id else None
+    if space and (venue is None or space.venue_id != venue.pk):
+        raise ValidationError({"venue_space": "The selected space must belong to the selected venue."})
+    return venue, space
+
+
 def _require_active_superuser(actor):
     lifecycle_state = getattr(actor, "account_lifecycle_state", "ACTIVE")
     active_state = getattr(getattr(actor, "AccountLifecycleState", None), "ACTIVE", "ACTIVE")
@@ -105,18 +247,14 @@ def _require_active_superuser(actor):
 
 
 @transaction.atomic
-def create_event(*, actor, **values):
+def create_event(*, actor, request=None, **values):
     tags = values.pop("tags", None)
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
-        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
-        raise ValidationError({field: "This field is server-managed."})
-    if values.get("venue") is not None:
-        values["venue"] = _require_active_venue(values["venue"])
-        values["venue_snapshot"] = values["venue"].snapshot()
-    values["venue_space"] = _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
+    if "venue_snapshot" in values:
+        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    values = _prepare_location(values, actor=actor, request=request, assignment_changed=True)
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
         values["slug"] = base_slug
@@ -134,21 +272,17 @@ def create_event(*, actor, **values):
 
 
 @transaction.atomic
-def update_event(*, event, actor, **values):
+def update_event(*, event, actor, request=None, **values):
     tags = values.pop("tags", None)
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
-    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
-        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
-        raise ValidationError({field: "This field is server-managed."})
+    if "venue_snapshot" in values:
+        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    location_keys = {"location_source", "location_details", "venue", "venue_space", "location_name", "format"}
+    if location_keys.intersection(values):
+        values = _prepare_location(values, current=event, actor=actor, request=request, assignment_changed=("venue" in values or "venue_space" in values or "location_source" in values))
     values["updated_by"] = actor
     venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
-    if venue_changed:
-        values["venue"] = _require_active_venue(values["venue"])
-        values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
-        values.setdefault("venue_space", None)
-    if "venue_space" in values or venue_changed:
-        values["venue_space"] = _validate_venue_space(values.get("venue", event.venue), values.get("venue_space", event.venue_space), require_active=True)
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
@@ -194,18 +328,14 @@ def _validate_venue_space(venue, space, *, require_active=False):
 
 
 @transaction.atomic
-def create_event_series(*, actor, **values):
+def create_event_series(*, actor, request=None, **values):
     tags = values.pop("tags", None)
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if SERVER_MANAGED_LOCATION_FIELDS.intersection(values):
-        field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
-        raise ValidationError({field: "This field is server-managed."})
-    if values.get("venue") is not None:
-        values["venue"] = _require_active_venue(values["venue"])
-        values["venue_snapshot"] = values["venue"].snapshot()
-    values["venue_space"] = _validate_venue_space(values.get("venue"), values.get("venue_space"), require_active=True)
+    if "venue_snapshot" in values:
+        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    values = _prepare_location(values, actor=actor, request=request, assignment_changed=True)
     series = EventSeries(**values)
     series.full_clean()
     series.save()
@@ -222,19 +352,15 @@ def create_event_series(*, actor, **values):
 
 
 @transaction.atomic
-def update_event_series(*, series, actor, **values):
+def update_event_series(*, series, actor, request=None, **values):
     tags = values.pop("tags", None)
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
     if "venue_snapshot" in values:
         raise ValidationError({"venue_snapshot": "This field is server-managed."})
-    venue_changed = "venue" in values and (series.venue_id != getattr(values["venue"], "pk", None))
-    if venue_changed:
-        values["venue"] = _require_active_venue(values["venue"])
-        values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
-        values.setdefault("venue_space", None)
-    if "venue_space" in values or venue_changed:
-        values["venue_space"] = _validate_venue_space(values.get("venue", series.venue), values.get("venue_space", series.venue_space), require_active=True)
+    location_keys = {"location_source", "location_details", "venue", "venue_space", "format"}
+    if location_keys.intersection(values):
+        values = _prepare_location(values, current=series, actor=actor, request=request, assignment_changed=("venue" in values or "venue_space" in values or "location_source" in values))
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
@@ -258,6 +384,123 @@ def update_event_series(*, series, actor, **values):
             changes=redact_location_audit_payload(changed),
         )
     return series
+
+
+def _location_refresh_eligible(event=None, series=None):
+    if event is not None:
+        return event.start_at > timezone.now() and not event.is_archived and event.status not in {Event.Status.CANCELLED, Event.Status.COMPLETED} and not event.is_customized_occurrence
+    return bool(series and series.is_active)
+
+
+def _snapshot_source_values(record):
+    return {
+        "location_source": record.location_source or _location_source({}, record),
+        "venue": record.venue,
+        "venue_space": record.venue_space,
+        "location_details": record.location_details,
+        "location_name": getattr(record, "location_name", record.location_details.get("display_name", "") if isinstance(record.location_details, dict) else ""),
+    }
+
+
+def _general_snapshot(value):
+    result = dict(value or {})
+    result.pop("restricted_arrival_instructions", None)
+    if isinstance(result.get("overrides"), dict):
+        result["overrides"] = {key: child for key, child in result["overrides"].items() if key not in RESTRICTED_LOCATION_FIELDS}
+    return result
+
+
+@transaction.atomic
+def location_snapshot_preview(*, record, actor, request=None):
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
+        raise PermissionDenied("Location snapshot refresh capability is required.")
+    locked = (Event.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
+              if isinstance(record, Event) else EventSeries.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk))
+    if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
+        raise ValidationError({"record": "This record is not eligible for location snapshot refresh."})
+    values = _snapshot_source_values(locked)
+    values["venue"], values["venue_space"] = _lock_event_location(locked)
+    candidate = _capture_location_snapshot(source=values["location_source"], venue=values["venue"], space=values["venue_space"], details=values["location_details"], display_name=values["location_name"])
+    current = locked.venue_snapshot or {}
+    restricted_changed = current.get("restricted_arrival_instructions") != candidate.get("restricted_arrival_instructions")
+    if restricted_changed and not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, request=request):
+        raise PermissionDenied("Restricted location read capability is required to inspect this difference.")
+    restricted_allowed = user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, request=request)
+    return {"record_id": locked.pk, "revision": current.get("revision"), "candidate_revision": candidate.get("revision"), "changed": current != candidate, "restricted_changed": restricted_changed, "snapshot": project_location_snapshot(candidate, restricted_allowed=restricted_allowed), "_candidate_snapshot": candidate}
+
+
+@transaction.atomic
+def location_snapshot_refresh(*, record, actor, reason, confirm, expected_revision=None, expected_candidate_revision=None, request=None):
+    if not reason or confirm is not True:
+        raise ValidationError({"reason": "A reason and explicit confirmation are required."})
+    preview = location_snapshot_preview(record=record, actor=actor, request=request)
+    if preview["restricted_changed"] and not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE, request=request):
+        raise PermissionDenied("Restricted location management capability is required to apply this refresh.")
+    if expected_revision is not None and expected_revision != preview["revision"]:
+        raise ValidationError({"revision": "The record changed since preview."})
+    if expected_candidate_revision is None or expected_candidate_revision != preview["candidate_revision"]:
+        raise ValidationError({"candidate_revision": "The Venue or Space changed since preview; refresh the preview before applying."})
+    model = Event if isinstance(record, Event) else EventSeries
+    locked = model.objects.select_for_update().get(pk=record.pk)
+    locked.venue_snapshot = preview["_candidate_snapshot"]
+    locked.updated_by = actor
+    locked.save(update_fields=["venue_snapshot", "updated_by", "updated_at"])
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=model.__name__, entity_id=locked.pk, metadata={"operation": "LOCATION_SNAPSHOT_REFRESHED", "reason_provided": True, "changed": preview["changed"], "restricted_changed": preview["restricted_changed"]})
+    return locked
+
+
+@transaction.atomic
+def location_freshness(*, record, actor, request=None):
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
+        raise PermissionDenied("Location snapshot refresh capability is required.")
+    model = Event if isinstance(record, Event) else EventSeries
+    locked = model.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
+    if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
+        raise ValidationError({"record": "This record is not eligible for location freshness inspection."})
+    values = _snapshot_source_values(locked)
+    values["venue"], values["venue_space"] = _lock_event_location(locked)
+    candidate = _capture_location_snapshot(source=values["location_source"], venue=values["venue"], space=values["venue_space"], details=values["location_details"], display_name=values["location_name"])
+    current = locked.venue_snapshot or {}
+    restricted_changed = current.get("restricted_arrival_instructions") != candidate.get("restricted_arrival_instructions")
+    restricted_allowed = user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, request=request)
+    general_current = _general_snapshot(current)
+    general_candidate = _general_snapshot(candidate)
+    return {"record_id": locked.pk, "eligible": True, "changed": general_current != general_candidate or (restricted_allowed and restricted_changed), "general_changed": general_current != general_candidate, "restricted_changed": restricted_changed if restricted_allowed else None}
+
+
+def location_navigation_payload(record):
+    snapshot = record.venue_snapshot if isinstance(record.venue_snapshot, dict) else {}
+    latitude, longitude = snapshot.get("latitude"), snapshot.get("longitude")
+    if latitude is not None and longitude is not None:
+        query = f"{latitude},{longitude}"
+    else:
+        query = ", ".join(str(snapshot.get(field, "")).strip() for field in ("address_line_1", "town", "region", "postcode", "country_code") if snapshot.get(field))
+    if not query:
+        return {"available": False, "url": None, "source": "snapshot"}
+    from urllib.parse import quote
+    return {"available": True, "url": f"https://www.google.com/maps/search/?api=1&query={quote(query)}", "source": "coordinates" if latitude is not None and longitude is not None else "address"}
+
+
+@transaction.atomic
+def bulk_location_snapshot_refresh(*, model, ids, actor, reason, confirm, expected_revisions=None, request=None):
+    if not reason or confirm is not True or not ids:
+        raise ValidationError({"records": "At least one record, a reason, and confirmation are required."})
+    records = list(model.objects.select_for_update().select_related("venue", "venue_space").filter(pk__in=ids).order_by("pk"))
+    if len(records) != len(set(ids)):
+        raise ValidationError({"records": "All selected records must exist."})
+    previews = [location_snapshot_preview(record=record, actor=actor, request=request) for record in records]
+    expected_revisions = expected_revisions or {}
+    for preview in previews:
+        if str(preview["record_id"]) in expected_revisions and expected_revisions[str(preview["record_id"])] != preview["candidate_revision"]:
+            raise ValidationError({"revision": "A selected source changed since preview."})
+        if str(preview["record_id"]) not in expected_revisions:
+            raise ValidationError({"revision": "Every selected record requires its preview source revision."})
+    for record, preview in zip(records, previews):
+        record.venue_snapshot = preview["_candidate_snapshot"]
+        record.updated_by = actor
+        record.save(update_fields=["venue_snapshot", "updated_by", "updated_at"])
+        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=model.__name__, entity_id=record.pk, metadata={"operation": "LOCATION_SNAPSHOT_BULK_REFRESHED", "reason_provided": True})
+    return records
 
 
 @transaction.atomic
@@ -368,6 +611,12 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
         normalized["venue"] = None if venue_id in (None, "") else Venue.objects.filter(pk=venue_id, is_active=True).first()
         if venue_id not in (None, "") and normalized["venue"] is None:
             raise ValidationError({"venue": "The selected venue does not exist or is inactive."})
+    if "venue_space" in normalized:
+        space_id = normalized["venue_space"]
+        parent_id = getattr(normalized.get("venue", series.venue), "pk", None)
+        normalized["venue_space"] = None if space_id in (None, "") else VenueSpace.objects.filter(pk=space_id, venue_id=parent_id, is_active=True).first()
+        if space_id not in (None, "") and normalized["venue_space"] is None:
+            raise ValidationError({"venue_space": "The selected space does not exist, belong to the Venue, or is inactive."})
     if "category" in normalized:
         category_id = normalized["category"]
         normalized["category"] = None if category_id in (None, "") else EventCategory.objects.filter(pk=category_id, is_active=True).first()
@@ -389,7 +638,7 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
         "title": "name", "short_description": "short_description", "description_html": "description_html",
         "format": "format", "online_platform": "online_platform", "online_join_url": "online_join_url",
         "online_access_instructions": "online_access_instructions", "visibility": "visibility",
-        "venue": "venue", "venue_space": "venue_space", "location_source": "location_source", "category": "category",
+        "venue": "venue", "venue_space": "venue_space", "location_source": "location_source", "location_details": "location_details", "category": "category",
     }
     event_values = {event_key: normalized[series_key] for series_key, event_key in event_fields.items() if series_key in normalized}
     if "venue" in event_values and previous_venue_id != getattr(event_values["venue"], "pk", None):
@@ -416,6 +665,7 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
 @transaction.atomic
 def transition_event(*, event, actor, transition, reason="", administrative_override=False):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    venue, space = _lock_event_location(event)
     before = {
         "status": event.status,
         "publication_status": event.publication_status,
@@ -429,9 +679,10 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     if transition == "publish":
-        if event.venue_id and not event.venue.is_active:
+        _require_publishable_location(event)
+        if venue and not venue.is_active:
             raise ValidationError({"event": "Events cannot be published while their venue is inactive."})
-        if event.venue_space_id and not event.venue_space.is_active:
+        if space and not space.is_active:
             raise ValidationError({"event": "Events cannot be published while their venue space is inactive."})
         if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}):
             raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
@@ -488,10 +739,13 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     if not idempotency_key or parsed_execute_at is None or timezone.is_naive(parsed_execute_at):
         raise ValidationError({"execute_at": "A valid ISO datetime and idempotency key are required."})
     event = Event.objects.select_for_update().get(pk=event.pk)
-    if action == EventPublicationSchedule.Action.PUBLISH and event.venue_id and not event.venue.is_active:
+    venue, space = _lock_event_location(event)
+    if action == EventPublicationSchedule.Action.PUBLISH and venue and not venue.is_active:
         raise ValidationError({"event": "Events cannot be scheduled for publication while their venue is inactive."})
-    if action == EventPublicationSchedule.Action.PUBLISH and event.venue_space_id and not event.venue_space.is_active:
+    if action == EventPublicationSchedule.Action.PUBLISH and space and not space.is_active:
         raise ValidationError({"event": "Events cannot be scheduled for publication while their venue space is inactive."})
+    if action == EventPublicationSchedule.Action.PUBLISH:
+        _require_publishable_location(event)
     if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
         raise ValidationError({"event": "Archived, cancelled, or completed events cannot be scheduled."})
     schedule, created = EventPublicationSchedule.objects.get_or_create(
@@ -595,9 +849,15 @@ def recurrence_preview(*, series, horizon=None, limit=100):
 @transaction.atomic
 def generate_series_occurrences(*, series, actor=None, limit=100):
     series = EventSeries.objects.select_for_update().get(pk=series.pk)
-    if series.venue_id and not series.venue.is_active:
+    recovery, _ = EventSeriesRecovery.objects.select_for_update().get_or_create(series=series, defaults={"reason_code": "INITIALIZED", "status": EventSeriesRecovery.Status.RESOLVED})
+    if recovery.status == EventSeriesRecovery.Status.REQUIRED:
+        raise ValidationError({"recovery": "Explicit series recovery is required before occurrence generation can resume."})
+    venue, space = _lock_event_location(series)
+    if venue and not venue.is_active:
+        EventSeriesRecovery.objects.update_or_create(series=series, defaults={"status": EventSeriesRecovery.Status.REQUIRED, "reason_code": "VENUE_UNAVAILABLE", "source_revision": _source_revision(venue, space)})
         raise ValidationError({"venue": "Occurrences cannot be generated while the series venue is inactive."})
-    if series.venue_space_id and not series.venue_space.is_active:
+    if space and not space.is_active:
+        EventSeriesRecovery.objects.update_or_create(series=series, defaults={"status": EventSeriesRecovery.Status.REQUIRED, "reason_code": "SPACE_UNAVAILABLE", "source_revision": _source_revision(venue, space)})
         raise ValidationError({"venue_space": "Occurrences cannot be generated while the series venue space is inactive."})
     preview = recurrence_preview(series=series, limit=limit)
     created = []
@@ -634,9 +894,77 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
     return created
 
 
+def _source_revision(venue, space):
+    return hashlib.sha256(json.dumps({"venue": getattr(venue, "pk", None), "venue_updated": str(getattr(venue, "updated_at", "")), "space": getattr(space, "pk", None), "space_updated": str(getattr(space, "updated_at", ""))}, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _recovery_source_revision(series, venue, space):
+    return hashlib.sha256(json.dumps({
+        "source": _source_revision(venue, space), "series_updated": str(series.updated_at),
+        "recurrence_rule": series.recurrence_rule, "first_start_at": str(series.first_start_at),
+        "generation_until": str(series.generation_until), "generation_mode": series.generation_mode,
+        "rolling_horizon_days": series.rolling_horizon_days, "location_source": series.location_source,
+        "location_details": series.location_details, "venue_snapshot": series.venue_snapshot,
+    }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _recovery_occurrence_preview(series, limit=100):
+    candidates = recurrence_preview(series=series, limit=limit)
+    existing = set(Event.objects.filter(series=series, series_occurrence_key__in=[item["occurrence_key"] for item in candidates]).values_list("series_occurrence_key", flat=True))
+    return [item for item in candidates if item["occurrence_key"] not in existing and parse_datetime(item["start_at"]) > timezone.now()]
+
+
+@transaction.atomic
+def series_recovery_preview(*, series, actor, request=None, limit=100):
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_SERIES_MANAGE, request=request):
+        raise PermissionDenied("Series management capability is required.")
+    locked = EventSeries.objects.select_for_update().select_related("venue", "venue_space").get(pk=series.pk)
+    venue, space = _lock_event_location(locked)
+    if (venue and not venue.is_active) or (space and not space.is_active):
+        raise ValidationError({"recovery": "The current Venue and Space must be active before recovery."})
+    recovery, _ = EventSeriesRecovery.objects.select_for_update().get_or_create(series=locked, defaults={"reason_code": "INITIALIZED", "status": EventSeriesRecovery.Status.REQUIRED})
+    revision = _recovery_source_revision(locked, venue, space)
+    recovery.last_preview_revision = revision
+    recovery.save(update_fields=["last_preview_revision", "updated_at"])
+    return {"series_id": locked.pk, "recovery_status": recovery.status, "source_revision": revision, "occurrences": _recovery_occurrence_preview(locked, limit=limit)}
+
+
+@transaction.atomic
+def series_recovery_apply(*, series, actor, reason, confirm, expected_revision, request=None, limit=100):
+    if not reason or confirm is not True:
+        raise ValidationError({"reason": "A reason and explicit confirmation are required."})
+    preview = series_recovery_preview(series=series, actor=actor, request=request, limit=limit)
+    if expected_revision != preview["source_revision"]:
+        raise ValidationError({"revision": "The series source changed since recovery preview."})
+    locked = EventSeries.objects.select_for_update().get(pk=series.pk)
+    recovery = EventSeriesRecovery.objects.select_for_update().get(series=locked)
+    created = []
+    for item in preview["occurrences"]:
+        event, was_created = Event.objects.get_or_create(series=locked, series_occurrence_key=item["occurrence_key"], defaults={
+            "name": locked.title, "short_description": locked.short_description, "description_html": sanitize_description_html(locked.description_html),
+            "start_at": parse_datetime(item["start_at"]), "end_at": parse_datetime(item["end_at"]), "timezone": locked.timezone,
+            "format": locked.format, "venue": locked.venue, "venue_space": locked.venue_space, "location_source": locked.location_source,
+            "location_details": locked.location_details, "venue_snapshot": locked.venue_snapshot, "online_platform": locked.online_platform,
+            "online_join_url": locked.online_join_url, "online_access_instructions": locked.online_access_instructions, "visibility": locked.visibility,
+            "category": locked.category, "created_by": actor, "updated_by": actor,
+        })
+        if was_created:
+            event.tags.set(locked.tags.all())
+            created.append(event)
+    recovery.status = EventSeriesRecovery.Status.RESOLVED
+    recovery.reason_code = "EXPLICIT_RECOVERY_APPLIED"
+    recovery.resolved_at = timezone.now()
+    recovery.resolved_by = actor
+    recovery.save(update_fields=["status", "reason_code", "resolved_at", "resolved_by", "updated_at"])
+    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventSeries", entity_id=locked.pk, metadata={"operation": "SERIES_RECOVERY_APPLIED", "reason_provided": True, "created_count": len(created)})
+    return created
+
+
 @transaction.atomic
 def process_due_publication_schedules(*, now=None, limit=50):
     now = now or timezone.now()
+    stale_before = now - timedelta(minutes=15)
+    EventPublicationSchedule.objects.filter(status=EventPublicationSchedule.Status.PROCESSING, updated_at__lt=stale_before).update(status=EventPublicationSchedule.Status.PENDING)
     schedules = list(EventPublicationSchedule.objects.select_for_update().filter(status=EventPublicationSchedule.Status.PENDING, execute_at__lte=now).order_by("execute_at", "id")[:limit])
     processed = []
     for schedule in schedules:
@@ -650,8 +978,9 @@ def process_due_publication_schedules(*, now=None, limit=50):
             schedule.processed_at = now
             schedule.last_error_code = ""
         except Exception as exc:
-            schedule.status = EventPublicationSchedule.Status.FAILED if schedule.attempts >= 3 else EventPublicationSchedule.Status.PENDING
-            schedule.last_error_code = type(exc).__name__[:80]
+            location_failure = isinstance(exc, ValidationError) and any(key in getattr(exc, "message_dict", {}) for key in ("location", "location_source", "venue", "venue_space", "postcode"))
+            schedule.status = EventPublicationSchedule.Status.FAILED if location_failure or schedule.attempts >= 3 else EventPublicationSchedule.Status.PENDING
+            schedule.last_error_code = ("LOCATION_VALIDATION_FAILED" if location_failure else type(exc).__name__)[:80]
         schedule.save(update_fields=["status", "processed_at", "last_error_code", "updated_at"])
         processed.append(schedule)
     return processed

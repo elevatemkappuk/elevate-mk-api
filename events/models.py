@@ -572,6 +572,25 @@ class EventSeries(models.Model):
             raise ValidationError({"online_join_url": "Online series require joining information."})
 
 
+class EventSeriesRecovery(models.Model):
+    class Status(models.TextChoices):
+        REQUIRED = "REQUIRED", "Recovery required"
+        RESOLVED = "RESOLVED", "Resolved"
+
+    series = models.OneToOneField(EventSeries, on_delete=models.CASCADE, related_name="recovery_state")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.REQUIRED)
+    reason_code = models.CharField(max_length=80)
+    source_revision = models.CharField(max_length=128, blank=True)
+    last_preview_revision = models.CharField(max_length=128, blank=True)
+    detected_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_series_recoveries_resolved")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "updated_at"], name="series_recovery_status_idx")]
+
+
 class EventSeriesExcludedOccurrence(models.Model):
     series = models.ForeignKey(EventSeries, on_delete=models.CASCADE, related_name="excluded_occurrences")
     occurrence_key = models.CharField(max_length=160)

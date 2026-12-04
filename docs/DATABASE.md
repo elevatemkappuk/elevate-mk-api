@@ -1758,3 +1758,18 @@ Shared token primitives live in `accounts.email_change`; they do not introduce
 a polymorphic request table. Staff and Community request rows remain
 domain-owned, while completion invalidates incompatible pending requests for
 the same User and cancels their queued verification jobs.
+## Events V1 Stage 4 closure persistence
+
+The API source includes an additive `EventSeriesRecovery` persistence record
+for durable recurrence recovery state. It stores the Series, `REQUIRED` or
+`RESOLVED` status, privacy-safe reason code, source and preview revisions,
+detection/resolution timestamps, and the resolving user. It does not store
+restricted location values or occurrence payloads. The additive migration
+definition exists in the API repository and has not been executed; no
+operational database was accessed.
+
+Existing Event and EventSeries JSON snapshots remain historical records. Freshness
+uses deterministic source revisions for comparison and never rewrites stored
+snapshots automatically. Publication schedule failure state continues to use
+the existing durable schedule row and records `LOCATION_VALIDATION_FAILED`
+without provider data or protected location values.

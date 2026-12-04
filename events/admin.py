@@ -136,10 +136,10 @@ class EventAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         if change:
-            update_event(event=obj, actor=request.user, **{field: getattr(obj, field) for field in form.changed_data if field not in self.readonly_fields and field != "tags"})
+            update_event(event=obj, actor=request.user, request=request, **{field: getattr(obj, field) for field in form.changed_data if field not in self.readonly_fields and field != "tags"})
         else:
             values = {field: getattr(obj, field) for field in form.fields if field not in self.readonly_fields and field != "tags"}
-            created = __import__("events.services", fromlist=["create_event"]).create_event(actor=request.user, **values)
+            created = __import__("events.services", fromlist=["create_event"]).create_event(actor=request.user, request=request, **values)
             obj.pk = created.pk
 
     def delete_model(self, request, obj):
@@ -218,10 +218,10 @@ class EventSeriesAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         writable = {field: getattr(obj, field) for field in form.changed_data if field not in self.get_readonly_fields(request, obj) and field != "tags"}
         if change:
-            updated = update_event_series(series=obj, actor=request.user, **writable)
+            updated = update_event_series(series=obj, actor=request.user, request=request, **writable)
             obj.pk = updated.pk
         else:
-            created = create_event_series(actor=request.user, **writable)
+            created = create_event_series(actor=request.user, request=request, **writable)
             obj.pk = created.pk
 
     def has_delete_permission(self, request, obj=None):
@@ -327,7 +327,13 @@ class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 class EventPublicationScheduleAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     list_display = ("id", "event", "action", "execute_at", "status", "attempts")
     list_filter = ("action", "status")
-    readonly_fields = ("created_at", "updated_at", "processed_at")
+    readonly_fields = ("event", "action", "execute_at", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False

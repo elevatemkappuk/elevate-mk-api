@@ -1,11 +1,14 @@
 from django.urls import path
 
-from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView
+from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView, EventLocationNavigationView, EventLocationFreshnessView, EventLocationRefreshView, EventSeriesLocationNavigationView, EventSeriesLocationFreshnessView, EventSeriesLocationRefreshView, EventSeriesRecoveryView, LocationBulkRefreshView
 from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionView, VenueActivityView, VenueAssociationsView, VenueContactDetailView, VenueContactView, VenueDependenciesView, VenueDetailView, VenueDirectoryView, VenueDuplicateView, VenueFacilityView, VenueLayoutView, VenueLifecycleView, VenueRateDetailView, VenueRateView, VenueSpaceActivityView, VenueSpaceDependenciesView, VenueSpaceDetailView, VenueSpaceFacilityView, VenueSpaceLayoutView, VenueSpaceLifecycleView, VenueSpaceListCreateView, VenueSpaceRateDetailView, VenueSpaceRateView
 
 urlpatterns = [
     path("events/", EventListCreateView.as_view(), name="event-list-create"),
     path("events/<int:pk>/", EventDetailView.as_view(), name="event-detail"),
+    path("events/<int:pk>/location/navigation/", EventLocationNavigationView.as_view(), name="event-location-navigation"),
+    path("events/<int:pk>/location/freshness/", EventLocationFreshnessView.as_view(), name="event-location-freshness"),
+    path("events/<int:pk>/location-refresh/<str:action>/", EventLocationRefreshView.as_view(), name="event-location-refresh"),
     path("events/<int:pk>/activity/", EventActivityView.as_view(), name="event-activity"),
     path("events/<int:pk>/publication-schedules/", EventPublicationScheduleView.as_view(), name="event-publication-schedule"),
     path("events/<int:pk>/publication-schedules/<int:schedule_id>/cancel/", EventPublicationScheduleCancelView.as_view(), name="event-publication-schedule-cancel"),
@@ -17,6 +20,11 @@ urlpatterns = [
     path("events/<int:pk>/<str:transition>/", EventTransitionView.as_view(), name="event-transition"),
     path("event-series/", EventSeriesListCreateView.as_view(), name="event-series-list-create"),
     path("event-series/<int:pk>/", EventSeriesDetailView.as_view(), name="event-series-detail"),
+    path("event-series/<int:pk>/location/navigation/", EventSeriesLocationNavigationView.as_view(), name="event-series-location-navigation"),
+    path("event-series/<int:pk>/location/freshness/", EventSeriesLocationFreshnessView.as_view(), name="event-series-location-freshness"),
+    path("event-series/<int:pk>/location-refresh/<str:action>/", EventSeriesLocationRefreshView.as_view(), name="event-series-location-refresh"),
+    path("event-series/<int:pk>/recovery/<str:action>/", EventSeriesRecoveryView.as_view(), name="event-series-recovery"),
+    path("location-refresh/<str:record_type>/bulk/", LocationBulkRefreshView.as_view(), name="location-refresh-bulk"),
     path("event-series/<int:pk>/activity/", EventSeriesActivityView.as_view(), name="event-series-activity"),
     path("event-series/<int:pk>/future-update/", EventSeriesFutureUpdateView.as_view(), name="event-series-future-update"),
     path("event-series/<int:pk>/recurrence-preview/", EventRecurrencePreviewView.as_view(), name="event-series-recurrence-preview"),

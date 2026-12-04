@@ -978,3 +978,12 @@ discretionary Privacy Administration. Automatic protective suspension is the
 only privacy mutation performed by staff deactivation; it does not grant
 arbitrary grant restoration or restriction-management authority. This
 integration is **Implemented / Unverified at runtime** pending final hardening.
+## Events V1 Stage 4 location privacy
+
+Location freshness responses deliberately return only general-change status
+unless the current user has `EVENTS_LOCATION_RESTRICTED_READ`; protected
+changes are represented as `null` otherwise, with no protected hashes, counts,
+values or audit payloads. Recovery and publication failure audit metadata use
+operation, record identity, reason-present and count/status values only. Venue
+contacts, internal notes, rates, facilities, photographs, restricted arrival
+content and storage keys remain outside Event and EventSeries snapshots.

@@ -16,6 +16,16 @@ class LocationSource:
     VALUES = frozenset({ONLINE, REUSABLE_VENUE, ONE_OFF_STRUCTURED, LEGACY_UNSTRUCTURED})
 
 
+SNAPSHOT_SCHEMA_VERSION = 1
+STRUCTURED_LOCATION_FIELDS = frozenset({
+    "display_name", "address_line_1", "address_line_2", "town", "region",
+    "postcode", "country_code", "latitude", "longitude", "directions",
+    "parking", "accessibility_information", "arrival_instructions",
+    "restricted_arrival_instructions",
+})
+RESTRICTED_LOCATION_FIELDS = frozenset({"restricted_arrival_instructions"})
+
+
 SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot", "location_source", "location_details"})
 LOCATION_AUDIT_REDACTED_FIELDS = frozenset({
     "venue_snapshot",
@@ -68,6 +78,26 @@ def project_legacy_snapshot(value):
         for key in LEGACY_SNAPSHOT_RESPONSE_FIELDS
         if key in value
     }
+
+
+def project_location_snapshot(value, *, restricted_allowed=False):
+    if not isinstance(value, dict) or "schema_version" not in value:
+        return project_legacy_snapshot(value)
+    allowed = {
+        "schema_version", "captured_at", "revision", "location_source", "venue", "space",
+        "display_name", "address_line_1", "address_line_2", "town", "region", "postcode",
+        "country_code", "latitude", "longitude", "directions", "parking",
+        "accessibility_information", "arrival_instructions", "overrides",
+    }
+    projected = {key: value[key] for key in allowed if key in value}
+    if isinstance(projected.get("overrides"), dict):
+        projected["overrides"] = {
+            key: child for key, child in projected["overrides"].items()
+            if key not in RESTRICTED_LOCATION_FIELDS or restricted_allowed
+        }
+    if restricted_allowed and "restricted_arrival_instructions" in value:
+        projected["restricted_arrival_instructions"] = value["restricted_arrival_instructions"]
+    return projected
 
 
 def redact_location_audit_payload(value):

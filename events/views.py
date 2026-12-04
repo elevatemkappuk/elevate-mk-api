@@ -21,9 +21,9 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
-    recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media)
+    recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 
@@ -131,7 +131,7 @@ class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_CREATE, request): return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = self.get_serializer(data=request.data, context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(create_event(actor=request.user, **serializer.validated_data), context={"request": request}).data, status=201)
+        return Response(self.get_serializer(create_event(actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data, status=201)
 
 
 class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
@@ -142,7 +142,101 @@ class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request): return Response({"detail": "You do not have the required capability."}, status=403)
         obj = self.get_object(); serializer = self.get_serializer(obj, data=request.data, partial=kwargs.pop("partial", False), context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(update_event(event=obj, actor=request.user, **serializer.validated_data), context={"request": request}).data)
+        return Response(self.get_serializer(update_event(event=obj, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
+
+
+class EventLocationNavigationView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(location_navigation_payload(get_object_or_404(Event, pk=pk)))
+
+
+class EventLocationFreshnessView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(location_freshness(record=get_object_or_404(Event, pk=pk), actor=request.user, request=request))
+
+
+class EventLocationRefreshView(EventsBaseView, APIView):
+    def post(self, request, pk, action):
+        if action not in {"preview", "apply"}:
+            return Response({"detail": "Unsupported refresh action."}, status=400)
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        record = get_object_or_404(Event, pk=pk)
+        if action == "preview":
+            result = location_snapshot_preview(record=record, actor=request.user, request=request)
+            result.pop("_candidate_snapshot", None)
+            return Response(result)
+        serializer = LocationRefreshSerializer(data=request.data); serializer.is_valid(raise_exception=True)
+        if not serializer.validated_data.get("expected_candidate_revision"):
+            return Response({"expected_candidate_revision": ["The preview source revision is required for apply."]}, status=400)
+        return Response(EventSerializer(location_snapshot_refresh(record=record, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
+
+
+class EventSeriesLocationNavigationView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(location_navigation_payload(get_object_or_404(EventSeries, pk=pk)))
+
+
+class EventSeriesLocationFreshnessView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(location_freshness(record=get_object_or_404(EventSeries, pk=pk), actor=request.user, request=request))
+
+
+class EventSeriesRecoveryView(EventsBaseView, APIView):
+    def post(self, request, pk, action):
+        if action not in {"preview", "apply"}:
+            return Response({"detail": "Unsupported recovery action."}, status=400)
+        if not permitted(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        series = get_object_or_404(EventSeries, pk=pk)
+        if action == "preview":
+            serializer = SeriesRecoverySerializer(data=request.data); serializer.is_valid(raise_exception=True)
+            values = serializer.validated_data
+            return Response(series_recovery_preview(series=series, actor=request.user, request=request, limit=values.get("limit", 100)))
+        serializer = SeriesRecoverySerializer(data=request.data); serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        if not values.get("expected_revision"):
+            return Response({"expected_revision": ["A preview revision is required for recovery apply."]}, status=400)
+        return Response({"created_event_ids": [event.pk for event in series_recovery_apply(series=series, actor=request.user, request=request, **values)]})
+
+
+class EventSeriesLocationRefreshView(EventsBaseView, APIView):
+    def post(self, request, pk, action):
+        if action not in {"preview", "apply"}:
+            return Response({"detail": "Unsupported refresh action."}, status=400)
+        if not permitted(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        record = get_object_or_404(EventSeries, pk=pk)
+        if action == "preview":
+            result = location_snapshot_preview(record=record, actor=request.user, request=request)
+            result.pop("_candidate_snapshot", None)
+            return Response(result)
+        serializer = LocationRefreshSerializer(data=request.data); serializer.is_valid(raise_exception=True)
+        if not serializer.validated_data.get("expected_candidate_revision"):
+            return Response({"expected_candidate_revision": ["The preview source revision is required for apply."]}, status=400)
+        return Response(EventSeriesSerializer(location_snapshot_refresh(record=record, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
+
+
+class LocationBulkRefreshView(EventsBaseView, APIView):
+    def post(self, request, record_type):
+        if record_type not in {"events", "event-series"}:
+            return Response({"detail": "Unsupported record type."}, status=400)
+        capability = CapabilityDefinition.EVENTS_EDIT if record_type == "events" else CapabilityDefinition.EVENTS_SERIES_MANAGE
+        if not permitted(request.user, capability, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        serializer = LocationBulkRefreshSerializer(data=request.data); serializer.is_valid(raise_exception=True)
+        model = Event if record_type == "events" else EventSeries
+        records = bulk_location_snapshot_refresh(model=model, actor=request.user, request=request, **serializer.validated_data)
+        output = EventSerializer if model is Event else EventSeriesSerializer
+        return Response(output(records, many=True, context={"request": request}).data)
 
 
 _EVENT_ACTIVITY_FIELDS = frozenset({
@@ -512,7 +606,7 @@ class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
     def get_queryset(self): return super().get_queryset() if permitted(self.request.user, CapabilityDefinition.EVENTS_READ, self.request) else self.queryset.none()
     def perform_create(self, serializer):
         if not permitted(self.request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, self.request): self.permission_denied(self.request)
-        self._created_series = create_event_series(actor=self.request.user, **serializer.validated_data)
+        self._created_series = create_event_series(actor=self.request.user, request=self.request, **serializer.validated_data)
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data, context={"request": request}); serializer.is_valid(raise_exception=True); self.perform_create(serializer)
         return Response(self.get_serializer(self._created_series, context={"request": request}).data, status=201)
@@ -526,7 +620,7 @@ class EventSeriesDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = self.get_serializer(self.get_object(), data=request.data, partial=kwargs.pop("partial", False), context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(update_event_series(series=serializer.instance, actor=request.user, **serializer.validated_data), context={"request": request}).data)
+        return Response(self.get_serializer(update_event_series(series=serializer.instance, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
 
 
 class EventSeriesFutureUpdateView(EventsBaseView, APIView):

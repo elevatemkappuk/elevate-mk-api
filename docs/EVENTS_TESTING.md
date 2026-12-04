@@ -51,6 +51,14 @@ Implemented but not executed:
 - Stage 3 closure specifications for archived-record write rejection, ISO
   4217 registry validation across Venue and Space rates, lowercase
   normalization, and deterministic compatibility lifecycle mapping.
+- Stage 4 source-level specifications for schema-versioned snapshots,
+  unchanged-identifier snapshot preservation, one-off GB defaulting,
+  publication completeness, snapshot navigation, and refresh eligibility.
+- Stage 4 closure specifications are added for deterministic source revisions,
+  Space-specific accessibility and custom instruction/display overrides,
+  privacy-safe freshness indicators, durable series recovery state and
+  preview/apply concurrency, customized-occurrence protection, and terminal
+  scheduled-publication location failures.
 
 - API legacy participation/provider-reference compatibility and rich-text
   sanitization coverage;

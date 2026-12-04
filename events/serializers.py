@@ -2,12 +2,13 @@ import json
 
 from rest_framework import serializers
 
-from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
+from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue, VenueSpace
 from events.location_contract import (
     LocationSource,
     SERVER_MANAGED_LOCATION_FIELDS,
     VENUE_GENERAL_RESPONSE_FIELDS,
     project_legacy_snapshot,
+    project_location_snapshot,
 )
 from events.services import sanitize_description_html
 
@@ -35,6 +36,16 @@ def _project_snapshot_representation(data):
     return data
 
 
+def _project_location_snapshot_representation(data, request):
+    from staff_access.models import CapabilityDefinition
+    from staff_access.permissions import user_has_capability
+    restricted = bool(request and user_has_capability(request.user, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, request=request))
+    data["venue_snapshot"] = project_location_snapshot(data.get("venue_snapshot"), restricted_allowed=restricted)
+    if isinstance(data.get("location_details"), dict) and not restricted:
+        data["location_details"] = {key: value for key, value in data["location_details"].items() if key != "restricted_arrival_instructions"}
+    return data
+
+
 class EventSeriesFutureUpdateSerializer(serializers.Serializer):
     from_occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
     changes = serializers.DictField()
@@ -43,7 +54,7 @@ class EventSeriesFutureUpdateSerializer(serializers.Serializer):
     allowed_fields = {
         "title", "short_description", "description_html", "format", "online_platform",
         "online_join_url", "online_access_instructions", "visibility", "venue", "category",
-        "tags", "default_duration_minutes",
+        "venue_space", "location_source", "location_details", "tags", "default_duration_minutes",
     }
 
     def validate_changes(self, value):
@@ -67,12 +78,35 @@ class EventPublicationScheduleSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "event", "status", "idempotency_key", "attempts", "processed_at", "last_error_code", "created_at", "updated_at"]
 
 
+class LocationRefreshSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=4000)
+    confirm = serializers.BooleanField()
+    expected_revision = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    expected_candidate_revision = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+class LocationBulkRefreshSerializer(serializers.Serializer):
+    record_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
+    reason = serializers.CharField(max_length=4000)
+    confirm = serializers.BooleanField()
+    expected_revisions = serializers.DictField(required=False)
+
+
+class SeriesRecoverySerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=4000)
+    confirm = serializers.BooleanField()
+    expected_revision = serializers.CharField(required=False, allow_blank=False)
+    limit = serializers.IntegerField(min_value=1, max_value=100, required=False, default=100)
+
+
 class EventSerializer(serializers.ModelSerializer):
     series_title = serializers.CharField(source="series.title", read_only=True, allow_null=True)
     category_name = serializers.CharField(source="category.name", read_only=True, allow_null=True)
     venue_name = serializers.CharField(source="venue.name", read_only=True, allow_null=True)
     venue_space_name = serializers.CharField(source="venue_space.name", read_only=True, allow_null=True)
-    location_source = serializers.SerializerMethodField()
+    location_source = serializers.ChoiceField(choices=LocationSource.VALUES, required=False, allow_null=True)
+    location_details = serializers.JSONField(required=False)
+    venue_space = serializers.PrimaryKeyRelatedField(queryset=VenueSpace.objects.all(), required=False, allow_null=True)
     tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
 
     class Meta:
@@ -80,14 +114,14 @@ class EventSerializer(serializers.ModelSerializer):
         fields = [
             "id", "public_id", "name", "slug", "short_description", "description_html",
             "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
-            "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "venue_snapshot", "online_platform",
+            "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
             "publication_status", "first_published_at", "publication_at", "is_archived",
             "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
-            "venue_snapshot", "venue_space", "location_source", "status", "publication_status", "first_published_at", "publication_at",
+            "venue_snapshot", "status", "publication_status", "first_published_at", "publication_at",
             "is_archived", "cancelled_at", "cancellation_reason", "created_at", "updated_at",
         ]
 
@@ -106,8 +140,8 @@ class EventSerializer(serializers.ModelSerializer):
         return None
 
     def validate(self, attrs):
-        if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):
-            field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data)))
+        if "venue_snapshot" in self.initial_data:
+            field = "venue_snapshot"
             raise serializers.ValidationError({field: "This field is server-managed."})
         request = self.context.get("request")
         if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
@@ -117,16 +151,16 @@ class EventSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
         if attrs.get("category") is not None and not attrs["category"].is_active:
             raise serializers.ValidationError({"category": "Only active categories may be assigned."})
-        if attrs.get("venue") is not None and not attrs["venue"].is_active:
-            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
         if any(not tag.is_active for tag in attrs.get("tags", [])):
             raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
         return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        _project_snapshot_representation(data)
         request = self.context.get("request")
+        if not instance.location_source:
+            data["location_source"] = self.get_location_source(instance)
+        _project_location_snapshot_representation(data, request)
         allowed = False
         if request is not None:
             from staff_access.permissions import user_has_capability
@@ -140,12 +174,14 @@ class EventSerializer(serializers.ModelSerializer):
 
 class EventSeriesSerializer(serializers.ModelSerializer):
     venue_space_name = serializers.CharField(source="venue_space.name", read_only=True, allow_null=True)
-    location_source = serializers.SerializerMethodField()
+    location_source = serializers.ChoiceField(choices=LocationSource.VALUES, required=False, allow_null=True)
+    location_details = serializers.JSONField(required=False)
+    venue_space = serializers.PrimaryKeyRelatedField(queryset=VenueSpace.objects.all(), required=False, allow_null=True)
 
     class Meta:
         model = EventSeries
-        fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_space", "venue_space_name", "location_source", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
-        read_only_fields = ["id", "public_id", "venue_snapshot", "venue_space", "location_source", "created_at", "updated_at"]
+        fields = ["id", "public_id", "title", "short_description", "description_html", "category", "tags", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "format", "online_platform", "online_join_url", "online_access_instructions", "visibility", "timezone", "first_start_at", "default_duration_minutes", "recurrence_rule", "generation_mode", "generation_until", "rolling_horizon_days", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "public_id", "venue_snapshot", "created_at", "updated_at"]
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
@@ -160,8 +196,8 @@ class EventSeriesSerializer(serializers.ModelSerializer):
         return None
 
     def validate(self, attrs):
-        if SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data):
-            field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(self.initial_data)))
+        if "venue_snapshot" in self.initial_data:
+            field = "venue_snapshot"
             raise serializers.ValidationError({field: "This field is server-managed."})
         request = self.context.get("request")
         if request is not None and any(field in attrs for field in ("online_join_url", "online_access_instructions", "online_platform")):
@@ -185,16 +221,16 @@ class EventSeriesSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
         if attrs.get("category") is not None and not attrs["category"].is_active:
             raise serializers.ValidationError({"category": "Only active categories may be assigned."})
-        if attrs.get("venue") is not None and not attrs["venue"].is_active:
-            raise serializers.ValidationError({"venue": "Only active venues may be assigned."})
         if any(not tag.is_active for tag in attrs.get("tags", [])):
             raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
         return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        _project_snapshot_representation(data)
         request = self.context.get("request")
+        if not instance.location_source:
+            data["location_source"] = self.get_location_source(instance)
+        _project_location_snapshot_representation(data, request)
         allowed = False
         if request is not None:
             from staff_access.models import CapabilityDefinition

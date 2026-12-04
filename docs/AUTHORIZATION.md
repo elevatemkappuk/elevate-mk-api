@@ -754,3 +754,14 @@ operational Staff access. Viewer and Manager restoration is immediate only for
 an active eligible account; Administrator restoration remains independently
 approved. Existing pending invitation-backed reactivation requests are not
 automatically consumed or activated by this rule.
+## Events V1 Stage 4 location safeguards
+
+Location freshness and snapshot refresh are backend-authoritative. Freshness
+requires `EVENTS_LOCATION_SNAPSHOT_REFRESH`; restricted differences are exposed
+only with `EVENTS_LOCATION_RESTRICTED_READ`, and applying a refresh that changes
+restricted content additionally requires `EVENTS_LOCATION_RESTRICTED_MANAGE`.
+Preview revisions are checked again under row locks, and bulk refresh validates
+all selected records before writing any snapshot. Event and EventSeries Admin
+create/update paths call the same location services, so source consistency,
+Venue/Space availability, server-owned snapshots and publication checks are
+not bypassed by those forms. No Django superuser issue is changed here.

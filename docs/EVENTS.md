@@ -79,7 +79,7 @@ this remediation. Django Admin authorization remains a separate boundary.
 Focused serializer, service, compatibility, and Admin regression tests are
 written in `events/tests.py`, but are intentionally **not executed** in this
 stage. The capability migration is definition-only in this worktree and has
-not been applied to a database. Publication-worker recovery/lease work and
+not been applied to a database.
 media MIME/locking hardening remain outstanding later-stage work. The generic
 Django-superuser capability bypass is explicitly outside Stage 1 and remains
 deferred; this stage introduces no new bypass.
@@ -116,6 +116,28 @@ uses CRM session authentication with capability checks on every request.
 - Event and EventSeries location assignment paths lock the selected Venue and
   Space during validation and continue to preserve historical snapshots. No
   structured Event/Series write, refresh, or recovery workflow is added here.
+
+## Stage 4 Event and EventSeries location integration
+
+**Implemented / source-inspected; automated tests and runtime verification are
+unexecuted.** Event and EventSeries now accept the four approved location
+sources through the existing JSON persistence fields. Reusable Venue and
+optional Space assignments are validated and locked transactionally; one-off
+structured locations remain non-reusable and default a missing country to GB.
+
+New assignments capture schema-versioned server snapshots. Unrelated edits and
+unchanged Venue/Space identifiers preserve existing snapshots. Snapshot
+projections exclude operational, contact, rate, facility, photo, website,
+storage, and signed-URL data; restricted arrival information is capability
+gated. Explicit snapshot preview/apply and selected-record bulk refresh require
+refresh capability, management authorization, confirmation, reason, revision
+validation, and transactional audit metadata.
+
+Location navigation uses snapshot coordinates first and structured postal data
+second to create an HTTPS Google Maps destination. No geocoding, paid Maps
+dependency, device permission, Community integration, or Mobile integration was
+added. Physical publication requires structured address completeness; online
+publication retains existing online-access validation.
 
 The Django `events` app currently contains:
 
@@ -174,6 +196,11 @@ array contract for existing non-directory callers.
 | `GET` / `POST` | `/api/v1/venues/{venue_id}/rates/`, `/spaces/{space_id}/rates/` | Operations management/read |
 | `GET` / `POST` | `/api/v1/facilities/`, `/api/v1/venues/{venue_id}/facilities/` | Operations management/read |
 | `GET` / `POST` | `/api/v1/venues/{venue_id}/contacts/` | Venue contact management/read |
+| `GET` | `/api/v1/events/{id}/location/navigation/` | `EVENTS_READ`; snapshot-only HTTPS Maps destination |
+| `POST` | `/api/v1/events/{id}/location-refresh/{preview\|apply}/` | `EVENTS_EDIT` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH` |
+| `GET` | `/api/v1/event-series/{id}/location/navigation/` | `EVENTS_READ`; snapshot-only HTTPS Maps destination |
+| `POST` | `/api/v1/event-series/{id}/location-refresh/{preview\|apply}/` | `EVENTS_SERIES_MANAGE` plus refresh capability |
+| `POST` | `/api/v1/location-refresh/{events\|event-series}/bulk/` | Explicit selected-record atomic refresh |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
@@ -465,6 +492,39 @@ superuser override action requiring a reason and deletion confirmation; normal
 Admin deletion still uses the standard eligibility service.
 
 ## Capability and privacy boundary
+
+### Stage 4 closure: freshness and controlled recovery
+
+Location freshness is exposed for eligible future Events and active Series at
+`GET /api/v1/events/{id}/location/freshness/` and
+`GET /api/v1/event-series/{id}/location/freshness/`. The caller needs the
+corresponding Events read capability and `EVENTS_LOCATION_SNAPSHOT_REFRESH`.
+The response reports `general_changed`; `restricted_changed` is returned only
+with `EVENTS_LOCATION_RESTRICTED_READ`, otherwise it is `null`. No hashes,
+counts or protected values are returned. Freshness never updates a snapshot.
+
+Controlled recurrence recovery is available at
+`POST /api/v1/event-series/{id}/recovery/preview/` and
+`POST /api/v1/event-series/{id}/recovery/apply/`, using
+`EVENTS_SERIES_MANAGE`. Apply requires an explicit selected Series, preview
+`expected_revision`, reason and confirmation. It locks the Series, revalidates
+the current active Venue/Space, creates only missing future occurrences, and
+leaves customized, completed, cancelled, archived and existing occurrences
+unchanged. A durable `EventSeriesRecovery` row blocks ordinary generation
+until explicit recovery succeeds; reactivation or replacement does not resume
+generation automatically.
+
+Scheduled publication location failures are persisted as `FAILED` with the
+privacy-safe `LOCATION_VALIDATION_FAILED` code. The worker does not silently
+retry those failures; staff must create an explicit new schedule. Existing
+publication schedule identities and event records are preserved.
+
+Snapshot refresh apply revalidates permissions, eligibility, the selected
+source and the preview `candidate_revision` under transaction locking; apply
+must submit that source revision returned by preview. Restricted changes
+require both restricted read for inspection and restricted management for
+apply. Bulk refresh locks and previews every selected record before any write,
+so a failed target aborts the complete operation.
 
 Events use the existing Django CRM session boundary. Mobile JWTs are not an
 authentication path for these routes. The `0013_events_capabilities` data
