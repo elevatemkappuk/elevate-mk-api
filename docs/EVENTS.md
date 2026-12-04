@@ -1,13 +1,9 @@
 # Events V1
 
 Status: **Implemented / source-inspected; not accepted as fully verified.**
-This document records the committed Stage 1 reference at API commit `cd7da29`.
-The API worktree is not clean during this review: `events/models.py`,
-`events/serializers.py`, `events/services.py`, and the Events routing source have
-uncommitted changes. The route and workflow claims below
-therefore describe the committed reference, not an accepted working-tree
-baseline. The additive protected-media section below instead records the current
-working-tree implementation and supplied review evidence on 2026-12-02.
+This document records the committed Stage 1 reference at API commit `21775c2`.
+Stage 1C prerequisite hardening is recorded below as source-inspected and
+runtime-unverified until the deferred test and migration gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
@@ -41,6 +37,34 @@ schema.
 - Ordinary Venue permanent deletion is disabled in Django Admin, including
   bulk-delete hooks. There is no Venue delete API route. Event deletion rules
   are unchanged.
+
+## Stage 1C prerequisite hardening
+
+**Implemented / source-inspected; automated tests, migration application, and
+runtime endpoint verification remain unverified.** The existing Venue response
+is an explicit general-information projection and is available to authorized
+`EVENTS_READ` users; creation and updates remain separately managed. Event and
+Series responses project only the known legacy `venue_snapshot` keys, so future
+or arbitrary JSON keys are not exposed through ordinary responses. Stored
+snapshots are not rewritten.
+
+New Venue assignments and explicit replacements reject inactive Venues. Existing
+historical references remain valid for unrelated edits and unchanged Venue
+submissions. Immediate publication, scheduled publication, and recurrence
+generation cannot create new published/occurrence state against an inactive
+Venue. Existing published Events are not unpublished, and Venue reactivation
+does not automatically resume recurrence or publication retries.
+
+Location-shaped audit payloads are recursively reduced to change markers for
+snapshot, address, directions, and accessibility fields. Activity responses
+continue to use explicit allowlists and do not expose raw audit metadata. This
+does not inspect or rewrite historical audit rows, and it cannot determine
+whether approved legacy free-text values contain misclassified restricted
+content. A governed inventory of legacy location text and snapshots remains a
+release gate before Stage 2 protected projections.
+
+The generic Django-superuser authorization bypass remains explicitly outside
+this remediation. Django Admin authorization remains a separate boundary.
 
 Focused serializer, service, compatibility, and Admin regression tests are
 written in `events/tests.py`, but are intentionally **not executed** in this
@@ -97,6 +121,7 @@ array contract for existing non-directory callers.
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE`; explicit `DELETE EVENT` confirmation and deletion eligibility checks |
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |

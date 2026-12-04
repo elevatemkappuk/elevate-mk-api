@@ -557,3 +557,8 @@ class EventTagView(EventTaxonomyView):
 
 class VenueView(EventTaxonomyView):
     model = Venue; serializer_class = VenueSerializer; capability = CapabilityDefinition.EVENTS_VENUE_MANAGE
+
+    def get(self, request):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        return Response(self.serializer_class(self.model.objects.filter(is_active=True), many=True).data)

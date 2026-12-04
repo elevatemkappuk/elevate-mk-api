@@ -3,7 +3,11 @@ import json
 from rest_framework import serializers
 
 from events.models import Event, EventMedia, EventCategory, EventPublicationSchedule, EventSeries, EventTag, Venue
-from events.location_contract import SERVER_MANAGED_LOCATION_FIELDS
+from events.location_contract import (
+    SERVER_MANAGED_LOCATION_FIELDS,
+    VENUE_GENERAL_RESPONSE_FIELDS,
+    project_legacy_snapshot,
+)
 from events.services import sanitize_description_html
 
 
@@ -22,7 +26,12 @@ class EventTagSerializer(serializers.ModelSerializer):
 class VenueSerializer(serializers.ModelSerializer):
     class Meta:
         model = Venue
-        fields = ["id", "name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information", "is_active"]
+        fields = ["id", *VENUE_GENERAL_RESPONSE_FIELDS]
+
+
+def _project_snapshot_representation(data):
+    data["venue_snapshot"] = project_legacy_snapshot(data.get("venue_snapshot"))
+    return data
 
 
 class EventSeriesFutureUpdateSerializer(serializers.Serializer):
@@ -102,6 +111,7 @@ class EventSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        _project_snapshot_representation(data)
         request = self.context.get("request")
         allowed = False
         if request is not None:
@@ -157,6 +167,7 @@ class EventSeriesSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        _project_snapshot_representation(data)
         request = self.context.get("request")
         allowed = False
         if request is not None:

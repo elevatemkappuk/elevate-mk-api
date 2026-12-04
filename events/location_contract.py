@@ -17,6 +17,71 @@ class LocationSource:
 
 
 SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot"})
-LOCATION_AUDIT_REDACTED_FIELDS = frozenset({"venue_snapshot", "directions", "accessibility_information"})
-LOCATION_GENERAL_FIELDS = frozenset({"name", "town", "postcode"})
-LOCATION_RESTRICTED_FIELDS = frozenset({"address_line_1", "address_line_2", "directions", "accessibility_information"})
+LOCATION_AUDIT_REDACTED_FIELDS = frozenset({
+    "venue_snapshot",
+    "address_line_1",
+    "address_line_2",
+    "directions",
+    "accessibility_information",
+    "arrival_instructions",
+    "access_code",
+    "contact",
+    "contact_name",
+    "contact_email",
+    "contact_phone",
+    "internal_notes",
+})
+# These fields are approved general information in the existing Stage 1
+# contract, including the current structured address and accessibility text.
+LOCATION_GENERAL_FIELDS = frozenset({
+    "name", "address_line_1", "address_line_2", "town", "postcode",
+    "country_code", "directions", "accessibility_information",
+})
+# Future protected operational/contact/restricted fields are not persisted by
+# Stage 1 and therefore have no current field names to classify here.
+LOCATION_RESTRICTED_FIELDS = frozenset()
+
+# This is the complete Stage 1 Venue/snapshot response contract. Keeping the
+# projection explicit prevents future model fields or arbitrary legacy JSON
+# keys from being exposed through ordinary Events responses.
+VENUE_GENERAL_RESPONSE_FIELDS = (
+    "name", "address_line_1", "address_line_2", "town", "postcode",
+    "country_code", "directions", "accessibility_information", "is_active",
+)
+LEGACY_SNAPSHOT_RESPONSE_FIELDS = (
+    "name", "address_line_1", "address_line_2", "town", "postcode",
+    "country_code", "directions", "accessibility_information",
+)
+
+
+def project_legacy_snapshot(value):
+    """Return only the approved, known Stage 1 snapshot keys.
+
+    Stored snapshots are historical server-owned data and are not rewritten by
+    this projection. Unknown keys are omitted from ordinary API responses.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: value[key]
+        for key in LEGACY_SNAPSHOT_RESPONSE_FIELDS
+        if key in value
+    }
+
+
+def redact_location_audit_payload(value):
+    """Replace location values in nested audit payloads with change markers."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, child in value.items():
+            normalized = str(key).strip().lower()
+            if normalized in LOCATION_AUDIT_REDACTED_FIELDS:
+                redacted[key] = {"updated": True}
+            else:
+                redacted[key] = redact_location_audit_payload(child)
+        return redacted
+    if isinstance(value, list):
+        return [redact_location_audit_payload(child) for child in value]
+    if isinstance(value, tuple):
+        return tuple(redact_location_audit_payload(child) for child in value)
+    return value

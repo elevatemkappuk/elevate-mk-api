@@ -14,16 +14,16 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, ExternalEventReference, Venue
-from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, transition_event, update_media
+from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series
-from events.serializers import EventSerializer, EventSeriesSerializer
+from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
 from django.contrib import admin as django_admin
 from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
 from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
-from events.location_contract import LocationSource
+from events.location_contract import LocationSource, redact_location_audit_payload
 
 
 class VenueSnapshotFoundationTests(TestCase):
@@ -77,6 +77,64 @@ class VenueSnapshotFoundationTests(TestCase):
         event = Event.objects.create(name="Legacy location", start_at=self.starts_at, timezone="Europe/London", location_name="One-off room")
         self.assertEqual(EventSerializer(event).data["location_name"], "One-off room")
         self.assertEqual(LocationSource.VALUES, {"ONLINE", "REUSABLE_VENUE", "ONE_OFF_STRUCTURED", "LEGACY_UNSTRUCTURED"})
+
+    def test_general_venue_response_and_snapshot_projection_are_explicit(self):
+        venue_data = VenueSerializer(self.venue).data
+        self.assertEqual(
+            set(venue_data),
+            {"id", "name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information", "is_active"},
+        )
+        event = Event.objects.create(
+            name="Projected snapshot",
+            start_at=self.starts_at,
+            timezone="Europe/London",
+            venue=self.venue,
+            venue_snapshot={"name": "Civic Hall", "future_restricted_key": "must not escape"},
+        )
+        serialized = EventSerializer(event).data
+        self.assertEqual(serialized["venue_snapshot"], {"name": "Civic Hall"})
+
+    def test_nested_location_audit_payloads_use_change_markers(self):
+        projected = redact_location_audit_payload({
+            "venue_snapshot": {"address_line_1": "1 Main Street"},
+            "nested": [{"directions": "private arrival route", "name": "Civic Hall"}],
+        })
+        self.assertEqual(projected["venue_snapshot"], {"updated": True})
+        self.assertEqual(projected["nested"][0]["directions"], {"updated": True})
+        self.assertEqual(projected["nested"][0]["name"], "Civic Hall")
+
+    def test_inactive_venue_assignments_are_rejected_but_unchanged_references_survive(self):
+        inactive = Venue.objects.create(name="Closed venue", is_active=False)
+        with self.assertRaises(ValidationError):
+            create_event(actor=None, name="Blocked event", start_at=self.starts_at, timezone="Europe/London", venue=inactive)
+        with self.assertRaises(ValidationError):
+            create_event_series(actor=None, title="Blocked series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING, venue=inactive)
+
+        event = create_event(actor=None, name="Historical event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
+        self.venue.is_active = False
+        self.venue.save(update_fields=["is_active"])
+        update_event(event=event, actor=None, short_description="Unrelated edit")
+        update_event(event=event, actor=None, venue=self.venue)
+        with self.assertRaises(ValidationError):
+            update_event(event=event, actor=None, venue=inactive)
+
+    def test_inactive_venue_is_not_newly_published_or_scheduled(self):
+        inactive = Venue.objects.create(name="Unavailable", is_active=False)
+        event = Event.objects.create(name="Unavailable event", start_at=self.starts_at, timezone="Europe/London", venue=inactive)
+        with self.assertRaises(ValidationError):
+            transition_event(event=event, actor=None, transition="publish")
+        with self.assertRaises(ValidationError):
+            schedule_publication(event=event, actor=None, action="PUBLISH", execute_at=self.starts_at, idempotency_key="inactive-venue-publish")
+
+    def test_inactive_series_venue_cannot_generate_new_occurrences(self):
+        inactive = Venue.objects.create(name="Unavailable series venue", is_active=False)
+        series = EventSeries.objects.create(
+            title="Unavailable series", timezone="Europe/London", first_start_at=self.starts_at,
+            recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING,
+            venue=inactive, venue_snapshot=inactive.snapshot(),
+        )
+        with self.assertRaises(ValidationError):
+            generate_series_occurrences(series=series, limit=1)
 
     def test_service_paths_reject_client_snapshot_overrides(self):
         with self.assertRaises(ValidationError):
@@ -702,6 +760,13 @@ class EventAuthorizationEndpointTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_events_read_users_can_use_the_general_venue_lookup(self):
+        Venue.objects.create(name="CRM Venue", town="Milton Keynes", is_active=True)
+        response = self._client(self.viewer).get("/api/v1/venues/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data[0]["name"], "CRM Venue")
+        self.assertIn("directions", response.data[0])
 
     def test_superuser_without_crm_role_cannot_use_events_api(self):
         superuser = self._staff("events-unassigned-superuser@example.com")

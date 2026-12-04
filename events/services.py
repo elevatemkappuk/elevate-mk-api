@@ -21,7 +21,11 @@ from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
-from events.location_contract import LOCATION_AUDIT_REDACTED_FIELDS, SERVER_MANAGED_LOCATION_FIELDS
+from events.location_contract import (
+    LOCATION_AUDIT_REDACTED_FIELDS,
+    SERVER_MANAGED_LOCATION_FIELDS,
+    redact_location_audit_payload,
+)
 
 
 ALLOWED_RICH_TEXT_TAGS = {"p", "br", "strong", "em", "ul", "ol", "li", "a", "h2", "h3", "blockquote"}
@@ -89,7 +93,7 @@ def _audit(*, action, event, actor, changes=None):
         actor_user=actor,
         entity_type="Event",
         entity_id=event.pk,
-        changes=changes or {},
+        changes=redact_location_audit_payload(changes or {}),
     )
 
 
@@ -110,6 +114,7 @@ def create_event(*, actor, **values):
         field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
         raise ValidationError({field: "This field is server-managed."})
     if values.get("venue") is not None:
+        _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
@@ -138,6 +143,7 @@ def update_event(*, event, actor, **values):
     values["updated_by"] = actor
     venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
     if venue_changed:
+        _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
     changed = {}
     for key, value in values.items():
@@ -163,6 +169,11 @@ def _audit_value(value):
     return value
 
 
+def _require_active_venue(venue):
+    if venue is not None and not venue.is_active:
+        raise ValidationError({"venue": "Only active venues may be assigned."})
+
+
 @transaction.atomic
 def create_event_series(*, actor, **values):
     tags = values.pop("tags", None)
@@ -173,6 +184,7 @@ def create_event_series(*, actor, **values):
         field = next(iter(SERVER_MANAGED_LOCATION_FIELDS.intersection(values)))
         raise ValidationError({field: "This field is server-managed."})
     if values.get("venue") is not None:
+        _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot()
     series = EventSeries(**values)
     series.full_clean()
@@ -198,6 +210,7 @@ def update_event_series(*, series, actor, **values):
         raise ValidationError({"venue_snapshot": "This field is server-managed."})
     venue_changed = "venue" in values and (series.venue_id != getattr(values["venue"], "pk", None))
     if venue_changed:
+        _require_active_venue(values["venue"])
         values["venue_snapshot"] = values["venue"].snapshot() if values["venue"] is not None else {}
     changed = {}
     for key, value in values.items():
@@ -214,7 +227,13 @@ def update_event_series(*, series, actor, **values):
         series.tags.set(tags)
         changed["tags"] = {"updated": True}
     if changed:
-        record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type="EventSeries", entity_id=series.pk, changes=changed)
+        record_audit_event(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            actor_user=actor,
+            entity_type="EventSeries",
+            entity_id=series.pk,
+            changes=redact_location_audit_payload(changed),
+        )
     return series
 
 
@@ -387,6 +406,8 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     if transition == "publish":
+        if event.venue_id and not event.venue.is_active:
+            raise ValidationError({"event": "Events cannot be published while their venue is inactive."})
         if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}):
             raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
         event.publication_status = Event.PublicationStatus.PUBLISHED
@@ -442,6 +463,8 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     if not idempotency_key or parsed_execute_at is None or timezone.is_naive(parsed_execute_at):
         raise ValidationError({"execute_at": "A valid ISO datetime and idempotency key are required."})
     event = Event.objects.select_for_update().get(pk=event.pk)
+    if action == EventPublicationSchedule.Action.PUBLISH and event.venue_id and not event.venue.is_active:
+        raise ValidationError({"event": "Events cannot be scheduled for publication while their venue is inactive."})
     if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
         raise ValidationError({"event": "Archived, cancelled, or completed events cannot be scheduled."})
     schedule, created = EventPublicationSchedule.objects.get_or_create(
@@ -545,6 +568,8 @@ def recurrence_preview(*, series, horizon=None, limit=100):
 @transaction.atomic
 def generate_series_occurrences(*, series, actor=None, limit=100):
     series = EventSeries.objects.select_for_update().get(pk=series.pk)
+    if series.venue_id and not series.venue.is_active:
+        raise ValidationError({"venue": "Occurrences cannot be generated while the series venue is inactive."})
     preview = recurrence_preview(series=series, limit=limit)
     created = []
     for item in preview:
