@@ -98,18 +98,20 @@ class VenueSpaceSerializer(ParentScopedSerializerMixin, serializers.ModelSeriali
 class VenueLayoutCapacitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "venue"
     layout_code = serializers.SlugRelatedField(source="layout_type", slug_field="slug", queryset=LayoutType.objects.all())
+    reactivate = serializers.BooleanField(write_only=True, required=False, default=False)
     class Meta:
         model = VenueLayoutCapacity
-        fields = ["id", "venue", "layout_code", "capacity", "is_active", "created_at", "updated_at"]
+        fields = ["id", "venue", "layout_code", "capacity", "is_active", "reactivate", "created_at", "updated_at"]
         read_only_fields = ["id", "venue", "created_at", "updated_at"]
 
 
 class VenueSpaceLayoutCapacitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "space"
     layout_code = serializers.SlugRelatedField(source="layout_type", slug_field="slug", queryset=LayoutType.objects.all())
+    reactivate = serializers.BooleanField(write_only=True, required=False, default=False)
     class Meta:
         model = VenueSpaceLayoutCapacity
-        fields = ["id", "space", "layout_code", "capacity", "is_active", "created_at", "updated_at"]
+        fields = ["id", "space", "layout_code", "capacity", "is_active", "reactivate", "created_at", "updated_at"]
         read_only_fields = ["id", "space", "created_at", "updated_at"]
 
 
@@ -140,17 +142,19 @@ class FacilityDefinitionSerializer(serializers.ModelSerializer):
 
 class VenueFacilitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "venue"
+    reactivate = serializers.BooleanField(write_only=True, required=False, default=False)
     class Meta:
         model = VenueFacility
-        fields = ["id", "venue", "facility", "notes", "is_active", "created_at", "updated_at"]
+        fields = ["id", "venue", "facility", "notes", "is_active", "reactivate", "created_at", "updated_at"]
         read_only_fields = ["id", "venue", "created_at", "updated_at"]
 
 
 class VenueSpaceFacilitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "space"
+    reactivate = serializers.BooleanField(write_only=True, required=False, default=False)
     class Meta:
         model = VenueSpaceFacility
-        fields = ["id", "space", "facility", "notes", "is_active", "created_at", "updated_at"]
+        fields = ["id", "space", "facility", "notes", "is_active", "reactivate", "created_at", "updated_at"]
         read_only_fields = ["id", "space", "created_at", "updated_at"]
 
 

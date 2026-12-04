@@ -223,6 +223,8 @@ class CapabilityDefinition(models.Model):
     EVENTS_ARCHIVE = "EVENTS_ARCHIVE"
     EVENTS_RESTORE = "EVENTS_RESTORE"
     EVENTS_DELETE = "EVENTS_DELETE"
+    EVENTS_FACILITY_CATALOGUE_MANAGE = "EVENTS_FACILITY_CATALOGUE_MANAGE"
+    EVENTS_LAYOUT_CATALOGUE_MANAGE = "EVENTS_LAYOUT_CATALOGUE_MANAGE"
 
     CANONICAL_CAPABILITIES = (
         (PERSON_CONTACT_READ, "Person contact read", "Read permitted Person contact details."),
@@ -254,6 +256,8 @@ class CapabilityDefinition(models.Model):
         (EVENTS_ARCHIVE, "Events archive", "Archive event records."),
         (EVENTS_RESTORE, "Events restore", "Restore archived event records."),
         (EVENTS_DELETE, "Events delete", "Permanently delete eligible event records."),
+        (EVENTS_FACILITY_CATALOGUE_MANAGE, "Events facility catalogue management", "Manage centralized facility categories and facility definitions."),
+        (EVENTS_LAYOUT_CATALOGUE_MANAGE, "Events layout catalogue management", "Manage centralized layout types."),
     )
 
     code = models.CharField(max_length=64, unique=True)

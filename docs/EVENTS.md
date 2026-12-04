@@ -65,14 +65,24 @@ existing facility category text where unambiguous, and seeds only missing
 starter records. It is intentionally irreversible because the legacy layout
 columns are removed; recovery therefore requires a verified pre-application
 backup rather than a routine Django rollback. Migration-based initialization
-does not fabricate an actor or audit event because historical migration models
-cannot safely identify one; a future catalogue administration workflow must
-add the approved system-generated audit boundary. Compatibility writes resolve
+Migration `events.0010_catalogue_initialization_audit` records one idempotent,
+actorless system initialization event using the actual migration execution time
+and resulting catalogue counts; it does not fabricate a staff actor or
+historical timestamp. Compatibility writes resolve
 existing active backend-owned slugs/categories only, never create catalogue
 rows, and inactive catalogue entries remain readable for historical
-assignments. Catalogue management capabilities, catalogue API endpoints, bulk
-assignment, impact confirmations, reactivation workflows and CRM
-Administration remain pending later implementation.
+assignments. Catalogue management capabilities, catalogue list/detail/lifecycle,
+ordering, impact, activity and bulk-assignment endpoints are implemented in the
+backend; CRM catalogue interfaces remain outside this stage.
+
+Catalogue mutation requires independent `EVENTS_FACILITY_CATALOGUE_MANAGE` or
+`EVENTS_LAYOUT_CATALOGUE_MANAGE` capability authority. Venue operations
+management does not imply catalogue management. Assignment mutation continues
+to require `EVENTS_VENUE_OPERATIONS_MANAGE`, and removed assignments require
+explicit reactivation. Impact responses expose authorized aggregate counts only.
+Bulk assignment uses a read-only owner-scoped impact preview and state-bound
+impact token; the mutation requires that token, an explicit confirmation and a
+reason, then recomputes the token under the owner lock before committing.
 
 ## Prerequisite hardening
 

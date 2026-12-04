@@ -2,6 +2,7 @@ from django.urls import path
 
 from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView, EventLocationNavigationView, EventLocationFreshnessView, EventLocationRefreshView, EventSeriesLocationNavigationView, EventSeriesLocationFreshnessView, EventSeriesLocationRefreshView, EventSeriesRecoveryView, LocationBulkRefreshView
 from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionView, VenueActivityView, VenueAssociationsView, VenueContactDetailView, VenueContactView, VenueDependenciesView, VenueDetailView, VenueDirectoryView, VenueDuplicateView, VenueFacilityDetailView, VenueFacilityView, VenueLayoutDetailView, VenueLayoutView, VenueLifecycleView, VenueRateDetailView, VenueRateView, VenueSpaceActivityView, VenueSpaceDependenciesView, VenueSpaceDetailView, VenueSpaceFacilityDetailView, VenueSpaceFacilityView, VenueSpaceLayoutDetailView, VenueSpaceLayoutView, VenueSpaceLifecycleView, VenueSpaceListCreateView, VenueSpaceRateDetailView, VenueSpaceRateView
+from events.catalogue_views import CatalogueActivityView, CatalogueImpactView, CatalogueLifecycleView, FacilityBulkAssignmentView, FacilityBulkImpactView, FacilityCategoryCatalogueDetailView, FacilityCategoryCatalogueView, FacilityCategoryReorderView, FacilityDefinitionCatalogueDetailView, FacilityDefinitionCatalogueView, LayoutTypeCatalogueDetailView, LayoutTypeCatalogueView, LayoutTypeReorderView, SpaceFacilityBulkAssignmentView, SpaceFacilityBulkImpactView
 from events.photo_views import VenuePhotoAccessView, VenuePhotoDetailView, VenuePhotoListCreateView, VenuePhotoPreviewView, VenuePhotoReorderView, VenueSpacePhotoAccessView, VenueSpacePhotoDetailView, VenueSpacePhotoListCreateView, VenueSpacePhotoPreviewView, VenueSpacePhotoReorderView
 
 urlpatterns = [
@@ -67,11 +68,26 @@ urlpatterns = [
     path("venues/<int:venue_pk>/spaces/<int:space_pk>/rates/", VenueSpaceRateView.as_view(), name="venue-space-rate-list-create"),
     path("venues/<int:venue_pk>/spaces/<int:space_pk>/rates/<int:pk>/", VenueSpaceRateDetailView.as_view(), name="venue-space-rate-detail"),
     path("venues/<int:venue_pk>/facilities/", VenueFacilityView.as_view(), name="venue-facility-list-create"),
+    path("venues/<int:venue_pk>/facilities/bulk/", FacilityBulkAssignmentView.as_view(), name="venue-facility-bulk"),
+    path("venues/<int:venue_pk>/facilities/bulk-impact/", FacilityBulkImpactView.as_view(), name="venue-facility-bulk-impact"),
     path("venues/<int:venue_pk>/facilities/<int:pk>/", VenueFacilityDetailView.as_view(), name="venue-facility-detail"),
     path("venues/<int:venue_pk>/spaces/<int:space_pk>/facilities/", VenueSpaceFacilityView.as_view(), name="venue-space-facility-list-create"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/facilities/bulk/", SpaceFacilityBulkAssignmentView.as_view(), name="venue-space-facility-bulk"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/facilities/bulk-impact/", SpaceFacilityBulkImpactView.as_view(), name="venue-space-facility-bulk-impact"),
     path("venues/<int:venue_pk>/spaces/<int:space_pk>/facilities/<int:pk>/", VenueSpaceFacilityDetailView.as_view(), name="venue-space-facility-detail"),
     path("venues/<int:venue_pk>/contacts/", VenueContactView.as_view(), name="venue-contact-list-create"),
     path("venues/<int:venue_pk>/contacts/<int:pk>/", VenueContactDetailView.as_view(), name="venue-contact-detail"),
     path("facilities/", FacilityDefinitionView.as_view(), name="facility-definition-list-create"),
     path("facilities/<int:pk>/", FacilityDefinitionDetailView.as_view(), name="facility-definition-detail"),
+    path("catalogue/categories/", FacilityCategoryCatalogueView.as_view(), name="facility-category-catalogue"),
+    path("catalogue/categories/reorder/", FacilityCategoryReorderView.as_view(), name="facility-category-reorder"),
+    path("catalogue/categories/<str:pk>/", FacilityCategoryCatalogueDetailView.as_view(), name="facility-category-catalogue-detail"),
+    path("catalogue/facilities/", FacilityDefinitionCatalogueView.as_view(), name="facility-definition-catalogue"),
+    path("catalogue/facilities/<int:pk>/", FacilityDefinitionCatalogueDetailView.as_view(), name="facility-definition-catalogue-detail"),
+    path("catalogue/layout-types/", LayoutTypeCatalogueView.as_view(), name="layout-type-catalogue"),
+    path("catalogue/layout-types/reorder/", LayoutTypeReorderView.as_view(), name="layout-type-reorder"),
+    path("catalogue/layout-types/<str:pk>/", LayoutTypeCatalogueDetailView.as_view(), name="layout-type-catalogue-detail"),
+    path("catalogue/impact/<str:entity_type>/<str:pk>/", CatalogueImpactView.as_view(), name="catalogue-impact"),
+    path("catalogue/lifecycle/<str:entity_type>/<int:pk>/", CatalogueLifecycleView.as_view(), name="catalogue-lifecycle"),
+    path("catalogue/activity/<str:entity_type>/<str:entity_id>/", CatalogueActivityView.as_view(), name="catalogue-activity"),
 ]

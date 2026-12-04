@@ -6,6 +6,7 @@ from events.models import (Event, EventCategory, EventDeletionEvidence, EventMed
 from events.photo_services import create_photo, remove_photo, update_photo
 from events.services import create_event_series, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_media, validate_external_video, validate_media_upload
 from events.venue_services import (assign_facility, create_space, create_venue, save_contact, save_facility_definition, save_space_rate, save_venue_rate, transition_space, transition_venue, update_space, update_venue, upsert_space_layout, upsert_venue_layout)
+from events.catalogue_services import save_category, save_facility, save_layout_type
 
 
 class EventAdminActionForm(forms.Form):
@@ -394,7 +395,10 @@ class VenueSpacePhotoAdmin(VenuePhotoAdminBase):
 
 
 class VenueFoundationServiceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    pass
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
 
 
 @admin.register(FacilityCategory)
@@ -406,6 +410,10 @@ class FacilityCategoryAdmin(VenueFoundationServiceAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
+    def save_model(self, request, obj, form, change):
+        saved = save_category(actor=request.user, request=request, category=obj if change else None, name=obj.name, description=obj.description, is_active=obj.is_active, display_order=obj.display_order, reason="Django Admin catalogue management", confirm=True)
+        obj.pk = saved.pk
+
 
 @admin.register(LayoutType)
 class LayoutTypeAdmin(VenueFoundationServiceAdmin):
@@ -415,6 +423,10 @@ class LayoutTypeAdmin(VenueFoundationServiceAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def save_model(self, request, obj, form, change):
+        saved = save_layout_type(actor=request.user, request=request, layout_type=obj if change else None, name=obj.name, description=obj.description, icon_identifier=obj.icon_identifier, is_active=obj.is_active, display_order=obj.display_order, reason="Django Admin catalogue management", confirm=True)
+        obj.pk = saved.pk
 
 @admin.register(VenueLayoutCapacity)
 class VenueLayoutCapacityAdmin(VenueFoundationServiceAdmin):
@@ -479,7 +491,7 @@ class FacilityDefinitionAdmin(VenueFoundationServiceAdmin):
 
     def save_model(self, request, obj, form, change):
         fields = ("name", "category", "description", "is_active")
-        saved = save_facility_definition(definition=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
+        saved = save_facility(facility=obj if change else None, actor=request.user, request=request, reason="Django Admin catalogue management", confirm=True, **{field: getattr(obj, field) for field in fields})
         obj.pk = saved.pk
 
 

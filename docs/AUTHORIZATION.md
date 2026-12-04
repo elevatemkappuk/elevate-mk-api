@@ -287,8 +287,8 @@ The historical capability-and-audit foundation contains those six baseline capab
 `LEGAL_HOLD_ADMIN`. The current source catalogue additionally contains the Events capability
 definitions introduced by `staff_access.0013_events_capabilities` and
 `staff_access.0014_events_venue_location_capabilities`. The current source therefore defines
-29 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
-28 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+31 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+30 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
 disclosed through `GET /api/v1/staff/access/me/`.
 
 Migration `staff_access.0008_legal_hold_admin` advances the
@@ -325,19 +325,14 @@ role-based permission class; capability endpoint enforcement remains deferred.
 
 ### Current catalogue status
 
-**Implemented in source:** the 29 current `CapabilityDefinition` codes and the
-28-code CRM disclosure allowlist described above. Existing individual grants,
-restrictions and role defaults remain governed by the backend evaluator.
+**Implemented in source:** the 31 current `CapabilityDefinition` codes and the
+30-code CRM disclosure allowlist described above. `EVENTS_FACILITY_CATALOGUE_MANAGE`
+and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
+`CRM_ADMIN` by `staff_access.0015_events_catalogue_capabilities`, and evaluated
+at request time for individual grants, restrictions and revocation.
 
-**Approved but not implemented:**
-
-- `EVENTS_FACILITY_CATALOGUE_MANAGE`
-- `EVENTS_LAYOUT_CATALOGUE_MANAGE`
-
-These two codes must not be added to the API registry, role defaults, disclosure
-allowlist or CRM parser until their implementation stage is approved and the
-coordinated CRM compatibility release is available. Their approved default is
-CRM Administrators, with individual grants and restrictions supported.
+The CRM compatibility release must be deployed before the API begins disclosing
+the two new codes through the ordinary capability projection.
 
 ### Capability governance activation boundary
 

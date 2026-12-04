@@ -333,9 +333,9 @@ def normalized_duplicate_candidates(*, name, address_line_1="", address_line_2="
     return matches
 
 
-def _resolve_layout_type(*, layout_type=None, layout_code=None):
+def _resolve_layout_type(*, layout_type=None, layout_code=None, allow_inactive=False):
     if layout_type is not None:
-        if not layout_type.is_active:
+        if not layout_type.is_active and not allow_inactive:
             raise ValidationError({"layout_code": "The selected layout type is inactive."})
         return layout_type
     if not layout_code:
@@ -347,27 +347,53 @@ def _resolve_layout_type(*, layout_type=None, layout_code=None):
 
 
 @transaction.atomic
-def upsert_venue_layout(*, venue, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True):
+def upsert_venue_layout(*, venue, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True, reactivate=False, assignment=None):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     locked = _require_nonarchived_venue_for_write(venue)
     if locked.maximum_capacity is not None and capacity > locked.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the Venue maximum capacity."})
-    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code)
-    layout, _ = VenueLayoutCapacity.all_objects.update_or_create(venue=locked, layout_type=layout_type, defaults={"capacity": capacity, "is_active": is_active})
+    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code, allow_inactive=True)
+    existing = VenueLayoutCapacity.all_objects.select_for_update().filter(venue=locked, layout_type=layout_type).first() if assignment is None else VenueLayoutCapacity.all_objects.select_for_update().get(pk=assignment.pk, venue=locked)
+    if not layout_type.is_active and (existing is None or existing.layout_type_id != layout_type.pk):
+        raise ValidationError({"layout_code": "Inactive layout types cannot be newly assigned."})
+    if assignment is not None and existing.layout_type_id != layout_type.pk and VenueLayoutCapacity.all_objects.filter(venue=locked, layout_type=layout_type).exclude(pk=existing.pk).exists():
+        raise ValidationError({"layout_code": "The Venue already has this layout type assigned."})
+    if existing is not None and not existing.is_active and is_active and not reactivate and not _trusted_admin_request(request):
+        raise ValidationError({"reactivate": "Explicit reactivation is required for a removed assignment."})
+    if existing is None:
+        layout = VenueLayoutCapacity.objects.create(venue=locked, layout_type=layout_type, capacity=capacity, is_active=is_active)
+    else:
+        existing.capacity = capacity
+        existing.is_active = is_active
+        existing.save(update_fields=["capacity", "is_active", "updated_at"])
+        layout = existing
     _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_UPDATED", fields={"layout_type", "capacity", "is_active"})
     return layout
 
 
 @transaction.atomic
-def upsert_space_layout(*, space, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True):
+def upsert_space_layout(*, space, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True, reactivate=False, assignment=None):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     parent, locked = _lock_nonarchived_space_for_write(space)
     if locked.maximum_capacity is not None and capacity > locked.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the Space maximum capacity."})
     if locked.maximum_capacity is None and parent.maximum_capacity is not None and capacity > parent.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the parent Venue maximum capacity."})
-    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code)
-    layout, _ = VenueSpaceLayoutCapacity.all_objects.update_or_create(space=locked, layout_type=layout_type, defaults={"capacity": capacity, "is_active": is_active})
+    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code, allow_inactive=True)
+    existing = VenueSpaceLayoutCapacity.all_objects.select_for_update().filter(space=locked, layout_type=layout_type).first() if assignment is None else VenueSpaceLayoutCapacity.all_objects.select_for_update().get(pk=assignment.pk, space=locked)
+    if not layout_type.is_active and (existing is None or existing.layout_type_id != layout_type.pk):
+        raise ValidationError({"layout_code": "Inactive layout types cannot be newly assigned."})
+    if assignment is not None and existing.layout_type_id != layout_type.pk and VenueSpaceLayoutCapacity.all_objects.filter(space=locked, layout_type=layout_type).exclude(pk=existing.pk).exists():
+        raise ValidationError({"layout_code": "The Space already has this layout type assigned."})
+    if existing is not None and not existing.is_active and is_active and not reactivate and not _trusted_admin_request(request):
+        raise ValidationError({"reactivate": "Explicit reactivation is required for a removed assignment."})
+    if existing is None:
+        layout = VenueSpaceLayoutCapacity.objects.create(space=locked, layout_type=layout_type, capacity=capacity, is_active=is_active)
+    else:
+        existing.capacity = capacity
+        existing.is_active = is_active
+        existing.save(update_fields=["capacity", "is_active", "updated_at"])
+        layout = existing
     _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_UPDATED", fields={"layout_type", "capacity", "is_active"})
     return layout
 
@@ -446,7 +472,7 @@ def save_space_rate(*, space, actor, request=None, rate=None, **values):
 
 @transaction.atomic
 def save_facility_definition(*, actor, request=None, definition=None, **values):
-    _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
+    _require(actor, CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE, request)
     if definition is None:
         definition = FacilityDefinition(**values)
     else:
@@ -460,7 +486,7 @@ def save_facility_definition(*, actor, request=None, definition=None, **values):
 
 
 @transaction.atomic
-def assign_facility(*, owner, facility, actor, request=None, space=False, notes="", is_active=True):
+def assign_facility(*, owner, facility, actor, request=None, space=False, notes="", is_active=True, reactivate=False):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     if space:
         _, owner = _lock_nonarchived_space_for_write(owner)
@@ -473,11 +499,13 @@ def assign_facility(*, owner, facility, actor, request=None, space=False, notes=
     if not facility.is_active and existing is None:
         raise ValidationError({"facility": "Inactive facility definitions cannot be newly assigned."})
     assignment, created = model.objects.get_or_create(**{field: owner, "facility": facility}, defaults={"notes": notes, "is_active": is_active})
+    if not created and not assignment.is_active and is_active and not reactivate and not _trusted_admin_request(request):
+        raise ValidationError({"reactivate": "Explicit reactivation is required for a removed assignment."})
     if not created:
         assignment.notes = notes
         assignment.is_active = is_active
         assignment.save(update_fields=["notes", "is_active", "updated_at"])
-    _audit(actor=actor, entity_type=owner.__class__.__name__, entity_id=owner.pk, operation="FACILITY_ASSIGNED", fields={"facility", "notes", "is_active"})
+    _audit(actor=actor, entity_type=owner.__class__.__name__, entity_id=owner.pk, operation="FACILITY_REACTIVATED" if not created and is_active and reactivate else "FACILITY_ASSIGNED", fields={"facility", "notes", "is_active"})
     return assignment
 
 

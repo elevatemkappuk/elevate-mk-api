@@ -1,3 +1,5 @@
+import logging
+
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.http import Http404
@@ -8,6 +10,7 @@ from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
+from audit.services import record_audit_event
 from events.models import (
     Event, EventSeries, FacilityDefinition, Venue, VenueContact, VenueFacility,
     VenueHireRate, VenueLayoutCapacity, VenueSpace, VenueSpaceFacility,
@@ -26,8 +29,11 @@ from events.venue_services import (
     save_space_rate, save_venue_rate, transition_space, transition_venue,
     update_space, update_venue, upsert_space_layout, upsert_venue_layout,
 )
+from events.catalogue_services import CATALOGUE_MUTATION_CAPABILITY
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess, user_has_capability
+
+logger = logging.getLogger(__name__)
 
 
 class VenueBaseView(APIView):
@@ -38,6 +44,18 @@ class VenueBaseView(APIView):
         return user_has_capability(request.user, capability, request=request)
 
     def deny(self):
+        request = getattr(self, "request", None)
+        if request is not None and request.method in {"POST", "PATCH", "DELETE"} and any(segment in request.path_info for segment in ("/facilities/", "/layouts/", "/catalogue/")):
+            try:
+                record_audit_event(
+                    action=AuditEvent.Action.CATALOGUE_AUTHORIZATION_DENIED,
+                    actor_user=request.user if getattr(request.user, "is_authenticated", False) else None,
+                    entity_type="CatalogueAuthorization",
+                    entity_id=None,
+                    metadata={"operation": request.method, "outcome": "DENIED"},
+                )
+            except Exception:
+                logger.exception("Failed to persist catalogue authorization denial audit event.")
         return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
 
     def validation_error(self, exc):
@@ -295,7 +313,12 @@ class VenueLayoutView(VenueBaseView):
     def get(self, request, venue_pk):
         if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ):
             return self.deny()
-        return Response(VenueLayoutCapacitySerializer(VenueLayoutCapacity.objects.filter(venue_id=venue_pk), many=True).data)
+        queryset = VenueLayoutCapacity.objects.filter(venue_id=venue_pk)
+        if request.query_params.get("include_removed") == "true":
+            if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE):
+                return self.deny()
+            queryset = VenueLayoutCapacity.all_objects.filter(venue_id=venue_pk)
+        return Response(VenueLayoutCapacitySerializer(queryset, many=True).data)
 
     def post(self, request, venue_pk):
         serializer = VenueLayoutCapacitySerializer(data=request.data)
@@ -315,7 +338,12 @@ class VenueSpaceLayoutView(VenueBaseView):
     def get(self, request, venue_pk, space_pk):
         if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ):
             return self.deny()
-        return Response(VenueSpaceLayoutCapacitySerializer(VenueSpaceLayoutCapacity.objects.filter(space_id=space_pk, space__venue_id=venue_pk), many=True).data)
+        queryset = VenueSpaceLayoutCapacity.objects.filter(space_id=space_pk, space__venue_id=venue_pk)
+        if request.query_params.get("include_removed") == "true":
+            if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE):
+                return self.deny()
+            queryset = VenueSpaceLayoutCapacity.all_objects.filter(space_id=space_pk, space__venue_id=venue_pk)
+        return Response(VenueSpaceLayoutCapacitySerializer(queryset, many=True).data)
 
     def post(self, request, venue_pk, space_pk):
         serializer = VenueSpaceLayoutCapacitySerializer(data=request.data)
@@ -334,7 +362,7 @@ class VenueSpaceLayoutView(VenueBaseView):
 class VenueLayoutDetailView(VenueBaseView):
     def patch(self, request, venue_pk, pk):
         try:
-            layout = VenueLayoutCapacity.objects.get(pk=pk, venue_id=venue_pk)
+            layout = VenueLayoutCapacity.all_objects.get(pk=pk, venue_id=venue_pk)
         except VenueLayoutCapacity.DoesNotExist:
             raise Http404
         serializer = VenueLayoutCapacitySerializer(layout, data=request.data, partial=True)
@@ -344,6 +372,7 @@ class VenueLayoutDetailView(VenueBaseView):
             values.setdefault("layout_type", layout.layout_type)
             values.setdefault("capacity", layout.capacity)
             values.setdefault("is_active", layout.is_active)
+            values["assignment"] = layout
             saved = upsert_venue_layout(venue=layout.venue, actor=request.user, request=request, **values)
         except PermissionDenied:
             return self.deny()
@@ -353,7 +382,7 @@ class VenueLayoutDetailView(VenueBaseView):
 
     def delete(self, request, venue_pk, pk):
         try:
-            layout = VenueLayoutCapacity.objects.get(pk=pk, venue_id=venue_pk)
+            layout = VenueLayoutCapacity.all_objects.get(pk=pk, venue_id=venue_pk)
             remove_venue_layout(layout=layout, actor=request.user, request=request)
         except VenueLayoutCapacity.DoesNotExist:
             raise Http404
@@ -365,7 +394,7 @@ class VenueLayoutDetailView(VenueBaseView):
 class VenueSpaceLayoutDetailView(VenueBaseView):
     def patch(self, request, venue_pk, space_pk, pk):
         try:
-            layout = VenueSpaceLayoutCapacity.objects.get(pk=pk, space_id=space_pk, space__venue_id=venue_pk)
+            layout = VenueSpaceLayoutCapacity.all_objects.get(pk=pk, space_id=space_pk, space__venue_id=venue_pk)
         except VenueSpaceLayoutCapacity.DoesNotExist:
             raise Http404
         serializer = VenueSpaceLayoutCapacitySerializer(layout, data=request.data, partial=True)
@@ -375,6 +404,7 @@ class VenueSpaceLayoutDetailView(VenueBaseView):
             values.setdefault("layout_type", layout.layout_type)
             values.setdefault("capacity", layout.capacity)
             values.setdefault("is_active", layout.is_active)
+            values["assignment"] = layout
             saved = upsert_space_layout(space=layout.space, actor=request.user, request=request, **values)
         except PermissionDenied:
             return self.deny()
@@ -384,7 +414,7 @@ class VenueSpaceLayoutDetailView(VenueBaseView):
 
     def delete(self, request, venue_pk, space_pk, pk):
         try:
-            layout = VenueSpaceLayoutCapacity.objects.get(pk=pk, space_id=space_pk, space__venue_id=venue_pk)
+            layout = VenueSpaceLayoutCapacity.all_objects.get(pk=pk, space_id=space_pk, space__venue_id=venue_pk)
             remove_space_layout(layout=layout, actor=request.user, request=request)
         except VenueSpaceLayoutCapacity.DoesNotExist:
             raise Http404
@@ -440,7 +470,7 @@ class FacilityDefinitionView(VenueBaseView):
         return Response(FacilityDefinitionSerializer(FacilityDefinition.objects.order_by("name", "id"), many=True).data)
 
     def post(self, request):
-        if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE):
+        if not self.allowed(request, CATALOGUE_MUTATION_CAPABILITY):
             return self.deny()
         serializer = FacilityDefinitionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -457,13 +487,18 @@ class VenueFacilityView(VenueBaseView):
     def get(self, request, venue_pk):
         if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ):
             return self.deny()
-        return Response(VenueFacilitySerializer(VenueFacility.objects.filter(venue_id=venue_pk), many=True).data)
+        queryset = VenueFacility.objects.filter(venue_id=venue_pk, is_active=True)
+        if request.query_params.get("include_removed") == "true":
+            if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE):
+                return self.deny()
+            queryset = VenueFacility.objects.filter(venue_id=venue_pk)
+        return Response(VenueFacilitySerializer(queryset, many=True).data)
 
     def post(self, request, venue_pk):
         serializer = VenueFacilitySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            assignment = assign_facility(owner=Venue.objects.get(pk=venue_pk), facility=FacilityDefinition.objects.get(pk=serializer.validated_data["facility"].pk), actor=request.user, request=request, notes=serializer.validated_data.get("notes", ""), is_active=serializer.validated_data.get("is_active", True))
+            assignment = assign_facility(owner=Venue.objects.get(pk=venue_pk), facility=FacilityDefinition.objects.get(pk=serializer.validated_data["facility"].pk), actor=request.user, request=request, notes=serializer.validated_data.get("notes", ""), is_active=serializer.validated_data.get("is_active", True), reactivate=serializer.validated_data.get("reactivate", False))
         except (Venue.DoesNotExist, FacilityDefinition.DoesNotExist):
             raise Http404
         except PermissionDenied:
@@ -477,13 +512,18 @@ class VenueSpaceFacilityView(VenueBaseView):
     def get(self, request, venue_pk, space_pk):
         if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ):
             return self.deny()
-        return Response(VenueSpaceFacilitySerializer(VenueSpaceFacility.objects.filter(space_id=space_pk, space__venue_id=venue_pk), many=True).data)
+        queryset = VenueSpaceFacility.objects.filter(space_id=space_pk, space__venue_id=venue_pk, is_active=True)
+        if request.query_params.get("include_removed") == "true":
+            if not self.allowed(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE):
+                return self.deny()
+            queryset = VenueSpaceFacility.objects.filter(space_id=space_pk, space__venue_id=venue_pk)
+        return Response(VenueSpaceFacilitySerializer(queryset, many=True).data)
 
     def post(self, request, venue_pk, space_pk):
         serializer = VenueSpaceFacilitySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            assignment = assign_facility(owner=VenueSpace.objects.get(pk=space_pk, venue_id=venue_pk), facility=FacilityDefinition.objects.get(pk=serializer.validated_data["facility"].pk), actor=request.user, request=request, space=True, notes=serializer.validated_data.get("notes", ""), is_active=serializer.validated_data.get("is_active", True))
+            assignment = assign_facility(owner=VenueSpace.objects.get(pk=space_pk, venue_id=venue_pk), facility=FacilityDefinition.objects.get(pk=serializer.validated_data["facility"].pk), actor=request.user, request=request, space=True, notes=serializer.validated_data.get("notes", ""), is_active=serializer.validated_data.get("is_active", True), reactivate=serializer.validated_data.get("reactivate", False))
         except (VenueSpace.DoesNotExist, FacilityDefinition.DoesNotExist):
             raise Http404
         except PermissionDenied:
@@ -502,7 +542,7 @@ class VenueFacilityDetailView(VenueBaseView):
         serializer = VenueFacilitySerializer(assignment, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
-            saved = assign_facility(owner=assignment.venue, facility=assignment.facility, actor=request.user, request=request, notes=serializer.validated_data.get("notes", assignment.notes), is_active=serializer.validated_data.get("is_active", assignment.is_active))
+            saved = assign_facility(owner=assignment.venue, facility=assignment.facility, actor=request.user, request=request, notes=serializer.validated_data.get("notes", assignment.notes), is_active=serializer.validated_data.get("is_active", assignment.is_active), reactivate=serializer.validated_data.get("reactivate", False))
         except PermissionDenied:
             return self.deny()
         except DjangoValidationError as exc:
@@ -530,7 +570,7 @@ class VenueSpaceFacilityDetailView(VenueBaseView):
         serializer = VenueSpaceFacilitySerializer(assignment, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
-            saved = assign_facility(owner=assignment.space, facility=assignment.facility, actor=request.user, request=request, space=True, notes=serializer.validated_data.get("notes", assignment.notes), is_active=serializer.validated_data.get("is_active", assignment.is_active))
+            saved = assign_facility(owner=assignment.space, facility=assignment.facility, actor=request.user, request=request, space=True, notes=serializer.validated_data.get("notes", assignment.notes), is_active=serializer.validated_data.get("is_active", assignment.is_active), reactivate=serializer.validated_data.get("reactivate", False))
         except PermissionDenied:
             return self.deny()
         except DjangoValidationError as exc:
@@ -605,6 +645,8 @@ class VenueSpaceRateDetailView(VenueBaseView):
 
 class FacilityDefinitionDetailView(VenueBaseView):
     def patch(self, request, pk):
+        if not self.allowed(request, CATALOGUE_MUTATION_CAPABILITY):
+            return self.deny()
         try:
             definition = FacilityDefinition.objects.get(pk=pk)
         except FacilityDefinition.DoesNotExist:

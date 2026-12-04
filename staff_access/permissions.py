@@ -45,6 +45,8 @@ CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST = frozenset({
     CapabilityDefinition.EVENTS_ARCHIVE,
     CapabilityDefinition.EVENTS_RESTORE,
     CapabilityDefinition.EVENTS_DELETE,
+    CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE,
+    CapabilityDefinition.EVENTS_LAYOUT_CATALOGUE_MANAGE,
 })
 CRM_OPERATIONAL_ROLE_CODES = tuple(code for code, _name in StaffRole.CANONICAL_ROLES)
 GOVERNANCE_DENIAL_ACTION = AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED

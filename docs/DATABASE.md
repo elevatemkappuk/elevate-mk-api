@@ -456,7 +456,13 @@ rolls back the schema and data work performed by this migration.
 Existing API `layout_code` payloads are compatibility readers/writers backed by the
 central `LayoutType.slug`; only active layout types/categories can be selected
 for new writes, while existing assignments and inactive catalogue rows remain
-readable. New catalogue endpoints and management workflows remain pending.
+readable. Catalogue services and assignment workflows are implemented in the
+Events API; the CRM catalogue interface remains a downstream dependency.
+
+Migration `events.0010_catalogue_initialization_audit` records one idempotent
+actorless system event after the foundation migration, using actual execution
+time and resulting row counts. It does not fabricate a staff actor or historical
+user action.
 
 ### Operational database impact
 

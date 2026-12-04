@@ -319,6 +319,20 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
 | `GET` / `POST` | `/api/v1/facilities/` | Operations read/manage |
+| `GET` / `POST` | `/api/v1/catalogue/categories/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/categories/{id}/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/facilities/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/facilities/{id}/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/layout-types/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/layout-types/{id}/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `POST` | `/api/v1/catalogue/lifecycle/{category|facility|layout}/{id}/` | Dedicated catalogue capability; reason, confirmation and optional expected timestamp |
+| `POST` | `/api/v1/catalogue/{categories|layout-types}/reorder/` | Dedicated catalogue capability; complete unique identifier list |
+| `GET` | `/api/v1/catalogue/impact/{category|facility|layout}/{id}/` | Dedicated catalogue capability; authorized aggregate impact only |
+| `GET` | `/api/v1/catalogue/activity/{entity_type}/{entity_id}/` | Dedicated catalogue capability for the entity type; redacted catalogue activity |
+| `POST` | `/api/v1/venues/{venue_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
+| `GET` | `/api/v1/venues/{venue_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
+| `GET` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.
@@ -983,7 +997,7 @@ Successful response:
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 29 capability codes; the CRM disclosure allowlist contains 28 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The two approved catalogue-management capabilities are not yet registered or disclosed.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 31 capability codes; the CRM disclosure allowlist contains 30 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The two catalogue-management capabilities are disclosed only after the coordinated CRM compatibility release.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.
