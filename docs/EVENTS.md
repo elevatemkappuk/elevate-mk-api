@@ -65,8 +65,8 @@ fails safely if either legacy layout table contains records, preserves
 existing facility category text where unambiguous, and seeds only missing
 starter records. It is intentionally irreversible because the legacy layout
 columns are removed; recovery therefore requires a verified pre-application
-backup rather than a routine Django rollback. Migration-based initialization
-Migration `events.0010_catalogue_initialization_audit` records one idempotent,
+backup rather than a routine Django rollback. Migration
+`events.0010_catalogue_initialization_audit` records one idempotent,
 actorless system initialization event using the actual migration execution time
 and resulting catalogue counts; it does not fabricate a staff actor or
 historical timestamp. Compatibility writes resolve

@@ -109,36 +109,51 @@ def _impact_for_layout(layout):
     }
 
 
-def _impact_token(*, entity_type, entity_id, rows):
+def _impact_token(*, entity_type, entity_id, rows, operation):
     stable_rows = sorted([
         [kind, identifier, active, updated.isoformat() if updated else None]
         for kind, identifier, active, updated in rows
     ])
-    return hashlib.sha256(json.dumps([entity_type, str(entity_id), stable_rows], sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([entity_type, str(entity_id), operation, stable_rows], sort_keys=True).encode()).hexdigest()
 
 
-def category_impact(category):
+def category_impact(category, *, lock_assignments=False):
     facilities = list(FacilityDefinition.objects.filter(category=category).values_list("pk", "is_active", "updated_at"))
-    assignments = list(VenueFacility.objects.filter(facility__category=category).values_list("pk", "is_active", "updated_at"))
-    assignments += list(VenueSpaceFacility.objects.filter(facility__category=category).values_list("pk", "is_active", "updated_at"))
+    venue_assignments = VenueFacility.objects.filter(facility__category=category)
+    space_assignments = VenueSpaceFacility.objects.filter(facility__category=category)
+    if lock_assignments:
+        venue_assignments = venue_assignments.select_for_update()
+        space_assignments = space_assignments.select_for_update()
+    assignments = list(venue_assignments.values_list("pk", "is_active", "updated_at"))
+    assignments += list(space_assignments.values_list("pk", "is_active", "updated_at"))
     payload = _impact_for_category(category)
-    payload["impact_token"] = _impact_token(entity_type="FacilityCategory", entity_id=category.pk, rows=[*[('facility', pk, active, updated) for pk, active, updated in facilities], *[('assignment', pk, active, updated) for pk, active, updated in assignments]])
+    payload["impact_token"] = _impact_token(entity_type="FacilityCategory", entity_id=category.pk, operation="catalogue_category_mutation", rows=[*[('facility', pk, active, updated) for pk, active, updated in facilities], *[('assignment', pk, active, updated) for pk, active, updated in assignments]])
     return payload
 
 
-def facility_impact(facility):
-    assignments = list(VenueFacility.objects.filter(facility=facility).values_list("pk", "is_active", "updated_at"))
-    assignments += list(VenueSpaceFacility.objects.filter(facility=facility).values_list("pk", "is_active", "updated_at"))
+def facility_impact(facility, *, lock_assignments=False):
+    venue_assignments = VenueFacility.objects.filter(facility=facility)
+    space_assignments = VenueSpaceFacility.objects.filter(facility=facility)
+    if lock_assignments:
+        venue_assignments = venue_assignments.select_for_update()
+        space_assignments = space_assignments.select_for_update()
+    assignments = list(venue_assignments.values_list("pk", "is_active", "updated_at"))
+    assignments += list(space_assignments.values_list("pk", "is_active", "updated_at"))
     payload = _impact_for_facility(facility)
-    payload["impact_token"] = _impact_token(entity_type="FacilityDefinition", entity_id=facility.pk, rows=[('assignment', pk, active, updated) for pk, active, updated in assignments])
+    payload["impact_token"] = _impact_token(entity_type="FacilityDefinition", entity_id=facility.pk, operation="catalogue_facility_mutation", rows=[('assignment', pk, active, updated) for pk, active, updated in assignments])
     return payload
 
 
-def layout_impact(layout):
-    assignments = list(VenueLayoutCapacity.all_objects.filter(layout_type=layout).values_list("pk", "is_active", "updated_at"))
-    assignments += list(VenueSpaceLayoutCapacity.all_objects.filter(layout_type=layout).values_list("pk", "is_active", "updated_at"))
+def layout_impact(layout, *, lock_assignments=False):
+    venue_assignments = VenueLayoutCapacity.all_objects.filter(layout_type=layout)
+    space_assignments = VenueSpaceLayoutCapacity.all_objects.filter(layout_type=layout)
+    if lock_assignments:
+        venue_assignments = venue_assignments.select_for_update()
+        space_assignments = space_assignments.select_for_update()
+    assignments = list(venue_assignments.values_list("pk", "is_active", "updated_at"))
+    assignments += list(space_assignments.values_list("pk", "is_active", "updated_at"))
     payload = _impact_for_layout(layout)
-    payload["impact_token"] = _impact_token(entity_type="LayoutType", entity_id=layout.pk, rows=[('assignment', pk, active, updated) for pk, active, updated in assignments])
+    payload["impact_token"] = _impact_token(entity_type="LayoutType", entity_id=layout.pk, operation="catalogue_layout_mutation", rows=[('assignment', pk, active, updated) for pk, active, updated in assignments])
     return payload
 
 
@@ -148,11 +163,11 @@ def save_category(*, actor, request=None, category=None, reason=None, confirm=Fa
     if category is None:
         category = FacilityCategory(**values)
         category.save()
-        _audit(actor=actor, action=AuditEvent.Action.CATALOGUE_CREATED, entity_type="FacilityCategory", entity_id=category.pk, changes={"name": category.name})
+        _audit(actor=actor, action=AuditEvent.Action.CATALOGUE_CREATED, entity_type="FacilityCategory", entity_id=category.public_id, changes={"name": category.name})
         return category
     category = FacilityCategory.objects.select_for_update().get(pk=category.pk)
     _version_matches(category, expected_updated_at)
-    impact = category_impact(category)
+    impact = category_impact(category, lock_assignments=True)
     changes = {field: value for field, value in values.items() if getattr(category, field) != value}
     lifecycle_change = "is_active" in changes and changes["is_active"] != category.is_active
     if (lifecycle_change or ("name" in changes and impact["facility_count"])) and not _trusted_admin(request):
@@ -163,7 +178,7 @@ def save_category(*, actor, request=None, category=None, reason=None, confirm=Fa
         setattr(category, field, value)
     category.save()
     action = AuditEvent.Action.CATALOGUE_REACTIVATED if lifecycle_change and category.is_active else AuditEvent.Action.CATALOGUE_DEACTIVATED if lifecycle_change else AuditEvent.Action.CATALOGUE_UPDATED
-    _audit(actor=actor, action=action, entity_type="FacilityCategory", entity_id=category.pk, changes={field: {"changed": True} for field in changes}, reason=reason, metadata={"impact": impact})
+    _audit(actor=actor, action=action, entity_type="FacilityCategory", entity_id=category.public_id, changes={field: {"changed": True} for field in changes}, reason=reason, metadata={"impact": impact})
     return category
 
 
@@ -180,7 +195,7 @@ def save_facility(*, actor, request=None, facility=None, reason=None, confirm=Fa
         return facility
     facility = FacilityDefinition.objects.select_for_update().get(pk=facility.pk)
     _version_matches(facility, expected_updated_at)
-    impact = facility_impact(facility)
+    impact = facility_impact(facility, lock_assignments=True)
     changes = {field: value for field, value in values.items() if getattr(facility, f"{field}_id", getattr(facility, field, None)) != getattr(value, "pk", value)}
     lifecycle_change = "is_active" in changes and changes["is_active"] != facility.is_active
     if (lifecycle_change or ("name" in changes and impact["active_assignment_count"])) and not _trusted_admin(request):
@@ -201,11 +216,11 @@ def save_layout_type(*, actor, request=None, layout_type=None, reason=None, conf
     if layout_type is None:
         layout_type = LayoutType(**values)
         layout_type.save()
-        _audit(actor=actor, action=AuditEvent.Action.CATALOGUE_CREATED, entity_type="LayoutType", entity_id=layout_type.pk, changes={"name": layout_type.name})
+        _audit(actor=actor, action=AuditEvent.Action.CATALOGUE_CREATED, entity_type="LayoutType", entity_id=layout_type.public_id, changes={"name": layout_type.name})
         return layout_type
     layout_type = LayoutType.objects.select_for_update().get(pk=layout_type.pk)
     _version_matches(layout_type, expected_updated_at)
-    impact = layout_impact(layout_type)
+    impact = layout_impact(layout_type, lock_assignments=True)
     changes = {field: value for field, value in values.items() if getattr(layout_type, field) != value}
     lifecycle_change = "is_active" in changes and changes["is_active"] != layout_type.is_active
     if (lifecycle_change or ("name" in changes and impact["active_assignment_count"])) and not _trusted_admin(request):
@@ -216,7 +231,7 @@ def save_layout_type(*, actor, request=None, layout_type=None, reason=None, conf
         setattr(layout_type, field, value)
     layout_type.save()
     action = AuditEvent.Action.CATALOGUE_REACTIVATED if lifecycle_change and layout_type.is_active else AuditEvent.Action.CATALOGUE_DEACTIVATED if lifecycle_change else AuditEvent.Action.CATALOGUE_UPDATED
-    _audit(actor=actor, action=action, entity_type="LayoutType", entity_id=layout_type.pk, changes={field: {"changed": True} for field in changes}, reason=reason, metadata={"impact": impact})
+    _audit(actor=actor, action=action, entity_type="LayoutType", entity_id=layout_type.public_id, changes={field: {"changed": True} for field in changes}, reason=reason, metadata={"impact": impact})
     return layout_type
 
 
@@ -252,10 +267,13 @@ def _resolve_facility_ids(ids):
 
 
 @transaction.atomic
-def bulk_facility_impact(*, owner, facility_ids, space=False):
+def bulk_facility_impact(*, owner, facility_ids, space=False, lock_assignments=False):
     model = VenueSpaceFacility if space else VenueFacility
     owner_field = "space" if space else "venue"
-    assignments = {row.facility_id: row for row in model.objects.filter(**{owner_field: owner, "facility_id__in": facility_ids})}
+    assignments_query = model.objects.filter(**{owner_field: owner, "facility_id__in": facility_ids})
+    if lock_assignments:
+        assignments_query = assignments_query.select_for_update()
+    assignments = {row.facility_id: row for row in assignments_query}
     impact = {
         "requested_count": len(facility_ids),
         "existing_active_count": sum(1 for row in assignments.values() if row.is_active),
@@ -263,7 +281,7 @@ def bulk_facility_impact(*, owner, facility_ids, space=False):
         "new_assignment_count": len(facility_ids) - len(assignments),
     }
     rows = [("assignment", row.pk, row.is_active, row.updated_at) for row in assignments.values()]
-    impact["impact_token"] = _impact_token(entity_type=owner_field, entity_id=owner.pk, rows=rows)
+    impact["impact_token"] = _impact_token(entity_type=owner_field, entity_id=owner.pk, operation="bulk_facility_assignment", rows=rows)
     return impact
 
 
@@ -277,7 +295,7 @@ def bulk_assign_facilities(*, owner, facility_ids, actor, request=None, space=Fa
     else:
         owner = _require_nonarchived_venue_for_write(owner)
         model, owner_field, entity_type = VenueFacility, "venue", "Venue"
-    current_impact = bulk_facility_impact(owner=owner, facility_ids=facility_ids, space=space)
+    current_impact = bulk_facility_impact(owner=owner, facility_ids=facility_ids, space=space, lock_assignments=True)
     if impact_token != current_impact["impact_token"]:
         raise ValidationError({"impact_token": "The impact changed; refresh the impact preview and retry."})
     facilities = _resolve_facility_ids(facility_ids)

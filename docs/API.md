@@ -325,7 +325,7 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` | `/api/v1/catalogue/facilities/{id}/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
 | `GET` / `POST` | `/api/v1/catalogue/layout-types/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/catalogue/layout-types/{id}/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
-| `POST` | `/api/v1/catalogue/lifecycle/{category|facility|layout}/{id}/` | Dedicated catalogue capability; reason, confirmation and optional expected timestamp |
+| `POST` | `/api/v1/catalogue/lifecycle/{category|facility|layout}/{id}/` | Dedicated catalogue capability; reason, confirmation, expected timestamp and impact token where required |
 | `POST` | `/api/v1/catalogue/{categories|layout-types}/reorder/` | Dedicated catalogue capability; complete unique identifier list |
 | `GET` | `/api/v1/catalogue/impact/{category|facility|layout}/{id}/` | Dedicated catalogue capability; authorized aggregate impact only |
 | `GET` | `/api/v1/catalogue/activity/{entity_type}/{entity_id}/` | Dedicated catalogue capability for the entity type; redacted catalogue activity |
@@ -336,6 +336,66 @@ baseline and working-tree review limitations.
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.
+
+#### Catalogue integration contract
+
+Category and layout-type `{id}` values are public UUIDs. Facility definition
+identifiers remain integer primary keys because the existing model has no public
+UUID field. Category and layout detail, update, impact, lifecycle and activity
+routes resolve public UUIDs; numeric compatibility is retained only for category
+and layout resolution where an older internal contract may still provide it.
+
+Catalogue list responses are unpaginated arrays. Supported query parameters are
+`active=true|false` and `q=search`; facility lists additionally accept
+`category={category-public-uuid}`. Category responses contain
+`public_id`, `name`, `description`, `is_active`, `display_order`,
+`created_at` and `updated_at`. Facility responses contain integer `id`,
+`name`, `slug`, `category` (a nullable category public UUID),
+`category_public_id`, `description`, `is_active`, `created_at` and
+`updated_at`. Layout responses contain `public_id`, `name`, `slug`,
+`description`, `icon_identifier`, `is_active`, `display_order`, `created_at`
+and `updated_at`.
+
+Facility create and PATCH requests accept a nullable category public UUID. Send
+`"category": null` to clear the relationship. Unknown or inactive category
+UUIDs are rejected; omitting `category` during a partial update preserves the
+existing relationship.
+
+Impactful PATCH and lifecycle requests use command metadata:
+
+```json
+{
+  "name": "Projector",
+  "reason": "Corrected catalogue naming",
+  "confirm": true,
+  "expected_updated_at": "2026-12-04T18:53:18.839954Z",
+  "impact_token": "synthetic-token"
+}
+```
+
+Lifecycle requests additionally require `action` set to `deactivate` or
+`reactivate`. Missing, malformed or stale timestamps and impact tokens return
+field-level validation errors such as:
+`{"impact_token":["The impact changed; refresh the impact preview and retry."]}`.
+Unknown or read-only fields are rejected before domain mutation.
+
+Ordering requests are complete UUID lists:
+`{"identifiers":["11111111-1111-4111-8111-111111111111"]}`. The list must
+contain every category or layout identifier exactly once.
+
+Catalogue activity is read-only and redacted. Responses contain `id`, `action`,
+`occurred_at`, nullable `actor_id`, `provenance_source`, redacted `changes` and
+safe metadata. Individual category and facility activity requires
+`EVENTS_FACILITY_CATALOGUE_MANAGE`; layout activity requires
+`EVENTS_LAYOUT_CATALOGUE_MANAGE`. The system-generated
+`EventsCatalogue/events.0009_catalogue_foundation` initialization event requires
+both catalogue capabilities so one catalogue permission cannot disclose the
+other catalogue's initialization counts.
+
+Catalogue administration capabilities are distinct from operational assignment
+permission. Facility assignment and bulk assignment continue to require
+`EVENTS_VENUE_OPERATIONS_MANAGE`; catalogue CRUD, lifecycle and ordering do not
+grant assignment authority.
 
 Django Admin is a separate technical boundary. Its standard model permissions
 and the source-inspected superuser override actions are documented in

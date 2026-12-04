@@ -1,10 +1,13 @@
 from importlib import import_module
+from inspect import getsource
+from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.test import RequestFactory, SimpleTestCase, TestCase
 
-from events.catalogue_serializers import FacilityBulkAssignmentSerializer
-from events.catalogue_services import bulk_assign_facilities
+from events.catalogue_serializers import FacilityBulkAssignmentSerializer, FacilityDefinitionCatalogueSerializer
+from events.catalogue_services import _impact_token, bulk_assign_facilities
+from events.catalogue_views import CatalogueActivityView, CatalogueLifecycleView
 from events.models import FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueFacility
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST
@@ -29,6 +32,66 @@ class CatalogueStage2ContractTests(SimpleTestCase):
 
     def test_bulk_serializer_rejects_duplicate_identifiers(self):
         serializer = FacilityBulkAssignmentSerializer(data={"facility_ids": [1, 1]})
+        self.assertFalse(serializer.is_valid())
+
+    def test_catalogue_routes_use_string_identifiers_for_public_uuid_entities(self):
+        from events import urls
+
+        routes = [str(pattern.pattern) for pattern in urls.urlpatterns]
+        self.assertIn("catalogue/lifecycle/<str:entity_type>/<str:pk>/", routes)
+        self.assertIn("catalogue/categories/<str:pk>/", routes)
+        self.assertIn("catalogue/layout-types/<str:pk>/", routes)
+
+    def test_impact_tokens_bind_to_the_operation(self):
+        rows = [("assignment", 1, True, None)]
+        self.assertNotEqual(
+            _impact_token(entity_type="FacilityDefinition", entity_id=1, operation="catalogue_facility_mutation", rows=rows),
+            _impact_token(entity_type="FacilityDefinition", entity_id=1, operation="bulk_facility_assignment", rows=rows),
+        )
+
+    def test_lifecycle_forwards_impact_metadata_and_initialization_activity_has_explicit_gate(self):
+        lifecycle_source = getsource(CatalogueLifecycleView.post)
+        activity_source = getsource(CatalogueActivityView.get)
+        self.assertIn("impact_token", lifecycle_source)
+        self.assertIn('entity_type == "EventsCatalogue"', activity_source)
+        self.assertIn("LAYOUT_MUTATION_CAPABILITY", activity_source)
+
+
+class CatalogueStage2BSerializerTests(TestCase):
+    def test_facility_category_accepts_public_uuid_and_can_be_cleared(self):
+        category = FacilityCategory.objects.create(name="Stage2B Technology")
+        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(category.public_id)})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data["category"], category)
+
+        clear_serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": None})
+        self.assertTrue(clear_serializer.is_valid(), clear_serializer.errors)
+        self.assertIsNone(clear_serializer.validated_data["category"])
+
+    def test_facility_category_rejects_unknown_or_inactive_public_uuid(self):
+        unknown = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(uuid4())})
+        self.assertFalse(unknown.is_valid())
+
+        category = FacilityCategory.objects.create(name="Stage2B Inactive", is_active=False)
+        inactive = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(category.public_id)})
+        self.assertFalse(inactive.is_valid())
+
+    def test_unrelated_patch_preserves_existing_inactive_category(self):
+        category = FacilityCategory.objects.create(name="Stage2B Historical", is_active=False)
+        facility = FacilityDefinition.objects.create(name="Historical projector", category=category)
+        serializer = FacilityDefinitionCatalogueSerializer(facility, data={"name": "Renamed projector"}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertNotIn("category", serializer.validated_data)
+
+    def test_workflow_metadata_is_not_treated_as_catalogue_fields(self):
+        from events.catalogue_views import _split_command_data
+
+        fields, metadata = _split_command_data({"name": "Projector", "impact_token": "token", "confirm": True, "reason": "review"})
+        self.assertEqual(fields, {"name": "Projector"})
+        self.assertEqual(metadata["impact_token"], "token")
+
+    def test_unknown_catalogue_fields_are_rejected(self):
+        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "unexpected": "value"})
         self.assertFalse(serializer.is_valid())
 
 

@@ -88,6 +88,6 @@ urlpatterns = [
     path("catalogue/layout-types/reorder/", LayoutTypeReorderView.as_view(), name="layout-type-reorder"),
     path("catalogue/layout-types/<str:pk>/", LayoutTypeCatalogueDetailView.as_view(), name="layout-type-catalogue-detail"),
     path("catalogue/impact/<str:entity_type>/<str:pk>/", CatalogueImpactView.as_view(), name="catalogue-impact"),
-    path("catalogue/lifecycle/<str:entity_type>/<int:pk>/", CatalogueLifecycleView.as_view(), name="catalogue-lifecycle"),
+    path("catalogue/lifecycle/<str:entity_type>/<str:pk>/", CatalogueLifecycleView.as_view(), name="catalogue-lifecycle"),
     path("catalogue/activity/<str:entity_type>/<str:entity_id>/", CatalogueActivityView.as_view(), name="catalogue-activity"),
 ]

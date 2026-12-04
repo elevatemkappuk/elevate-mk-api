@@ -1,4 +1,5 @@
 import logging
+from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -47,6 +48,7 @@ from .catalogue_serializers import (
     FacilityDefinitionCatalogueSerializer,
     FacilityOrderSerializer,
     LayoutTypeCatalogueSerializer,
+    CatalogueMutationSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +107,30 @@ def _catalogue_record(model, identifier):
             raise Http404
 
 
+def _facility_record(identifier):
+    try:
+        return FacilityDefinition.objects.get(pk=int(identifier))
+    except (FacilityDefinition.DoesNotExist, TypeError, ValueError):
+        raise Http404
+
+
+def _split_command_data(data):
+    command_fields = {"impact_token", "expected_updated_at", "confirm", "reason"}
+    editable = {key: value for key, value in data.items() if key not in command_fields}
+    metadata = {key: value for key, value in data.items() if key in command_fields}
+    command = CatalogueMutationSerializer(data=metadata)
+    command.is_valid(raise_exception=True)
+    return editable, command.validated_data
+
+
+def _safe_activity_value(value):
+    if isinstance(value, dict):
+        return {key: _safe_activity_value(item) for key, item in value.items() if key != "impact_token"}
+    if isinstance(value, list):
+        return [_safe_activity_value(item) for item in value]
+    return value
+
+
 class FacilityCategoryCatalogueView(CatalogueBaseView):
     def get(self, request):
         denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "facility_category_list")
@@ -139,10 +165,9 @@ class FacilityCategoryCatalogueDetailView(CatalogueBaseView):
         if denial:
             return denial
         instance = self._get(pk)
-        payload = {key: value for key, value in request.data.items() if key not in {"reason", "confirm", "expected_updated_at"}}
+        payload, meta = _split_command_data(request.data)
         serializer = FacilityCategoryCatalogueSerializer(instance, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
-        meta = {key: request.data.get(key) for key in ("reason", "confirm", "expected_updated_at", "impact_token")}
         result = self.mutate(request, lambda: save_category(actor=request.user, request=request, category=instance, **meta, **serializer.validated_data))
         if isinstance(result, Response):
             return result
@@ -164,6 +189,10 @@ class FacilityDefinitionCatalogueView(CatalogueBaseView):
         queryset = _catalogue_queryset(FacilityDefinition, request).select_related("category")
         category = request.query_params.get("category")
         if category:
+            try:
+                category = UUID(category)
+            except (TypeError, ValueError):
+                return Response({"category": ["Use a valid category public UUID."]}, status=status.HTTP_400_BAD_REQUEST)
             queryset = queryset.filter(category__public_id=category)
         return Response(FacilityDefinitionCatalogueSerializer(queryset.order_by("category__display_order", "name", "id"), many=True).data)
 
@@ -197,10 +226,9 @@ class FacilityDefinitionCatalogueDetailView(CatalogueBaseView):
         if denial:
             return denial
         instance = self._get(pk)
-        payload = {key: value for key, value in request.data.items() if key not in {"reason", "confirm", "expected_updated_at"}}
+        payload, meta = _split_command_data(request.data)
         serializer = FacilityDefinitionCatalogueSerializer(instance, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
-        meta = {key: request.data.get(key) for key in ("reason", "confirm", "expected_updated_at", "impact_token")}
         result = self.mutate(request, lambda: save_facility(actor=request.user, request=request, facility=instance, **meta, **serializer.validated_data))
         if isinstance(result, Response):
             return result
@@ -248,10 +276,9 @@ class LayoutTypeCatalogueDetailView(CatalogueBaseView):
         if denial:
             return denial
         instance = self._get(pk)
-        payload = {key: value for key, value in request.data.items() if key not in {"reason", "confirm", "expected_updated_at"}}
+        payload, meta = _split_command_data(request.data)
         serializer = LayoutTypeCatalogueSerializer(instance, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
-        meta = {key: request.data.get(key) for key in ("reason", "confirm", "expected_updated_at", "impact_token")}
         result = self.mutate(request, lambda: save_layout_type(actor=request.user, request=request, layout_type=instance, **meta, **serializer.validated_data))
         if isinstance(result, Response):
             return result
@@ -277,10 +304,7 @@ class CatalogueImpactView(CatalogueBaseView):
             denial = self.require(request, CATALOGUE_MUTATION_CAPABILITY, "facility_impact")
             if denial:
                 return denial
-            try:
-                record = FacilityDefinition.objects.get(pk=pk)
-            except FacilityDefinition.DoesNotExist:
-                raise Http404
+            record = _facility_record(pk)
             return Response({"catalogue_type": "facility", "id": record.pk, "updated_at": record.updated_at, "impact": facility_impact(record)})
         if entity_type == "layout":
             denial = self.require(request, LAYOUT_MUTATION_CAPABILITY, "layout_type_impact")
@@ -298,38 +322,63 @@ class CatalogueActivityView(CatalogueBaseView):
             "FacilityDefinition": CATALOGUE_MUTATION_CAPABILITY,
             "LayoutType": LAYOUT_MUTATION_CAPABILITY,
         }.get(entity_type)
-        if capability is None:
+        if entity_type == "EventsCatalogue":
+            if entity_id != "events.0009_catalogue_foundation":
+                raise Http404
+            denial = self.require(request, CATALOGUE_MUTATION_CAPABILITY, "catalogue_activity")
+            if denial:
+                return denial
+            denial = self.require(request, LAYOUT_MUTATION_CAPABILITY, "catalogue_activity")
+            if denial:
+                return denial
+            entity_ids = [str(entity_id)]
+        elif capability is None:
             raise Http404
-        denial = self.require(request, capability, "catalogue_activity")
-        if denial:
-            return denial
-        rows = AuditEvent.objects.filter(entity_type=entity_type, entity_id=str(entity_id), action__startswith="CATALOGUE_").order_by("-occurred_at", "-id")[:100]
+        else:
+            denial = self.require(request, capability, "catalogue_activity")
+            if denial:
+                return denial
+            if entity_type == "FacilityCategory":
+                record = _catalogue_record(FacilityCategory, entity_id)
+                entity_ids = [str(record.public_id), str(record.pk)]
+            elif entity_type == "LayoutType":
+                record = _catalogue_record(LayoutType, entity_id)
+                entity_ids = [str(record.public_id), str(record.pk)]
+            else:
+                record = _facility_record(entity_id)
+                entity_ids = [str(record.pk)]
+        rows = AuditEvent.objects.filter(entity_type=entity_type, entity_id__in=entity_ids, action__startswith="CATALOGUE_").order_by("-occurred_at", "-id")[:100]
         return Response([{
             "id": row.id,
             "action": row.action,
             "occurred_at": row.occurred_at,
             "actor_id": row.actor_user_id,
+            "provenance_source": row.provenance_source,
             "changes": {str(key): {"changed": True} for key in (row.changes or {})},
-            "metadata": {key: row.metadata[key] for key in ("operation", "outcome", "reason_provided", "impact") if key in (row.metadata or {})},
+            "metadata": _safe_activity_value({key: row.metadata[key] for key in ("source", "facility_categories", "facility_definitions", "layout_types", "operation", "outcome", "reason_provided", "impact") if key in (row.metadata or {})}),
         } for row in rows])
 
 
 class CatalogueLifecycleView(CatalogueBaseView):
     def post(self, request, entity_type, pk):
-        action = request.data.get("action")
+        payload = dict(request.data)
+        action = payload.pop("action", None)
         if action not in {"deactivate", "reactivate"}:
             return Response({"action": ["Use deactivate or reactivate."]}, status=status.HTTP_400_BAD_REQUEST)
         capability = LAYOUT_MUTATION_CAPABILITY if entity_type == "layout" else CATALOGUE_MUTATION_CAPABILITY
         denial = self.require(request, capability, "catalogue_lifecycle")
         if denial:
             return denial
+        command = CatalogueMutationSerializer(data=payload)
+        command.is_valid(raise_exception=True)
+        metadata = command.validated_data
         try:
             if entity_type == "category":
                 instance = _catalogue_record(FacilityCategory, pk)
                 callback = save_category
                 serializer_class = FacilityCategoryCatalogueSerializer
             elif entity_type == "facility":
-                instance = FacilityDefinition.objects.get(pk=pk)
+                instance = _facility_record(pk)
                 callback = save_facility
                 serializer_class = FacilityDefinitionCatalogueSerializer
             elif entity_type == "layout":
@@ -345,9 +394,7 @@ class CatalogueLifecycleView(CatalogueBaseView):
             request=request,
             **({"category": instance} if entity_type == "category" else {"facility": instance} if entity_type == "facility" else {"layout_type": instance}),
             is_active=action == "reactivate",
-            reason=request.data.get("reason"),
-            confirm=request.data.get("confirm", False),
-            expected_updated_at=request.data.get("expected_updated_at"),
+            **metadata,
         ))
         if isinstance(result, Response):
             return result
