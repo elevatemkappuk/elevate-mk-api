@@ -1,8 +1,8 @@
 # Events V1
 
 Status: **Implemented / source-inspected; not accepted as fully verified.**
-This document records the committed Stage 1 reference and the approved Stage 2 and Stage 3 source implementation.
-Stage 1C prerequisite hardening is recorded below as source-inspected and
+This document records the committed reference and the approved source implementation.
+Prerequisite hardening is recorded below as source-inspected and
 runtime-unverified until the deferred test and migration gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
@@ -12,11 +12,11 @@ capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
 
-## Venue and location foundation — Stage 1
+## Venue and location foundation
 
 **Implemented in the current working tree; runtime and migration verification
-are pending.** Stage 1 established the compatibility and security foundation
-for venue/location work. Stage 2 is now implemented additively in the API
+are pending.** The compatibility and security foundation for venue/location
+work is implemented additively in the API
 source.
 
 - `Event.venue_snapshot` and `EventSeries.venue_snapshot` are server-owned.
@@ -42,13 +42,13 @@ source.
 - The additive capability foundation defines venue operations, venue contact,
   restricted location, snapshot refresh, venue archive, and venue restore
   capabilities. Manager defaults receive operational/contact/restricted
-  management capabilities; Admin defaults receive all Stage 1 venue/location
+  management capabilities; Admin defaults receive the venue/location
   capabilities. Viewer defaults are unchanged.
 - Ordinary Venue permanent deletion is disabled in Django Admin, including
   bulk-delete hooks. There is no Venue delete API route. Event deletion rules
   are unchanged.
 
-## Stage 1C prerequisite hardening
+## Prerequisite hardening
 
 **Implemented / source-inspected; automated tests, migration application, and
 runtime endpoint verification remain unverified.** The existing Venue response
@@ -71,25 +71,25 @@ continue to use explicit allowlists and do not expose raw audit metadata. This
 does not inspect or rewrite historical audit rows, and it cannot determine
 whether approved legacy free-text values contain misclassified restricted
 content. A governed inventory of legacy location text and snapshots remains a
-release gate before Stage 2 protected projections.
+release gate before protected projections.
 
 The generic Django-superuser authorization bypass remains explicitly outside
 this remediation. Django Admin authorization remains a separate boundary.
 
 Focused serializer, service, compatibility, and Admin regression tests are
 written in `events/tests.py`, but are intentionally **not executed** in this
-stage. The capability migration is definition-only in this worktree and has
+implementation. The capability migration is definition-only in this worktree and has
 not been applied to a database.
-media MIME/locking hardening remain outstanding later-stage work. The generic
-Django-superuser capability bypass is explicitly outside Stage 1 and remains
-deferred; this stage introduces no new bypass.
+media MIME/locking hardening remain outstanding deferred work. The generic
+Django-superuser capability bypass remains deferred; this implementation
+introduces no new bypass.
 
 ## Implemented API foundation
 
-## Stage 3 venue operations
+## Venue operations
 
 **Implemented / source-inspected; tests, runtime checks, and operational database
-changes remain unexecuted.** Venue management is API-only in this stage and
+changes remain unexecuted.** Venue management is API-only in this implementation and
 uses CRM session authentication with capability checks on every request.
 
 - `GET /api/v1/venues/` provides a compatibility-preserving directory; it
@@ -112,12 +112,12 @@ uses CRM session authentication with capability checks on every request.
   service validation. Currency codes use the application ISO 4217 registry.
   Cover flags are unique among
   active Venue and Space photos; photo upload/replacement and signed delivery
-  remain outside this stage.
+  remain outside this implementation.
 - Event and EventSeries location assignment paths lock the selected Venue and
   Space during validation and continue to preserve historical snapshots. No
   structured Event/Series write, refresh, or recovery workflow is added here.
 
-## Stage 4 Event and EventSeries location integration
+## Event and EventSeries location integration
 
 **Implemented / source-inspected; automated tests and runtime verification are
 unexecuted.** Event and EventSeries now accept the four approved location
@@ -215,7 +215,7 @@ now exposes active lookup/create routes for taxonomy and venues. Excluded-
 occurrence management remains a service/Admin concern rather than a completed
 CRM API workflow.
 
-## Stage 1 workflow coverage
+## Workflow coverage
 
 The API foundation currently supports these source-backed workflows:
 
@@ -283,7 +283,7 @@ beginning through Django's chunked file interface, and the service restores the
 file's prior position after storage. A failed model save or audit write triggers
 cleanup of the newly stored object. Source implementation and focused regression
 specifications are present; the regression specifications remain unexecuted in
-this implementation stage.
+this implementation.
 
 ### Media gallery ordering
 
@@ -493,7 +493,7 @@ Admin deletion still uses the standard eligibility service.
 
 ## Capability and privacy boundary
 
-### Stage 4 closure: freshness and controlled recovery
+### Freshness and controlled recovery
 
 Location freshness is exposed for eligible future Events and active Series at
 `GET /api/v1/events/{id}/location/freshness/` and
@@ -595,12 +595,12 @@ committed `0004_eventmedia_series_one_active_cover`. The capability seed is
 operational rollback have not been verified and remain subject to the normal
 migration approval gate.
 
-The Stage 1C API baseline is commit `42499d0`; Stage 2 changes are currently
+The prerequisite API baseline is commit `42499d0`; current changes are
 uncommitted in the API working tree. No migration, operational database,
 automated test suite, dependency installation, commit, or deployment was
-performed for Stage 2.
+performed for the current changes.
 
-## Deferred or incomplete Stage 1 work
+## Deferred or incomplete work
 
 HYBRID format, registration/ticketing, Stripe, attendance, networking, push
 notifications, live Eventbrite synchronization, video transcoding, resumable
@@ -626,3 +626,9 @@ media and publication-schedule collection URLs, confirming that the running
 process was stale relative to the checked-in source; no source authorization
 bypass was introduced. Restart/reload of that local process remains an
 operational validation step.
+
+## Events V1 venue and space photographs
+
+The source implementation is present in the API working tree and remains unapplied and unexecuted. Venue and VenueSpace photographs are independently owned, soft-removed, and stored under opaque per-owner namespaces. Uploads are server-decoded with Pillow, limited to JPEG, PNG, or WebP, bounded by size and dimensions, EXIF-transposed, and re-encoded without source metadata. API projections exclude storage keys, original filenames, uploader identities, and provider details.
+
+Parent-scoped routes cover list/create, detail update/soft removal, protected access, local preview, and gallery reorder for both Venues and nested Spaces. CRM reads require `EVENTS_READ` plus `EVENTS_VENUE_OPERATIONS_READ`; CRM writes require `EVENTS_VENUE_MANAGE` plus `EVENTS_VENUE_OPERATIONS_MANAGE`. Venue, Space, capacity, rate, facility, contact, and photo Admin registrations use the existing domain services and data-integrity validation. Django Admin remains trusted and uses standard Admin authentication and model permissions; CRM capability gates do not apply to Admin. Permanent deletion remains disabled. The additive photo-security migration backfills opaque namespaces per row, normalizes gallery order, and adds ordering constraints; it has not been executed. Dedicated Admin workflows for freshness, snapshot refresh, bulk refresh, recurrence recovery, and publication recovery remain deferred.

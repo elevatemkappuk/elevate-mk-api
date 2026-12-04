@@ -1,0 +1,201 @@
+from django.core.files.storage import default_storage
+from django.http import FileResponse, Http404
+from django.urls import reverse
+from rest_framework import permissions, status
+from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
+from events.models import Venue, VenuePhoto, VenueSpace, VenueSpacePhoto
+from events.photo_services import (
+    _require_photo_manage, _require_photo_read, create_photo, photo_access,
+    photo_response, remove_photo, reorder_photos, update_photo,
+)
+from events.serializers import VenuePhotoReorderSerializer, VenuePhotoSerializer, VenuePhotoUpdateSerializer, VenuePhotoUploadSerializer
+from staff_access.permissions import HasCrmOperationalAccess
+
+
+class VenuePhotoBaseView(APIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [permissions.IsAuthenticated, HasCrmOperationalAccess]
+    owner_type = "venue"
+
+    def owner(self, kwargs):
+        if self.owner_type == "venue":
+            return Venue.objects.get(pk=kwargs["venue_pk"])
+        return VenueSpace.objects.get(pk=kwargs["space_pk"], venue_id=kwargs["venue_pk"])
+
+    def model(self):
+        return VenuePhoto if self.owner_type == "venue" else VenueSpacePhoto
+
+    def owner_field(self):
+        return "venue_id" if self.owner_type == "venue" else "space_id"
+
+    def deny(self):
+        return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+
+    def get_photo(self, owner, photo_id, active_only=False):
+        filters = {self.owner_field(): owner.pk, "pk": photo_id}
+        if active_only:
+            filters["is_active"] = True
+        return self.model().objects.get(**filters)
+
+
+class VenuePhotoListCreateView(VenuePhotoBaseView):
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, venue_pk, space_pk=None):
+        if not (self._read(request)):
+            return self.deny()
+        try:
+            owner = self.owner({"venue_pk": venue_pk, "space_pk": space_pk})
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
+            raise Http404
+        return Response([photo_response(photo) for photo in self.model().objects.filter(**{self.owner_field(): owner.pk}, is_active=True)])
+
+    def post(self, request, venue_pk, space_pk=None):
+        if not self._manage(request):
+            return self.deny()
+        serializer = VenuePhotoUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            photo = create_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), actor=request.user, request=request, **serializer.validated_data)
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
+            raise Http404
+        return Response(photo_response(photo), status=status.HTTP_201_CREATED)
+
+    def _read(self, request):
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request) and user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, request=request)
+
+    def _manage(self, request):
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        return user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_MANAGE, request=request) and user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request=request)
+
+
+class VenueSpacePhotoListCreateView(VenuePhotoListCreateView):
+    owner_type = "space"
+
+class VenuePhotoDetailView(VenuePhotoListCreateView):
+    def patch(self, request, venue_pk, photo_id, space_pk=None):
+        if not self._manage(request):
+            return self.deny()
+        serializer = VenuePhotoUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            photo = update_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id=photo_id, actor=request.user, request=request, **serializer.validated_data)
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
+            raise Http404
+        return Response(photo_response(photo))
+
+    def get(self, request, venue_pk, photo_id, space_pk=None):
+        if not self._read(request):
+            return self.deny()
+        try:
+            photo = self.get_photo(self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id)
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist, VenuePhoto.DoesNotExist, VenueSpacePhoto.DoesNotExist):
+            raise Http404
+        return Response(photo_response(photo))
+
+    def delete(self, request, venue_pk, photo_id, space_pk=None):
+        if not self._manage(request):
+            return self.deny()
+        try:
+            photo = remove_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id=photo_id, actor=request.user, request=request)
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
+            raise Http404
+        return Response(photo_response(photo), status=status.HTTP_200_OK)
+
+
+class VenueSpacePhotoDetailView(VenuePhotoDetailView):
+    owner_type = "space"
+
+    def get(self, request, venue_pk, space_pk, photo_id):
+        return super().get(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
+
+    def patch(self, request, venue_pk, space_pk, photo_id):
+        return super().patch(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
+
+    def delete(self, request, venue_pk, space_pk, photo_id):
+        return super().delete(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
+
+
+class VenuePhotoReorderView(VenuePhotoListCreateView):
+    def post(self, request, venue_pk, space_pk=None):
+        if not self._manage(request):
+            return self.deny()
+        serializer = VenuePhotoReorderSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        ordered = reorder_photos(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), actor=request.user, request=request, **serializer.validated_data)
+        return Response([photo_response(photo) for photo in ordered])
+
+
+class VenueSpacePhotoReorderView(VenuePhotoReorderView):
+    owner_type = "space"
+
+class VenuePhotoAccessView(VenuePhotoBaseView):
+    access_route = "venue-photo-preview"
+
+    def get(self, request, venue_pk, photo_id, space_pk=None):
+        if not self._read(request):
+            return self.deny()
+        try:
+            owner = self.owner({"venue_pk": venue_pk, "space_pk": space_pk})
+            photo = self.get_photo(owner, photo_id, active_only=True)
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist, VenuePhoto.DoesNotExist, VenueSpacePhoto.DoesNotExist):
+            raise Http404
+        route_kwargs = {"venue_pk": venue_pk, "photo_id": photo_id}
+        if space_pk is not None:
+            route_kwargs["space_pk"] = space_pk
+        response = Response(photo_access(photo=photo, preview_url=reverse(self.access_route, kwargs=route_kwargs)))
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def _read(self, request):
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request) and user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, request=request)
+
+
+class VenueSpacePhotoAccessView(VenuePhotoAccessView):
+    owner_type = "space"
+    access_route = "venue-space-photo-preview"
+
+    def get(self, request, venue_pk, space_pk, photo_id):
+        return super().get(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
+
+
+class VenuePhotoPreviewView(VenuePhotoBaseView):
+    preview_route = "venue-photo-preview"
+
+    def get(self, request, venue_pk, photo_id, space_pk=None):
+        if not self._read(request):
+            return self.deny()
+        try:
+            owner = self.owner({"venue_pk": venue_pk, "space_pk": space_pk})
+            photo = self.get_photo(owner, photo_id, active_only=True)
+            handle = default_storage.open(photo.storage_object_key, "rb")
+        except (Venue.DoesNotExist, VenueSpace.DoesNotExist, VenuePhoto.DoesNotExist, VenueSpacePhoto.DoesNotExist, FileNotFoundError, OSError):
+            raise Http404
+        response = FileResponse(handle, content_type=photo.mime_type)
+        response["Cache-Control"] = "private, no-store"
+        response["Content-Disposition"] = "inline"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def _read(self, request):
+        from staff_access.models import CapabilityDefinition
+        from staff_access.permissions import user_has_capability
+        return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request) and user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, request=request)
+
+
+class VenueSpacePhotoPreviewView(VenuePhotoPreviewView):
+    owner_type = "space"
+    preview_route = "venue-space-photo-preview"
+
+    def get(self, request, venue_pk, space_pk, photo_id):
+        return super().get(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)

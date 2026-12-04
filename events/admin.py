@@ -2,8 +2,10 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, Venue
+from events.models import (Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
+from events.photo_services import create_photo, remove_photo, update_photo
 from events.services import create_event_series, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_media, validate_external_video, validate_media_upload
+from events.venue_services import (assign_facility, create_space, create_venue, save_contact, save_facility_definition, save_space_rate, save_venue_rate, transition_space, transition_venue, update_space, update_venue, upsert_space_layout, upsert_venue_layout)
 
 
 class EventAdminActionForm(forms.Form):
@@ -245,6 +247,9 @@ class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     list_display = ("name", "town", "postcode", "is_active")
     list_filter = ("is_active", "country_code")
     search_fields = ("name", "town", "postcode")
+    readonly_fields = ("lifecycle_state", "is_active", "photo_storage_namespace", "created_at", "updated_at", "created_by", "updated_by")
+    action_form = EventAdminActionForm
+    actions = ("deactivate_selected", "reactivate_selected", "archive_selected", "restore_selected")
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -254,6 +259,233 @@ class VenueAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 
     def delete_queryset(self, request, queryset):
         raise PermissionDenied("Venues cannot be permanently deleted; archive support is provided in a later stage.")
+
+    def save_model(self, request, obj, form, change):
+        writable = {field: getattr(obj, field) for field in form.changed_data if field not in self.readonly_fields}
+        saved = update_venue(venue=obj, actor=request.user, request=request, **writable) if change else create_venue(actor=request.user, request=request, **writable)
+        obj.pk = saved.pk
+
+    def _lifecycle_action(self, request, queryset, action):
+        reason = request.POST.get("admin_reason", "").strip()
+        confirm = request.POST.get("admin_confirm") in {"on", "1", "true", "True"}
+        for venue in queryset:
+            try:
+                transition_venue(venue=venue, actor=request.user, action=action, reason=reason, confirm=confirm, request=request)
+            except (ValidationError, PermissionDenied) as exc:
+                self.message_user(request, f"{venue}: {exc}", messages.ERROR)
+
+    def deactivate_selected(self, request, queryset): self._lifecycle_action(request, queryset, "deactivate")
+    def reactivate_selected(self, request, queryset): self._lifecycle_action(request, queryset, "reactivate")
+    def archive_selected(self, request, queryset): self._lifecycle_action(request, queryset, "archive")
+    def restore_selected(self, request, queryset): self._lifecycle_action(request, queryset, "restore")
+
+    deactivate_selected.short_description = "Deactivate selected venues"
+    reactivate_selected.short_description = "Reactivate selected venues"
+    archive_selected.short_description = "Archive selected venues"
+    restore_selected.short_description = "Restore selected venues"
+
+
+@admin.register(VenueSpace)
+class VenueSpaceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    list_display = ("name", "venue", "code", "maximum_capacity", "lifecycle_state")
+    list_filter = ("lifecycle_state", "is_active")
+    search_fields = ("name", "code", "venue__name")
+    autocomplete_fields = ("venue",)
+    readonly_fields = ("lifecycle_state", "is_active", "photo_storage_namespace", "created_at", "updated_at", "created_by", "updated_by")
+    action_form = EventAdminActionForm
+    actions = ("deactivate_selected", "reactivate_selected", "archive_selected", "restore_selected")
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None:
+            fields.append("venue")
+        return tuple(dict.fromkeys(fields))
+
+    def save_model(self, request, obj, form, change):
+        writable = {field: getattr(obj, field) for field in form.changed_data if field not in self.get_readonly_fields(request, obj)}
+        saved = update_space(space=obj, actor=request.user, request=request, **writable) if change else create_space(venue=obj.venue, actor=request.user, request=request, **writable)
+        obj.pk = saved.pk
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def _lifecycle_action(self, request, queryset, action):
+        reason = request.POST.get("admin_reason", "").strip()
+        confirm = request.POST.get("admin_confirm") in {"on", "1", "true", "True"}
+        for space in queryset:
+            try:
+                transition_space(space=space, actor=request.user, action=action, reason=reason, confirm=confirm, request=request)
+            except (ValidationError, PermissionDenied) as exc:
+                self.message_user(request, f"{space}: {exc}", messages.ERROR)
+
+    def deactivate_selected(self, request, queryset): self._lifecycle_action(request, queryset, "deactivate")
+    def reactivate_selected(self, request, queryset): self._lifecycle_action(request, queryset, "reactivate")
+    def archive_selected(self, request, queryset): self._lifecycle_action(request, queryset, "archive")
+    def restore_selected(self, request, queryset): self._lifecycle_action(request, queryset, "restore")
+
+    deactivate_selected.short_description = "Deactivate selected spaces"
+    reactivate_selected.short_description = "Reactivate selected spaces"
+    archive_selected.short_description = "Archive selected spaces"
+    restore_selected.short_description = "Restore selected spaces"
+
+
+class VenuePhotoAdminBase(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    formfield_overrides = { }
+    readonly_fields = ("storage_object_key", "original_filename", "mime_type", "file_size", "width", "height", "uploaded_by", "updated_by", "created_at", "updated_at")
+    exclude = ("storage_object_key", "original_filename", "mime_type", "file_size", "width", "height", "uploaded_by", "updated_by", "created_at", "updated_at")
+
+    owner_field = "venue"
+    owner_type = "venue"
+
+    def save_model(self, request, obj, form, change):
+        values = {field: form.cleaned_data.get(field) for field in ("caption", "title", "alt_text", "is_cover") if field in form.cleaned_data}
+        upload = form.cleaned_data.get("upload") if "upload" in form.cleaned_data else None
+        if change:
+            saved = update_photo(owner_type=self.owner_type, owner=getattr(obj, self.owner_field), photo_id=obj.pk, actor=request.user, request=request, uploaded_file=upload, **values)
+        else:
+            saved = create_photo(owner_type=self.owner_type, owner=getattr(obj, self.owner_field), actor=request.user, request=request, uploaded_file=upload, **values)
+        obj.pk = saved.pk
+
+    def delete_model(self, request, obj):
+        remove_photo(owner_type=self.owner_type, owner=getattr(obj, self.owner_field), photo_id=obj.pk, actor=request.user, request=request)
+
+    def delete_queryset(self, request, queryset):
+        for obj in queryset:
+            self.delete_model(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj=obj)
+
+
+class VenuePhotoAdminForm(forms.ModelForm):
+    upload = forms.FileField(required=False, help_text="JPEG, PNG or WebP; stored privately.")
+
+    class Meta:
+        model = VenuePhoto
+        fields = ("venue", "caption", "title", "alt_text", "is_cover", "upload")
+
+
+class VenueSpacePhotoAdminForm(forms.ModelForm):
+    upload = forms.FileField(required=False, help_text="JPEG, PNG or WebP; stored privately.")
+
+    class Meta:
+        model = VenueSpacePhoto
+        fields = ("space", "caption", "title", "alt_text", "is_cover", "upload")
+
+
+@admin.register(VenuePhoto)
+class VenuePhotoAdmin(VenuePhotoAdminBase):
+    form = VenuePhotoAdminForm
+    list_display = ("venue", "title", "is_cover", "is_active", "display_order", "mime_type")
+    search_fields = ("venue__name", "title", "caption", "alt_text")
+    list_filter = ("is_cover", "is_active", "mime_type")
+    autocomplete_fields = ("venue",)
+
+
+@admin.register(VenueSpacePhoto)
+class VenueSpacePhotoAdmin(VenuePhotoAdminBase):
+    form = VenueSpacePhotoAdminForm
+    owner_field = "space"
+    owner_type = "space"
+    list_display = ("space", "title", "is_cover", "is_active", "display_order", "mime_type")
+    search_fields = ("space__name", "space__venue__name", "title", "caption", "alt_text")
+    list_filter = ("is_cover", "is_active", "mime_type")
+    autocomplete_fields = ("space",)
+
+
+class VenueFoundationServiceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    pass
+
+@admin.register(VenueLayoutCapacity)
+class VenueLayoutCapacityAdmin(VenueFoundationServiceAdmin):
+    list_display = ("venue", "layout_code", "capacity")
+    search_fields = ("venue__name", "layout_code")
+    autocomplete_fields = ("venue",)
+
+    def save_model(self, request, obj, form, change):
+        saved = upsert_venue_layout(venue=obj.venue, actor=request.user, request=request, layout_code=obj.layout_code, capacity=obj.capacity)
+        obj.pk = saved.pk
+
+
+@admin.register(VenueSpaceLayoutCapacity)
+class VenueSpaceLayoutCapacityAdmin(VenueFoundationServiceAdmin):
+    list_display = ("space", "layout_code", "capacity")
+    search_fields = ("space__name", "space__venue__name", "layout_code")
+    autocomplete_fields = ("space",)
+
+    def save_model(self, request, obj, form, change):
+        saved = upsert_space_layout(space=obj.space, actor=request.user, request=request, layout_code=obj.layout_code, capacity=obj.capacity)
+        obj.pk = saved.pk
+
+
+@admin.register(VenueHireRate)
+class VenueHireRateAdmin(VenueFoundationServiceAdmin):
+    list_display = ("venue", "name", "amount", "currency_code", "unit", "charging_basis", "is_active")
+    search_fields = ("venue__name", "name", "currency_code")
+    autocomplete_fields = ("venue",)
+
+    def save_model(self, request, obj, form, change):
+        fields = ("name", "amount", "currency_code", "unit", "charging_basis", "conditions", "vat_notes", "is_active")
+        saved = save_venue_rate(venue=obj.venue, rate=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
+        obj.pk = saved.pk
+
+
+@admin.register(VenueSpaceHireRate)
+class VenueSpaceHireRateAdmin(VenueFoundationServiceAdmin):
+    list_display = ("space", "name", "amount", "currency_code", "unit", "charging_basis", "is_active")
+    search_fields = ("space__name", "space__venue__name", "name", "currency_code")
+    autocomplete_fields = ("space",)
+
+    def save_model(self, request, obj, form, change):
+        fields = ("name", "amount", "currency_code", "unit", "charging_basis", "conditions", "vat_notes", "is_active")
+        saved = save_space_rate(space=obj.space, rate=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
+        obj.pk = saved.pk
+
+
+@admin.register(FacilityDefinition)
+class FacilityDefinitionAdmin(VenueFoundationServiceAdmin):
+    list_display = ("name", "slug", "category", "is_active")
+    search_fields = ("name", "slug", "category")
+
+    def save_model(self, request, obj, form, change):
+        fields = ("name", "slug", "category", "description", "is_active")
+        saved = save_facility_definition(definition=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
+        obj.pk = saved.pk
+
+
+class FacilityAssignmentAdmin(VenueFoundationServiceAdmin):
+    list_display = ("facility", "is_active", "notes")
+    autocomplete_fields = ("facility",)
+
+    owner_field = "venue"
+    space = False
+
+    def save_model(self, request, obj, form, change):
+        saved = assign_facility(owner=getattr(obj, self.owner_field), facility=obj.facility, actor=request.user, request=request, space=self.space, notes=obj.notes, is_active=obj.is_active)
+        obj.pk = saved.pk
+
+@admin.register(VenueFacility)
+class VenueFacilityAdmin(FacilityAssignmentAdmin):
+    autocomplete_fields = ("venue", "facility")
+
+
+@admin.register(VenueSpaceFacility)
+class VenueSpaceFacilityAdmin(FacilityAssignmentAdmin):
+    owner_field = "space"
+    space = True
+    autocomplete_fields = ("space", "facility")
+
+
+@admin.register(VenueContact)
+class VenueContactAdmin(VenueFoundationServiceAdmin):
+    list_display = ("venue", "name", "role", "email", "is_primary", "is_active")
+    search_fields = ("venue__name", "name", "email", "phone")
+    autocomplete_fields = ("venue",)
+
+    def save_model(self, request, obj, form, change):
+        fields = ("name", "role", "email", "phone", "notes", "is_primary", "is_active")
+        saved = save_contact(venue=obj.venue, contact=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
+        obj.pk = saved.pk
 
 
 @admin.register(EventMedia)

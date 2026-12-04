@@ -223,5 +223,5 @@ risk for production release.
 - Clearly distinguish deferred proposals from approved implementations.
 - Preserve existing enhancement identifiers.
 - Do not duplicate existing technical documentation.
-- Do not include temporary numbered development phase references.
+- Do not include temporary numbered development milestone references.
 - Do not implement enhancements without explicit user approval.

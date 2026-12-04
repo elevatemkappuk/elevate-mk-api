@@ -2,6 +2,7 @@ from django.urls import path
 
 from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagView, EventTaxonomyView, EventTransitionView, EventLocationNavigationView, EventLocationFreshnessView, EventLocationRefreshView, EventSeriesLocationNavigationView, EventSeriesLocationFreshnessView, EventSeriesLocationRefreshView, EventSeriesRecoveryView, LocationBulkRefreshView
 from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionView, VenueActivityView, VenueAssociationsView, VenueContactDetailView, VenueContactView, VenueDependenciesView, VenueDetailView, VenueDirectoryView, VenueDuplicateView, VenueFacilityView, VenueLayoutView, VenueLifecycleView, VenueRateDetailView, VenueRateView, VenueSpaceActivityView, VenueSpaceDependenciesView, VenueSpaceDetailView, VenueSpaceFacilityView, VenueSpaceLayoutView, VenueSpaceLifecycleView, VenueSpaceListCreateView, VenueSpaceRateDetailView, VenueSpaceRateView
+from events.photo_views import VenuePhotoAccessView, VenuePhotoDetailView, VenuePhotoListCreateView, VenuePhotoPreviewView, VenuePhotoReorderView, VenueSpacePhotoAccessView, VenueSpacePhotoDetailView, VenueSpacePhotoListCreateView, VenueSpacePhotoPreviewView, VenueSpacePhotoReorderView
 
 urlpatterns = [
     path("events/", EventListCreateView.as_view(), name="event-list-create"),
@@ -41,12 +42,22 @@ urlpatterns = [
     path("venues/<int:pk>/lifecycle/", VenueLifecycleView.as_view(), name="venue-lifecycle"),
     path("venues/<int:pk>/dependencies/", VenueDependenciesView.as_view(), name="venue-dependencies"),
     path("venues/<int:pk>/activity/", VenueActivityView.as_view(), name="venue-activity"),
+    path("venues/<int:venue_pk>/photos/", VenuePhotoListCreateView.as_view(), name="venue-photo-list-create"),
+    path("venues/<int:venue_pk>/photos/reorder/", VenuePhotoReorderView.as_view(), name="venue-photo-reorder"),
+    path("venues/<int:venue_pk>/photos/<int:photo_id>/", VenuePhotoDetailView.as_view(), name="venue-photo-detail"),
+    path("venues/<int:venue_pk>/photos/<int:photo_id>/access/", VenuePhotoAccessView.as_view(), name="venue-photo-access"),
+    path("venues/<int:venue_pk>/photos/<int:photo_id>/preview/", VenuePhotoPreviewView.as_view(), name="venue-photo-preview"),
     path("venues/<int:pk>/associations/", VenueAssociationsView.as_view(), name="venue-associations"),
     path("venues/<int:venue_pk>/spaces/", VenueSpaceListCreateView.as_view(), name="venue-space-list-create"),
     path("venues/<int:venue_pk>/spaces/<int:pk>/", VenueSpaceDetailView.as_view(), name="venue-space-detail"),
     path("venues/<int:venue_pk>/spaces/<int:pk>/lifecycle/", VenueSpaceLifecycleView.as_view(), name="venue-space-lifecycle"),
     path("venues/<int:venue_pk>/spaces/<int:pk>/dependencies/", VenueSpaceDependenciesView.as_view(), name="venue-space-dependencies"),
     path("venues/<int:venue_pk>/spaces/<int:pk>/activity/", VenueSpaceActivityView.as_view(), name="venue-space-activity"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/photos/", VenueSpacePhotoListCreateView.as_view(), name="venue-space-photo-list-create"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/photos/reorder/", VenueSpacePhotoReorderView.as_view(), name="venue-space-photo-reorder"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/photos/<int:photo_id>/", VenueSpacePhotoDetailView.as_view(), name="venue-space-photo-detail"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/photos/<int:photo_id>/access/", VenueSpacePhotoAccessView.as_view(), name="venue-space-photo-access"),
+    path("venues/<int:venue_pk>/spaces/<int:space_pk>/photos/<int:photo_id>/preview/", VenueSpacePhotoPreviewView.as_view(), name="venue-space-photo-preview"),
     path("venues/<int:venue_pk>/layouts/", VenueLayoutView.as_view(), name="venue-layout-list-create"),
     path("venues/<int:venue_pk>/spaces/<int:space_pk>/layouts/", VenueSpaceLayoutView.as_view(), name="venue-space-layout-list-create"),
     path("venues/<int:venue_pk>/rates/", VenueRateView.as_view(), name="venue-rate-list-create"),

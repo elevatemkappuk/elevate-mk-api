@@ -34,20 +34,15 @@ def require_uploaded_media(media):
         raise Http404("Media preview is unavailable.")
 
 
-def media_access_payload(*, media, preview_url):
-    require_uploaded_media(media)
+def private_storage_payload(*, storage_key, preview_url):
+    if not storage_key:
+        raise Http404("Media preview is unavailable.")
     try:
-        if not default_storage.exists(media.storage_object_key):
+        if not default_storage.exists(storage_key):
             raise Http404("Media file is unavailable.")
         if not getattr(settings, "USE_S3_STORAGE", False):
             return {"delivery": "api-stream", "url": preview_url, "expires_in": None}
-
-        # Bound this request alone; never lengthen a configured shorter expiry
-        # or mutate the process-wide storage instance used by other callers.
-        expiries = (
-            getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300),
-            default_storage.querystring_expire,
-        )
+        expiries = (getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300), default_storage.querystring_expire)
         if any(type(value) is not int or value < 1 for value in expiries):
             raise MediaAccessUnavailable()
         if not default_storage.querystring_auth:
@@ -55,15 +50,14 @@ def media_access_payload(*, media, preview_url):
         if default_storage.custom_domain and not default_storage.cloudfront_signer:
             raise MediaAccessUnavailable()
         ttl = min(300, *expiries)
-        url = default_storage.url(
-            media.storage_object_key,
-            expire=ttl,
-            parameters={"ResponseCacheControl": "private, no-store"},
-        )
+        url = default_storage.url(storage_key, expire=ttl, parameters={"ResponseCacheControl": "private, no-store"})
     except (FileNotFoundError, OSError):
         raise Http404("Media file is unavailable.") from None
     except (BotoCoreError, ClientError):
-        # Provider exceptions can contain storage paths, URLs and credentials.
-        # Return a stable safe failure; the view logs only the status and IDs.
         raise MediaAccessUnavailable() from None
     return {"delivery": "signed-url", "url": url, "expires_in": ttl}
+
+
+def media_access_payload(*, media, preview_url):
+    require_uploaded_media(media)
+    return private_storage_payload(storage_key=media.storage_object_key, preview_url=preview_url)

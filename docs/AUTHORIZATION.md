@@ -169,7 +169,7 @@ Currently implemented:
 - Internal Notes are restricted to `CRM_ADMIN` and `CRM_MANAGER`
 - `CRM_VIEWER` has no Internal Notes read or write access
 
-### Events venue/location capability foundation — Stage 1
+### Events venue/location capability foundation
 
 The API now defines these additive capability codes:
 
@@ -185,9 +185,9 @@ listed defaults. `CRM_VIEWER` receives none of these additions. The codes are
 included in the backend effective-access disclosure allowlist so the CRM can
 project them through the existing capability infrastructure.
 
-Stage 1 does not implement venue archive/restore endpoints, snapshot-refresh
+The current capability foundation does not implement venue archive/restore endpoints, snapshot-refresh
 operations, structured one-off location persistence, or new privacy-contact
-fields. Those remain later-stage work and must add backend-authoritative
+fields. Those remain deferred work and must add backend-authoritative
 resource scope, revocation, audit, and permission-aware exposure before use.
 
 Access-control acceptance status for this foundation:
@@ -196,16 +196,16 @@ Access-control acceptance status for this foundation:
 | --- | --- | --- |
 | Least privilege and deny by default | Implemented | Additive codes are seeded only to approved Manager/Admin defaults; no Viewer defaults. Runtime migration/evaluator execution is unverified. |
 | Backend-authoritative enforcement | Implemented | Capability definitions/defaults and disclosure allowlist are server-side. No client capability claims are trusted. |
-| Ownership/resource scope | Not applicable | Stage 1 adds capability vocabulary only; no new venue/location mutation endpoint is exposed. |
+| Ownership/resource scope | Not applicable | The capability vocabulary is defined here; no additional venue/location mutation endpoint is exposed by this section. |
 | Horizontal/vertical escalation protection | Implemented / runtime Unverified | No new bypass is introduced; existing authorization evaluation remains the boundary. Regression execution is deferred. |
 | Revocation | Implemented / runtime Unverified | Existing capability evaluator remains authoritative and request-time; no new cached grant path is added. |
-| Security-sensitive failure logging | Not applicable | No new protected mutation/read endpoint is introduced in Stage 1. |
+| Security-sensitive failure logging | Not applicable | No new protected mutation/read endpoint is introduced by this capability vocabulary section. |
 | Privileged-operation auditing | Not applicable | No snapshot-refresh/archive/restore operation is implemented yet. |
 | Permission-aware data exposure | Implemented / runtime Unverified | New codes are exposed only through the existing allowlisted effective-access projection. |
-| Functional authorization regression coverage | Implemented / execution Unverified | Existing Staff Access expectations are updated; tests are written but not run under Stage 1 approval. |
+| Functional authorization regression coverage | Implemented / execution Unverified | Existing Staff Access expectations are updated; tests are written but not executed. |
 
 The generic Django-superuser capability-evaluator bypass remains a separately
-deferred prior finding and is not remediated by this Stage 1 change.
+deferred prior finding and is not remediated by this capability vocabulary change.
 
 ## Person Audit History Visibility
 Current backend rule:
@@ -461,7 +461,7 @@ one of those roles receive `403`. A mobile JWT, Django `is_staff`, or Django
 `is_superuser` alone does not satisfy endpoint admission.
 
 Historically, the CRM capability disclosure allowlist was intentionally empty
-at this stage. The endpoint therefore returned `capability_codes: []` for every
+at that point. The endpoint therefore returned `capability_codes: []` for every
 admitted caller. This historical contract is superseded by the coordinated
 The coordinated capability disclosure described below.
 
@@ -754,7 +754,7 @@ operational Staff access. Viewer and Manager restoration is immediate only for
 an active eligible account; Administrator restoration remains independently
 approved. Existing pending invitation-backed reactivation requests are not
 automatically consumed or activated by this rule.
-## Events V1 Stage 4 location safeguards
+## Events V1 location safeguards
 
 Location freshness and snapshot refresh are backend-authoritative. Freshness
 requires `EVENTS_LOCATION_SNAPSHOT_REFRESH`; restricted differences are exposed
@@ -765,3 +765,7 @@ all selected records before writing any snapshot. Event and EventSeries Admin
 create/update paths call the same location services, so source consistency,
 Venue/Space availability, server-owned snapshots and publication checks are
 not bypassed by those forms. No Django superuser issue is changed here.
+
+## Events V1 photograph authorization
+
+CRM Venue and Space photograph reads and protected delivery require both `EVENTS_READ` and `EVENTS_VENUE_OPERATIONS_READ`. CRM upload, metadata update, cover replacement, reorder, and soft removal require both `EVENTS_VENUE_MANAGE` and `EVENTS_VENUE_OPERATIONS_MANAGE`. Backend lookups bind every CRM operation to the requested parent and photo ID. Django Admin remains a trusted administrative and technical interface governed by standard Django Admin authentication and model permissions; it is not subject to these CRM capability gates. This does not alter ordinary CRM API authorization. Runtime authorization and regression execution remain unverified.

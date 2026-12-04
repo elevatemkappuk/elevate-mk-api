@@ -28,7 +28,7 @@ gaps. No test suite or scanner was executed for this documentation update.
 
 ### Recorded lightweight validation
 
-The previous Stage 1 handoff records the following commands as executed on 30
+The previous implementation handoff records the following commands as executed on 30
 November 2026. This documentation review did not rerun them:
 
 - `.venv\Scripts\python.exe manage.py check` — passed.
@@ -42,19 +42,19 @@ outside this documentation pass.
 
 Implemented but not executed:
 
-- Stage 3 Venue/Space lifecycle, dependency blocking, parent-scope,
+- Venue/Space lifecycle, dependency blocking, parent-scope,
   capability-aware projection, charging-basis, duplicate-candidate, and
   compatibility-reader regression specifications in `events/tests.py`;
-- Stage 3 source checks for additive model constraints, protected mutation
+- Source checks for additive model constraints, protected mutation
   responses, safe activity projections, and inactive Venue/Space assignment
   guards.
-- Stage 3 closure specifications for archived-record write rejection, ISO
+- Closure specifications for archived-record write rejection, ISO
   4217 registry validation across Venue and Space rates, lowercase
   normalization, and deterministic compatibility lifecycle mapping.
-- Stage 4 source-level specifications for schema-versioned snapshots,
+- Source-level specifications for schema-versioned snapshots,
   unchanged-identifier snapshot preservation, one-off GB defaulting,
   publication completeness, snapshot navigation, and refresh eligibility.
-- Stage 4 closure specifications are added for deterministic source revisions,
+- Closure specifications are added for deterministic source revisions,
   Space-specific accessibility and custom instruction/display overrides,
   privacy-safe freshness indicators, durable series recovery state and
   preview/apply concurrency, customized-occurrence protection, and terminal
@@ -96,12 +96,12 @@ performed.
 | High | Current API working tree changes Events routing | The committed route reference remains `cd7da29`, but current HTTP behavior cannot be accepted or runtime-verified until the API owner reconciles and validates the routing changes |
 | High | Current CRM working tree changes Event pages and adds untracked series components/routes | The committed CRM reference remains `3882104`; current series/detail behavior is unverified and the working tree is not an accepted build baseline |
 | Medium | Capability seed is `staff_access.0013_events_capabilities`; prior documentation named `0008` | Corrected in `EVENTS.md`; no remaining documentation discrepancy |
-| Resolved | Stage 2 lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
+| Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
 
 The remaining Medium findings are not documentation polish; they require
-implementation review and targeted verification before Stage 1 acceptance.
+implementation review and targeted verification before acceptance.
 
 ## Access-control checklist status
 
@@ -120,6 +120,10 @@ cross-repository baseline.
 ## Specialist review
 
 No independent Architect, Backend, Frontend, QA, or OWASP specialist sign-off
-is present in the available workspace evidence for this Stage 1 snapshot. This
+is present in the available workspace evidence for this implementation snapshot. This
 documentation pass is a source-level consistency review, not a substitute for
 those reviews or for final hardening.
+
+## Source-level verification register
+
+Added but not executed: focused Pillow validation, client-MIME spoof rejection, dimension limits, opaque storage-key generation, and private-storage fail-closed specifications in `events/test_venue_photos.py`. Static AST parsing and `git diff --check` passed. Tests, migrations, operational databases, S3, scanners, dependency changes, and runtime endpoint probes were intentionally not performed.

@@ -223,6 +223,7 @@ class EventTag(models.Model):
 
 class Venue(models.Model):
     objects = NonDeletingManager()
+    photo_storage_namespace = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     name = models.CharField(max_length=255)
     address_line_1 = models.CharField(max_length=255, blank=True)
     address_line_2 = models.CharField(max_length=255, blank=True)
@@ -275,6 +276,7 @@ class Venue(models.Model):
 
 class VenueSpace(models.Model):
     objects = NonDeletingManager()
+    photo_storage_namespace = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="spaces")
     name = models.CharField(max_length=255)
     code = models.CharField(max_length=80, blank=True)
@@ -468,18 +470,30 @@ class VenuePhoto(models.Model):
     storage_object_key = models.CharField(max_length=500)
     original_filename = models.CharField(max_length=255, blank=True)
     mime_type = models.CharField(max_length=120, blank=True)
+    caption = models.TextField(blank=True)
     title = models.CharField(max_length=255, blank=True)
     alt_text = models.CharField(max_length=255, blank=True)
+    file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
     display_order = models.PositiveIntegerField(default=0)
     is_cover = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_photos_uploaded")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_photos_updated")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["venue_id", "display_order", "id"]
-        constraints = [models.UniqueConstraint(fields=["venue"], condition=Q(is_active=True, is_cover=True), name="venue_photo_one_active_cover_unique")]
+        constraints = [
+            models.UniqueConstraint(fields=["venue"], condition=Q(is_active=True, is_cover=True), name="venue_photo_one_active_cover_unique"),
+            models.UniqueConstraint(fields=["venue", "display_order"], condition=Q(is_active=True, is_cover=False), name="venue_photo_gallery_order_unique"),
+        ]
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Venue photographs cannot be permanently deleted; use soft removal.")
 
 
 class VenueSpacePhoto(models.Model):
@@ -487,18 +501,30 @@ class VenueSpacePhoto(models.Model):
     storage_object_key = models.CharField(max_length=500)
     original_filename = models.CharField(max_length=255, blank=True)
     mime_type = models.CharField(max_length=120, blank=True)
+    caption = models.TextField(blank=True)
     title = models.CharField(max_length=255, blank=True)
     alt_text = models.CharField(max_length=255, blank=True)
+    file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
     display_order = models.PositiveIntegerField(default=0)
     is_cover = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_space_photos_uploaded")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="venue_space_photos_updated")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["space_id", "display_order", "id"]
-        constraints = [models.UniqueConstraint(fields=["space"], condition=Q(is_active=True, is_cover=True), name="venue_space_photo_one_active_cover_unique")]
+        constraints = [
+            models.UniqueConstraint(fields=["space"], condition=Q(is_active=True, is_cover=True), name="venue_space_photo_one_active_cover_unique"),
+            models.UniqueConstraint(fields=["space", "display_order"], condition=Q(is_active=True, is_cover=False), name="venue_space_photo_gallery_order_unique"),
+        ]
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Space photographs cannot be permanently deleted; use soft removal.")
 
 
 class EventSeries(models.Model):

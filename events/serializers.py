@@ -315,3 +315,40 @@ class EventMediaUpdateSerializer(serializers.Serializer):
     access_mode = serializers.ChoiceField(choices=EventMedia.AccessMode.choices, required=False)
     display_order = serializers.IntegerField(min_value=0, required=False)
     is_active = serializers.BooleanField(required=False)
+
+
+class VenuePhotoSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    caption = serializers.CharField(allow_blank=True, required=False)
+    title = serializers.CharField(allow_blank=True, required=False)
+    alt_text = serializers.CharField(allow_blank=True, required=False)
+    mime_type = serializers.CharField(read_only=True)
+    file_size = serializers.IntegerField(read_only=True, allow_null=True)
+    width = serializers.IntegerField(read_only=True, allow_null=True)
+    height = serializers.IntegerField(read_only=True, allow_null=True)
+    display_order = serializers.IntegerField(read_only=True)
+    is_cover = serializers.BooleanField(read_only=True)
+    is_active = serializers.BooleanField(read_only=True)
+    created_at = serializers.DateTimeField(read_only=True)
+    updated_at = serializers.DateTimeField(read_only=True)
+
+
+class VenuePhotoUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    caption = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+    title = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    alt_text = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    is_cover = serializers.BooleanField(required=False, default=False)
+
+
+class VenuePhotoUpdateSerializer(serializers.Serializer):
+    file = serializers.FileField(required=False)
+    caption = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+    title = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    alt_text = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    is_cover = serializers.BooleanField(required=False)
+    is_active = serializers.BooleanField(required=False)
+
+
+class VenuePhotoReorderSerializer(serializers.Serializer):
+    photo_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=True)

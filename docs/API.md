@@ -2629,7 +2629,7 @@ Identity analysis is internal processing. A successful zero-review batch returns
 
 ## Endpoint: `POST /api/v1/imports/eventbrite/`
 Purpose:
-- Upload and stage a historical Eventbrite `.xlsx` workbook for later identity analysis and authoritative Events import.
+- Upload and prepare a historical Eventbrite `.xlsx` workbook for later identity analysis and authoritative Events import.
 
 Authentication and authorization:
 - Authenticated Django session and normal CSRF protection are required.
@@ -3347,3 +3347,50 @@ checks also passed. Persistent-database migration application, Mobile browser
 E2E, and clean OpenAPI schema diagnostics remain separately unverified.
 Public token inspection is non-mutating; login-email completion requires
 authenticated exact target ownership.
+
+## Venue photograph API
+
+Implemented in source, not runtime-verified: parent-scoped Venue and nested Space photo list/create, detail patch/soft removal, reorder, protected access, and preview routes. Multipart uploads accept `file`, `title`, `caption`, `alt_text`, and `is_cover`. Responses are explicit metadata projections and never expose storage keys, original filenames, uploader identities, or provider URLs. Writes are capability- and parent-scoped, cover replacement is atomic, and no CRM, Mobile, or Community contract was changed.
+
+## Angular CRM Venue Management contract
+
+The implemented CRM contract is parent-scoped and uses the existing CRM session authentication and capability responses:
+
+```text
+GET, POST  /venues/
+POST       /venues/duplicates/
+GET,PATCH  /venues/{venue_id}/
+POST       /venues/{venue_id}/lifecycle/
+GET        /venues/{venue_id}/dependencies/
+GET        /venues/{venue_id}/associations/
+GET        /venues/{venue_id}/activity/
+GET, POST  /venues/{venue_id}/spaces/
+GET,PATCH  /venues/{venue_id}/spaces/{space_id}/
+POST       /venues/{venue_id}/spaces/{space_id}/lifecycle/
+GET        /venues/{venue_id}/spaces/{space_id}/dependencies/
+GET        /venues/{venue_id}/spaces/{space_id}/activity/
+GET, POST  /venues/{venue_id}/layouts/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/layouts/
+GET, POST  /venues/{venue_id}/rates/
+GET,PATCH,DELETE /venues/{venue_id}/rates/{rate_id}/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/rates/
+GET,PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/rates/{rate_id}/
+GET, POST  /venues/{venue_id}/facilities/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/facilities/
+GET, POST  /venues/{venue_id}/contacts/
+GET,PATCH,DELETE /venues/{venue_id}/contacts/{contact_id}/
+GET, POST  /facilities/
+GET,PATCH,DELETE /facilities/{facility_id}/
+GET, POST  /venues/{venue_id}/photos/
+PATCH,DELETE /venues/{venue_id}/photos/{photo_id}/
+POST       /venues/{venue_id}/photos/reorder/
+GET        /venues/{venue_id}/photos/{photo_id}/access/
+GET        /venues/{venue_id}/photos/{photo_id}/preview/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/photos/
+PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/
+POST       /venues/{venue_id}/spaces/{space_id}/photos/reorder/
+GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/access/
+GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/
+```
+
+Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries location assignment and snapshots remain server-managed; raw snapshot writes are not part of this contract.

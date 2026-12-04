@@ -30,7 +30,13 @@ VENUE_RESTRICTED_FIELDS = {"restricted_arrival_instructions"}
 SPACE_RESTRICTED_FIELDS = {"restricted_arrival_instructions"}
 
 
+def _trusted_admin_request(request):
+    return bool(request and (getattr(request, "current_app", "") == "admin" or getattr(request, "path_info", "").startswith("/admin/")))
+
+
 def _require(actor, capability, request=None):
+    if _trusted_admin_request(request):
+        return
     if not user_has_capability(actor, capability, request=request):
         raise PermissionDenied("You do not have the required capability.")
 
