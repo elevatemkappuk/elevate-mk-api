@@ -9,7 +9,7 @@ from django.utils import timezone
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.models import (
-    Event, EventSeries, FacilityDefinition, Venue, VenueContact, VenueFacility,
+    Event, EventSeries, FacilityDefinition, LayoutType, Venue, VenueContact, VenueFacility,
     VenueHireRate, VenueLayoutCapacity, VenueSpace, VenueSpaceFacility,
     VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueLifecycleState,
 )
@@ -333,27 +333,42 @@ def normalized_duplicate_candidates(*, name, address_line_1="", address_line_2="
     return matches
 
 
+def _resolve_layout_type(*, layout_type=None, layout_code=None):
+    if layout_type is not None:
+        if not layout_type.is_active:
+            raise ValidationError({"layout_code": "The selected layout type is inactive."})
+        return layout_type
+    if not layout_code:
+        raise ValidationError({"layout_code": "A layout type is required."})
+    try:
+        return LayoutType.objects.get(slug=layout_code)
+    except LayoutType.DoesNotExist:
+        raise ValidationError({"layout_code": "The selected layout type does not exist."})
+
+
 @transaction.atomic
-def upsert_venue_layout(*, venue, actor, request=None, layout_code, capacity):
+def upsert_venue_layout(*, venue, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     locked = _require_nonarchived_venue_for_write(venue)
     if locked.maximum_capacity is not None and capacity > locked.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the Venue maximum capacity."})
-    layout, _ = VenueLayoutCapacity.objects.update_or_create(venue=locked, layout_code=layout_code, defaults={"capacity": capacity})
-    _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_UPDATED", fields={"layout_code", "capacity"})
+    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code)
+    layout, _ = VenueLayoutCapacity.all_objects.update_or_create(venue=locked, layout_type=layout_type, defaults={"capacity": capacity, "is_active": is_active})
+    _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_UPDATED", fields={"layout_type", "capacity", "is_active"})
     return layout
 
 
 @transaction.atomic
-def upsert_space_layout(*, space, actor, request=None, layout_code, capacity):
+def upsert_space_layout(*, space, actor, request=None, layout_type=None, layout_code=None, capacity=None, is_active=True):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     parent, locked = _lock_nonarchived_space_for_write(space)
     if locked.maximum_capacity is not None and capacity > locked.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the Space maximum capacity."})
     if locked.maximum_capacity is None and parent.maximum_capacity is not None and capacity > parent.maximum_capacity:
         raise ValidationError({"capacity": "Layout capacity cannot exceed the parent Venue maximum capacity."})
-    layout, _ = VenueSpaceLayoutCapacity.objects.update_or_create(space=locked, layout_code=layout_code, defaults={"capacity": capacity})
-    _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_UPDATED", fields={"layout_code", "capacity"})
+    layout_type = _resolve_layout_type(layout_type=layout_type, layout_code=layout_code)
+    layout, _ = VenueSpaceLayoutCapacity.all_objects.update_or_create(space=locked, layout_type=layout_type, defaults={"capacity": capacity, "is_active": is_active})
+    _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_UPDATED", fields={"layout_type", "capacity", "is_active"})
     return layout
 
 
@@ -361,18 +376,18 @@ def upsert_space_layout(*, space, actor, request=None, layout_code, capacity):
 def remove_venue_layout(*, layout, actor, request=None):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     locked = _require_nonarchived_venue_for_write(layout.venue)
-    layout = VenueLayoutCapacity.objects.select_for_update().get(pk=layout.pk, venue_id=locked.pk)
+    layout = VenueLayoutCapacity.all_objects.select_for_update().get(pk=layout.pk, venue_id=locked.pk)
     layout.delete()
-    _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_REMOVED", fields={"layout_code"})
+    _audit(actor=actor, entity_type="Venue", entity_id=locked.pk, operation="VENUE_LAYOUT_REMOVED", fields={"layout_type"})
 
 
 @transaction.atomic
 def remove_space_layout(*, layout, actor, request=None):
     _require(actor, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request)
     _, locked = _lock_nonarchived_space_for_write(layout.space)
-    layout = VenueSpaceLayoutCapacity.objects.select_for_update().get(pk=layout.pk, space_id=locked.pk)
+    layout = VenueSpaceLayoutCapacity.all_objects.select_for_update().get(pk=layout.pk, space_id=locked.pk)
     layout.delete()
-    _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_REMOVED", fields={"layout_code"})
+    _audit(actor=actor, entity_type="VenueSpace", entity_id=locked.pk, operation="VENUE_SPACE_LAYOUT_REMOVED", fields={"layout_type"})
 
 
 def _validate_rate(values):

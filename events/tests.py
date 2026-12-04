@@ -14,7 +14,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
@@ -797,13 +797,13 @@ class Stage2VenueLocationFoundationTests(TestCase):
         venue = Venue.objects.create(name="Hall", maximum_capacity=100)
         space = VenueSpace.objects.create(venue=venue, name="Room", maximum_capacity=40)
         self.assertEqual(space.venue_id, venue.id)
-        layout = VenueSpaceLayoutCapacity(space=space, layout_code="THEATRE", capacity=50)
+        layout = VenueSpaceLayoutCapacity(space=space, layout_type=LayoutType.objects.get(slug="theatre"), capacity=50)
         with self.assertRaises(ValidationError):
             layout.full_clean()
 
     def test_capacity_and_contact_constraints_are_source_defined(self):
         venue = Venue.objects.create(name="Hall", maximum_capacity=100)
-        VenueLayoutCapacity.objects.create(venue=venue, layout_code="THEATRE", capacity=80)
+        VenueLayoutCapacity.objects.create(venue=venue, layout_type=LayoutType.objects.get(slug="theatre"), capacity=80)
         FacilityDefinition.objects.create(name="WiFi", slug="wifi")
         VenueContact.objects.create(venue=venue, name="A", email="a@example.com", is_primary=True)
         with self.assertRaises(IntegrityError):

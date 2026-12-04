@@ -6,9 +6,11 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from people.models import Person
 from events.location_contract import LocationSource
+from events.catalogue import SUPPORTED_LAYOUT_ICON_IDENTIFIERS, backend_slug, normalize_catalogue_name
 
 
 LOCATION_SOURCE_CHOICES = tuple(
@@ -323,38 +325,145 @@ class VenueSpace(models.Model):
         raise PermissionDenied("Venue spaces cannot be permanently deleted.")
 
 
+class FacilityCatalogueQuerySet(NonDeletingQuerySet):
+    pass
+
+
+class FacilityCatalogueManager(NonDeletingManager):
+    def get_queryset(self):
+        return FacilityCatalogueQuerySet(self.model, using=self._db)
+
+
+class SoftRemovalQuerySet(models.QuerySet):
+    def delete(self):
+        return self.update(is_active=False, updated_at=timezone.now())
+
+
+class SoftRemovalManager(models.Manager):
+    def get_queryset(self):
+        return SoftRemovalQuerySet(self.model, using=self._db).filter(is_active=True)
+
+
+class AllRowsNonDeletingManager(NonDeletingManager):
+    """Historical assignment access without exposing queryset hard-delete."""
+
+    pass
+
+
+class FacilityCategory(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    name = models.CharField(max_length=120)
+    normalized_name = models.CharField(max_length=120, editable=False)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = FacilityCatalogueManager()
+
+    class Meta:
+        ordering = ["display_order", "name", "id"]
+        constraints = [models.CheckConstraint(condition=~Q(normalized_name=""), name="facility_category_normalized_name_nonempty"), models.UniqueConstraint(fields=["normalized_name"], name="facility_cat_norm_unique")]
+        indexes = [models.Index(fields=["is_active", "display_order", "id"], name="facility_category_order_idx")]
+
+    def clean(self):
+        self.normalized_name = normalize_catalogue_name(self.name)
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
+
+
+class LayoutType(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=140, unique=True, editable=False)
+    normalized_name = models.CharField(max_length=120, editable=False)
+    description = models.TextField(blank=True)
+    icon_identifier = models.CharField(max_length=64, blank=True)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = FacilityCatalogueManager()
+
+    class Meta:
+        ordering = ["display_order", "name", "id"]
+        constraints = [models.CheckConstraint(condition=~Q(normalized_name=""), name="layout_type_normalized_name_nonempty"), models.UniqueConstraint(fields=["normalized_name"], name="layout_type_norm_unique")]
+        indexes = [models.Index(fields=["is_active", "display_order", "id"], name="layout_type_order_idx")]
+
+    def clean(self):
+        self.normalized_name = normalize_catalogue_name(self.name)
+        if not self.slug:
+            self.slug = backend_slug(self.name)
+        if self.icon_identifier and self.icon_identifier not in SUPPORTED_LAYOUT_ICON_IDENTIFIERS:
+            raise ValidationError({"icon_identifier": "Unsupported layout icon identifier."})
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = backend_slug(self.name)
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
+
+
 class VenueLayoutCapacity(models.Model):
     venue = models.ForeignKey(Venue, on_delete=models.PROTECT, related_name="layout_capacities")
-    layout_code = models.CharField(max_length=80)
+    layout_type = models.ForeignKey(LayoutType, on_delete=models.PROTECT, related_name="venue_assignments")
     capacity = models.PositiveIntegerField()
+    is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["venue_id", "layout_code", "id"]
-        constraints = [models.UniqueConstraint(fields=["venue", "layout_code"], name="venue_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_layout_capacity_positive")]
+        ordering = ["venue_id", "layout_type_id", "id"]
+        constraints = [models.UniqueConstraint(fields=["venue", "layout_type"], name="venue_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_layout_capacity_positive")]
+
+    objects = SoftRemovalManager()
+    all_objects = AllRowsNonDeletingManager()
 
     def clean(self):
-        if self.venue_id and self.venue.maximum_capacity and self.capacity > self.venue.maximum_capacity:
+        if self.is_active and self.venue_id and self.venue.maximum_capacity and self.capacity > self.venue.maximum_capacity:
             raise ValidationError({"capacity": "Layout capacity cannot exceed the venue capacity."})
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
 
 
 class VenueSpaceLayoutCapacity(models.Model):
     space = models.ForeignKey(VenueSpace, on_delete=models.PROTECT, related_name="layout_capacities")
-    layout_code = models.CharField(max_length=80)
+    layout_type = models.ForeignKey(LayoutType, on_delete=models.PROTECT, related_name="space_assignments")
     capacity = models.PositiveIntegerField()
+    is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["space_id", "layout_code", "id"]
-        constraints = [models.UniqueConstraint(fields=["space", "layout_code"], name="venue_space_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_space_layout_capacity_positive")]
+        ordering = ["space_id", "layout_type_id", "id"]
+        constraints = [models.UniqueConstraint(fields=["space", "layout_type"], name="venue_space_layout_capacity_unique"), models.CheckConstraint(condition=Q(capacity__gt=0), name="venue_space_layout_capacity_positive")]
+
+    objects = SoftRemovalManager()
+    all_objects = AllRowsNonDeletingManager()
 
     def clean(self):
-        if self.space_id and self.space.maximum_capacity and self.capacity > self.space.maximum_capacity:
+        if self.is_active and self.space_id and self.space.maximum_capacity and self.capacity > self.space.maximum_capacity:
             raise ValidationError({"capacity": "Layout capacity cannot exceed the space capacity."})
-        if self.space_id and self.space.venue.maximum_capacity and self.capacity > self.space.venue.maximum_capacity:
+        if self.is_active and self.space_id and self.space.venue.maximum_capacity and self.capacity > self.space.venue.maximum_capacity:
             raise ValidationError({"capacity": "Layout capacity cannot exceed the venue capacity."})
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
 
 
 class VenueHireRate(models.Model):
@@ -408,15 +517,34 @@ class VenueSpaceHireRate(models.Model):
 
 class FacilityDefinition(models.Model):
     name = models.CharField(max_length=120)
-    slug = models.SlugField(max_length=140, unique=True)
-    category = models.CharField(max_length=120, blank=True)
+    slug = models.SlugField(max_length=140, unique=True, editable=False)
+    normalized_name = models.CharField(max_length=120, editable=False)
+    category = models.ForeignKey(FacilityCategory, on_delete=models.PROTECT, null=True, blank=True, related_name="facilities")
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = FacilityCatalogueManager()
+
     class Meta:
         ordering = ["name", "id"]
+        constraints = [models.CheckConstraint(condition=~Q(normalized_name=""), name="facility_definition_normalized_name_nonempty"), models.UniqueConstraint(fields=["normalized_name"], name="facility_def_norm_unique")]
+
+    def clean(self):
+        self.normalized_name = normalize_catalogue_name(self.name)
+        if not self.slug:
+            self.slug = backend_slug(self.name)
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = backend_slug(self.name)
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
 
 
 class VenueFacility(models.Model):

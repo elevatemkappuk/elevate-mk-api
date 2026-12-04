@@ -1,10 +1,12 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from events.models import (
-    FacilityDefinition, VenueContact, VenueFacility, VenueHireRate,
+    FacilityCategory, FacilityDefinition, LayoutType, VenueContact, VenueFacility, VenueHireRate,
     VenueLayoutCapacity, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate,
     VenueSpaceLayoutCapacity,
 )
+from events.catalogue import normalize_catalogue_name
 from events.serializers import VenueSerializer
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
@@ -13,6 +15,24 @@ from staff_access.permissions import user_has_capability
 def _has(serializer, capability):
     request = serializer.context.get("request")
     return request is not None and user_has_capability(request.user, capability, request=request)
+
+
+class FacilityCategoryNameField(serializers.RelatedField):
+    queryset = FacilityCategory.objects.all()
+    allow_null = True
+    required = False
+
+    def to_representation(self, value):
+        return value.name if value is not None else ""
+
+    def to_internal_value(self, data):
+        if data in (None, ""):
+            return None
+        try:
+            key = normalize_catalogue_name(data)
+            return self.get_queryset().get(normalized_name=key, is_active=True)
+        except (DjangoValidationError, TypeError, ValueError, FacilityCategory.DoesNotExist):
+            raise serializers.ValidationError("The selected facility category does not exist or is inactive.")
 
 
 class ParentScopedSerializerMixin:
@@ -77,17 +97,19 @@ class VenueSpaceSerializer(ParentScopedSerializerMixin, serializers.ModelSeriali
 
 class VenueLayoutCapacitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "venue"
+    layout_code = serializers.SlugRelatedField(source="layout_type", slug_field="slug", queryset=LayoutType.objects.all())
     class Meta:
         model = VenueLayoutCapacity
-        fields = ["id", "venue", "layout_code", "capacity", "created_at", "updated_at"]
+        fields = ["id", "venue", "layout_code", "capacity", "is_active", "created_at", "updated_at"]
         read_only_fields = ["id", "venue", "created_at", "updated_at"]
 
 
 class VenueSpaceLayoutCapacitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):
     parent_field = "space"
+    layout_code = serializers.SlugRelatedField(source="layout_type", slug_field="slug", queryset=LayoutType.objects.all())
     class Meta:
         model = VenueSpaceLayoutCapacity
-        fields = ["id", "space", "layout_code", "capacity", "created_at", "updated_at"]
+        fields = ["id", "space", "layout_code", "capacity", "is_active", "created_at", "updated_at"]
         read_only_fields = ["id", "space", "created_at", "updated_at"]
 
 
@@ -108,10 +130,12 @@ class VenueSpaceHireRateSerializer(ParentScopedSerializerMixin, serializers.Mode
 
 
 class FacilityDefinitionSerializer(serializers.ModelSerializer):
+    category = FacilityCategoryNameField()
+
     class Meta:
         model = FacilityDefinition
         fields = ["id", "name", "slug", "category", "description", "is_active", "created_at", "updated_at"]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "slug", "created_at", "updated_at"]
 
 
 class VenueFacilitySerializer(ParentScopedSerializerMixin, serializers.ModelSerializer):

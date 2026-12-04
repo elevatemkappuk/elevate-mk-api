@@ -968,12 +968,22 @@ Successful response:
 
 ```json
 {
-  "capability_codes": ["LEGAL_HOLD_ADMIN", "PRIVACY_AUDIT_READ", "STAFF_CAPABILITY_ADMIN"],
+  "capability_codes": [
+    "EVENTS_ARCHIVE", "EVENTS_CANCEL", "EVENTS_CREATE", "EVENTS_DELETE",
+    "EVENTS_EDIT", "EVENTS_PUBLISH", "EVENTS_READ", "EVENTS_RESTORE",
+    "EVENTS_SERIES_MANAGE", "EVENTS_TAXONOMY_MANAGE", "EVENTS_MEDIA_MANAGE",
+    "EVENTS_ONLINE_ACCESS_READ", "EVENTS_VENUE_ARCHIVE", "EVENTS_VENUE_CONTACT_MANAGE",
+    "EVENTS_VENUE_CONTACT_READ", "EVENTS_VENUE_MANAGE", "EVENTS_VENUE_OPERATIONS_MANAGE",
+    "EVENTS_VENUE_OPERATIONS_READ", "EVENTS_VENUE_RESTORE", "EVENTS_LOCATION_RESTRICTED_MANAGE",
+    "EVENTS_LOCATION_RESTRICTED_READ", "EVENTS_LOCATION_SNAPSHOT_REFRESH",
+    "LEGAL_HOLD_ADMIN", "PERSON_CONTACT_READ", "PERSON_DEMOGRAPHIC_READ",
+    "PERSON_EXPORT", "PRIVACY_AUDIT_READ", "STAFF_CAPABILITY_ADMIN"
+  ],
   "policy_version": 2
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The coordinated allowlist contains `STAFF_CAPABILITY_ADMIN`, `PRIVACY_AUDIT_READ`, and `LEGAL_HOLD_ADMIN`; all other capability codes remain excluded.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 29 capability codes; the CRM disclosure allowlist contains 28 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The two approved catalogue-management capabilities are not yet registered or disclosed.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.
@@ -985,7 +995,7 @@ Superuser boundary:
 
 Evidence status:
 
-- **Implemented / Source-inspected:** route, view, serializer, CRM-session authentication, active-role permission, three-capability disclosure allowlist, transactional policy-state read, superuser boundary, and `private, no-store` response header were inspected in `staff_access/urls.py`, `staff_access/views.py`, `staff_access/serializers.py`, and `staff_access/permissions.py`.
+- **Implemented / Source-inspected:** route, view, serializer, CRM-session authentication, active-role permission, current 28-code disclosure allowlist, transactional policy-state read, superuser boundary, and `private, no-store` response header were inspected in `staff_access/urls.py`, `staff_access/views.py`, `staff_access/serializers.py`, and `staff_access/permissions.py`.
 - **Verified / isolated local runtime (historical effective-access evidence):** `http://localhost:8000` served the API against `elevate_gdpr_phase1a4c_manual`; synthetic admin and delegated manager sessions received the then-current `STAFF_CAPABILITY_ADMIN` projection, while an explicitly restricted account received no capability projection. The later three-capability allowlist rollout remains source-inspected and requires current isolated validation. The operational `elevate` database was not used.
 - **Verified — focused API evidence:** 34/34 effective-access focused tests passed against isolated PostgreSQL database `test_elevate_gdpr_phase1a4a_20261124`; `manage.py check` passed; `makemigrations --check --dry-run` reported `No changes detected`; `migrate --plan` reported no planned migration operations; and `git diff --check` was clean. No schema or migration files changed, and no migrations were applied for the effective-access contract.
 - **Unverified:** broader runtime behavior, deployment behavior, CRM tests/build/runtime, and cross-repository CRM consumption.

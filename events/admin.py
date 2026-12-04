@@ -2,7 +2,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from events.models import (Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityDefinition, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
+from events.models import (Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
 from events.photo_services import create_photo, remove_photo, update_photo
 from events.services import create_event_series, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_media, validate_external_video, validate_media_upload
 from events.venue_services import (assign_facility, create_space, create_venue, save_contact, save_facility_definition, save_space_rate, save_venue_rate, transition_space, transition_venue, update_space, update_venue, upsert_space_layout, upsert_venue_layout)
@@ -396,25 +396,51 @@ class VenueSpacePhotoAdmin(VenuePhotoAdminBase):
 class VenueFoundationServiceAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
     pass
 
+
+@admin.register(FacilityCategory)
+class FacilityCategoryAdmin(VenueFoundationServiceAdmin):
+    list_display = ("name", "display_order", "is_active")
+    search_fields = ("name", "normalized_name")
+    readonly_fields = ("public_id", "normalized_name", "created_at", "updated_at")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(LayoutType)
+class LayoutTypeAdmin(VenueFoundationServiceAdmin):
+    list_display = ("name", "slug", "display_order", "icon_identifier", "is_active")
+    search_fields = ("name", "slug", "normalized_name")
+    readonly_fields = ("public_id", "slug", "normalized_name", "created_at", "updated_at")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 @admin.register(VenueLayoutCapacity)
 class VenueLayoutCapacityAdmin(VenueFoundationServiceAdmin):
-    list_display = ("venue", "layout_code", "capacity")
-    search_fields = ("venue__name", "layout_code")
-    autocomplete_fields = ("venue",)
+    list_display = ("venue", "layout_type", "capacity", "is_active")
+    search_fields = ("venue__name", "layout_type__name", "layout_type__slug")
+    autocomplete_fields = ("venue", "layout_type")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
-        saved = upsert_venue_layout(venue=obj.venue, actor=request.user, request=request, layout_code=obj.layout_code, capacity=obj.capacity)
+        saved = upsert_venue_layout(venue=obj.venue, actor=request.user, request=request, layout_type=obj.layout_type, capacity=obj.capacity, is_active=obj.is_active)
         obj.pk = saved.pk
 
 
 @admin.register(VenueSpaceLayoutCapacity)
 class VenueSpaceLayoutCapacityAdmin(VenueFoundationServiceAdmin):
-    list_display = ("space", "layout_code", "capacity")
-    search_fields = ("space__name", "space__venue__name", "layout_code")
-    autocomplete_fields = ("space",)
+    list_display = ("space", "layout_type", "capacity", "is_active")
+    search_fields = ("space__name", "space__venue__name", "layout_type__name", "layout_type__slug")
+    autocomplete_fields = ("space", "layout_type")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
-        saved = upsert_space_layout(space=obj.space, actor=request.user, request=request, layout_code=obj.layout_code, capacity=obj.capacity)
+        saved = upsert_space_layout(space=obj.space, actor=request.user, request=request, layout_type=obj.layout_type, capacity=obj.capacity, is_active=obj.is_active)
         obj.pk = saved.pk
 
 
@@ -445,10 +471,14 @@ class VenueSpaceHireRateAdmin(VenueFoundationServiceAdmin):
 @admin.register(FacilityDefinition)
 class FacilityDefinitionAdmin(VenueFoundationServiceAdmin):
     list_display = ("name", "slug", "category", "is_active")
-    search_fields = ("name", "slug", "category")
+    search_fields = ("name", "slug", "category__name")
+    readonly_fields = ("slug", "normalized_name", "created_at", "updated_at")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
-        fields = ("name", "slug", "category", "description", "is_active")
+        fields = ("name", "category", "description", "is_active")
         saved = save_facility_definition(definition=obj if change else None, actor=request.user, request=request, **{field: getattr(obj, field) for field in fields})
         obj.pk = saved.pk
 
@@ -459,6 +489,9 @@ class FacilityAssignmentAdmin(VenueFoundationServiceAdmin):
 
     owner_field = "venue"
     space = False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
         saved = assign_facility(owner=getattr(obj, self.owner_field), facility=obj.facility, actor=request.user, request=request, space=self.space, notes=obj.notes, is_active=obj.is_active)

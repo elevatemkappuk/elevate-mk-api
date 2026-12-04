@@ -91,11 +91,13 @@ not change existing API endpoint authorization.
 
 ### Capability tables
 
-- `CapabilityDefinition` stores the seven current capability identifiers and
-  their descriptions. The original six-capability capability-foundation catalogue remains
-  represented by its historical baseline event; the capability-and-audit extension is
-  separately audited. References to definitions use `PROTECT`, and definitions
-  may be deactivated without deleting historical references.
+- `CapabilityDefinition` stores the 29 current source capability identifiers and
+  their descriptions. The ordinary CRM disclosure projection contains 28 codes;
+  `PERSON_RESTRICTED_ACCESS` is intentionally excluded as an exceptional backend gate.
+  The original six-capability capability-foundation catalogue remains represented by
+  its historical baseline event, while later capability additions are separately audited.
+  References to definitions use `PROTECT`, and definitions may be deactivated without
+  deleting historical references.
 - `RoleCapabilityDefault` maps a role to an enabled or disabled capability.
   The `(role, capability)` pair is unique through
   `staff_role_capability_default_unique`; the explicit role-evaluation index is
@@ -398,9 +400,11 @@ The current Events app contains these models:
 - `EventCategory` and `EventTag`: unique-slug lookup taxonomies, each with active state and timestamps. Events and series may reference multiple tags.
 - `Venue`: primary aggregate with structured address, paired optional latitude/longitude, website, parking, capacity, lifecycle state, general accessibility/directions, and protected restricted-arrival/internal notes. Permanent deletion is prohibited; `is_active` remains a compatibility representation of ACTIVE versus INACTIVE/ARCHIVED. Event and series retain server-managed historical `venue_snapshot` JSON values.
 - `VenueSpace`: optional room/hall/subdivision owned by a Venue. It has independent capacity and lifecycle state and inherits the parent Venue geography by relationship rather than duplicating address/coordinates. Permanent deletion is prohibited.
-- `VenueLayoutCapacity` and `VenueSpaceLayoutCapacity`: positive layout-specific capacities with unique `(venue, layout_code)` or `(space, layout_code)` pairs and source-level parent-capacity validation.
+- `FacilityCategory`: configurable protected category catalogue with immutable UUID, normalized name, optional description, active lifecycle, display order and timestamps. Normalized names are unique across active and inactive rows.
+- `LayoutType`: protected central layout catalogue with immutable UUID, backend-owned slug, normalized name, description, allowlisted icon identifier, active lifecycle, display order and timestamps.
+- `VenueLayoutCapacity` and `VenueSpaceLayoutCapacity`: positive capacities linked to required `LayoutType` rows with unique `(venue, layout_type)` or `(space, layout_type)` pairs. Assignments retain capacity and use soft removal through `is_active`; `all_objects` is available for controlled discovery.
 - `VenueHireRate` and `VenueSpaceHireRate`: independently maintained rates with currency, unit, charging basis (`FIXED`, `STARTING_FROM`, `FREE`, or `QUOTE_REQUIRED`), optional amount, conditions, and VAT notes; protected ownership and unique owner/name/unit tuples apply. Currency codes are normalized to uppercase and validated against the application-owned ISO 4217 alphabetic registry in `events/currency.py`, based on the ISO 4217 Maintenance Agency (SIX Group) code list. `GBP` remains the default; the registry requires review when the standard is amended.
-- `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs.
+- `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs. Facility definitions retain their existing primary keys and now use an optional protected `FacilityCategory` relationship plus a backend-normalized name key.
 - `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. Venue and Space photos support at most one active cover each. Photo upload/replacement/delivery is documented in the current API contract.
 - `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, server-managed location source/details foundation, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
 - `Event`: retains `location_name`, `venue`, and `venue_snapshot`; adds nullable protected `venue_space`, server-managed `location_source`, and server-managed `location_details`. Compatibility readers add safe space name/source information without exposing protected location details.
@@ -420,7 +424,39 @@ Key relational and database integrity rules defined by the models/migrations:
 - Series excluded-occurrence rows cascade with their series and are unique by series/key.
 - Venue/Space lifecycle checks keep the compatibility `is_active` flag aligned with ACTIVE versus INACTIVE/ARCHIVED. Coordinates are all-null or both present; capacities are null or positive; active Venue contacts have at most one primary contact per Venue. Venue/Space ownership and all location-management references use `PROTECT`.
 - Event/Series Space assignments are validated so the Space belongs to the selected Venue. Existing venue snapshots and legacy location fields are not backfilled or rewritten.
+- Catalogue names use Unicode NFKC normalization, case folding and removal of non-letter/non-number formatting characters. This treats capitalization, surrounding/repeated whitespace and common formatting such as `Wi-Fi`/`wifi` as equivalent. Empty normalized names are rejected and database uniqueness covers active and inactive rows. The strategy can intentionally collide semantically different punctuation-only variants, which require manual naming resolution.
+- Facility categories, facilities and layout types use non-destructive model/queryset deletion safeguards. Layout assignments are soft-removed and remain uniquely identified by parent plus layout type, including inactive rows. Historical assignment access is provided through a non-deleting all-rows manager, so queryset deletion cannot bypass the safeguard. Catalogue and assignment lifecycles remain independent.
 - Venue coordinates, website, parking, lifecycle, and Space identity are general Events-read metadata under the approved current staff-wide catalog. Restricted arrival instructions, internal notes, contacts, rates, facilities, storage keys, and photo metadata remain outside ordinary projections. New assignments, publication, scheduling, and occurrence generation reject inactive Spaces; historical references are retained.
+
+### Catalogue foundation migration 0009
+
+**Implemented / source-inspected; not applied to any operational database.**
+Migration `events.0009_catalogue_foundation` depends on
+`events.0008_stage5_venue_photo_security_and_ordering` and:
+
+- creates `FacilityCategory` and `LayoutType`;
+- adds normalized facility-name and category relationship fields;
+- verifies both legacy layout-capacity tables are empty before removing `layout_code`;
+- replaces layout text storage with protected `LayoutType` relationships;
+- adds soft-removal state to layout assignments;
+- adds normalized uniqueness, ordering indexes and non-empty constraints;
+- seeds four categories, 23 facilities and nine layout types only when missing.
+
+The migration uses historical models and does not fabricate audit actors or
+events. It preserves existing facilities and free-text categories when a safe
+conversion is possible; normalized facility-name conflicts or non-empty layout
+tables abort the transaction. The migration is intentionally irreversible:
+because it removes legacy layout columns and changes the category
+representation, Django refuses to reverse it before any schema rollback can
+occur. Recovery requires a verified pre-application backup and an explicitly
+approved recovery plan; it must not be treated as a routine rollback. The
+migration is atomic under Django's migration executor (and the supported
+PostgreSQL deployment), so a failed layout precondition or category conflict
+rolls back the schema and data work performed by this migration.
+Existing API `layout_code` payloads are compatibility readers/writers backed by the
+central `LayoutType.slug`; only active layout types/categories can be selected
+for new writes, while existing assignments and inactive catalogue rows remain
+readable. New catalogue endpoints and management workflows remain pending.
 
 ### Operational database impact
 

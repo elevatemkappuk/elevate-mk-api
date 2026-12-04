@@ -283,8 +283,15 @@ The original capability-foundation baseline contained six capability codes:
 - `PRIVACY_AUDIT_READ`
 - `STAFF_CAPABILITY_ADMIN`
 
-The current capability-and-audit catalogue contains those six baseline capabilities plus
-`LEGAL_HOLD_ADMIN`. Migration `staff_access.0008_legal_hold_admin` advances the
+The historical capability-and-audit foundation contains those six baseline capabilities plus
+`LEGAL_HOLD_ADMIN`. The current source catalogue additionally contains the Events capability
+definitions introduced by `staff_access.0013_events_capabilities` and
+`staff_access.0014_events_venue_location_capabilities`. The current source therefore defines
+29 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+28 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+disclosed through `GET /api/v1/staff/access/me/`.
+
+Migration `staff_access.0008_legal_hold_admin` advances the
 existing policy version and records one audited `CAPABILITY_CATALOG_EXTENDED`
 event with explicit migration provenance. It does not alter the original
 `CAPABILITY_POLICY_BASELINED` event, role defaults, assignments, restrictions,
@@ -315,6 +322,22 @@ separately audited.
 The reusable `HasCapability` DRF permission class delegates to this evaluator
 for future endpoint adoption. No existing endpoint has been switched from its
 role-based permission class; capability endpoint enforcement remains deferred.
+
+### Current catalogue status
+
+**Implemented in source:** the 29 current `CapabilityDefinition` codes and the
+28-code CRM disclosure allowlist described above. Existing individual grants,
+restrictions and role defaults remain governed by the backend evaluator.
+
+**Approved but not implemented:**
+
+- `EVENTS_FACILITY_CATALOGUE_MANAGE`
+- `EVENTS_LAYOUT_CATALOGUE_MANAGE`
+
+These two codes must not be added to the API registry, role defaults, disclosure
+allowlist or CRM parser until their implementation stage is approved and the
+coordinated CRM compatibility release is available. Their approved default is
+CRM Administrators, with individual grants and restrictions supported.
 
 ### Capability governance activation boundary
 

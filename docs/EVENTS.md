@@ -48,6 +48,32 @@ source.
   bulk-delete hooks. There is no Venue delete API route. Event deletion rules
   are unchanged.
 
+### Venue catalogue foundation
+
+**Implemented / source-inspected; migration and automated tests not executed.**
+The Events bounded context now contains protected `FacilityCategory` and
+`LayoutType` catalogues. Facility definitions use normalized backend-owned
+name keys and optional category relationships. Layout capacity assignments use
+required layout-type references, positive-capacity validation, unique
+parent/layout-type pairs and soft removal. Existing `layout_code` API fields
+remain compatibility projections of the backend-owned layout slug.
+
+Migration `events.0009_catalogue_foundation` is an unexecuted guarded schema
+transition. It
+fails safely if either legacy layout table contains records, preserves
+existing facility category text where unambiguous, and seeds only missing
+starter records. It is intentionally irreversible because the legacy layout
+columns are removed; recovery therefore requires a verified pre-application
+backup rather than a routine Django rollback. Migration-based initialization
+does not fabricate an actor or audit event because historical migration models
+cannot safely identify one; a future catalogue administration workflow must
+add the approved system-generated audit boundary. Compatibility writes resolve
+existing active backend-owned slugs/categories only, never create catalogue
+rows, and inactive catalogue entries remain readable for historical
+assignments. Catalogue management capabilities, catalogue API endpoints, bulk
+assignment, impact confirmations, reactivation workflows and CRM
+Administration remain pending later implementation.
+
 ## Prerequisite hardening
 
 **Implemented / source-inspected; automated tests, migration application, and
@@ -595,8 +621,8 @@ committed `0004_eventmedia_series_one_active_cover`. The capability seed is
 operational rollback have not been verified and remain subject to the normal
 migration approval gate.
 
-The prerequisite API baseline is commit `42499d0`; current changes are
-uncommitted in the API working tree. No migration, operational database,
+The prerequisite API baseline is represented by the current committed API source;
+the current working tree contains the documented uncommitted implementation changes. No migration, operational database,
 automated test suite, dependency installation, commit, or deployment was
 performed for the current changes.
 
@@ -613,10 +639,9 @@ actions are implemented at source level; their end-to-end parity remains an
 evidence gap rather than an unimplemented workflow. See [Events V1 verification
 status](EVENTS_TESTING.md) for evidence and required validation.
 
-The current uncommitted API changes add further series validation and service
-operations while the routing source is changing. Those changes are therefore
-**Unverified / not accepted** and must not be treated as an active HTTP
-workflow until the API owner reconciles and validates the routing changes.
+Any future source changes affecting series validation, service operations or
+routing require separate source and runtime verification before being treated as
+an active HTTP workflow.
 
 The current source contract exposes read/create/update/delete media operations
 for both `/events/<id>/media/` and `/event-series/<id>/media/`, with reads gated

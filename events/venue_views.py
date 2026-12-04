@@ -340,7 +340,11 @@ class VenueLayoutDetailView(VenueBaseView):
         serializer = VenueLayoutCapacitySerializer(layout, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
-            saved = upsert_venue_layout(venue=layout.venue, actor=request.user, request=request, **serializer.validated_data)
+            values = dict(serializer.validated_data)
+            values.setdefault("layout_type", layout.layout_type)
+            values.setdefault("capacity", layout.capacity)
+            values.setdefault("is_active", layout.is_active)
+            saved = upsert_venue_layout(venue=layout.venue, actor=request.user, request=request, **values)
         except PermissionDenied:
             return self.deny()
         except DjangoValidationError as exc:
@@ -367,7 +371,11 @@ class VenueSpaceLayoutDetailView(VenueBaseView):
         serializer = VenueSpaceLayoutCapacitySerializer(layout, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
-            saved = upsert_space_layout(space=layout.space, actor=request.user, request=request, **serializer.validated_data)
+            values = dict(serializer.validated_data)
+            values.setdefault("layout_type", layout.layout_type)
+            values.setdefault("capacity", layout.capacity)
+            values.setdefault("is_active", layout.is_active)
+            saved = upsert_space_layout(space=layout.space, actor=request.user, request=request, **values)
         except PermissionDenied:
             return self.deny()
         except DjangoValidationError as exc:
