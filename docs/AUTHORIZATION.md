@@ -331,6 +331,15 @@ and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
 `CRM_ADMIN` by `staff_access.0015_events_catalogue_capabilities`, and evaluated
 at request time for individual grants, restrictions and revocation.
 
+Catalogue reads accept either the existing `EVENTS_VENUE_OPERATIONS_READ`
+capability or the corresponding catalogue-management capability. Catalogue
+management remains independent: facility catalogue management does not grant
+layout management or Venue/Space operational access, and layout catalogue
+management does not grant facility management or Venue/Space operational access.
+Catalogue mutations, impact projections and individual catalogue activity remain
+gated by their dedicated management capability; the combined initialization
+activity projection requires both management capabilities.
+
 The CRM compatibility release must be deployed before the API begins disclosing
 the two new codes through the ordinary capability projection.
 

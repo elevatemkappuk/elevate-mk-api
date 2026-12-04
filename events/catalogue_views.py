@@ -77,6 +77,11 @@ class CatalogueBaseView(VenueBaseView):
             return _denial(request, operation)
         return None
 
+    def require_any(self, request, capabilities, operation):
+        if not any(user_has_capability(request.user, capability, request=request) for capability in capabilities):
+            return _denial(request, operation)
+        return None
+
     def mutate(self, request, callback):
         try:
             return callback()
@@ -133,7 +138,11 @@ def _safe_activity_value(value):
 
 class FacilityCategoryCatalogueView(CatalogueBaseView):
     def get(self, request):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "facility_category_list")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CATALOGUE_MUTATION_CAPABILITY),
+            "facility_category_list",
+        )
         if denial:
             return denial
         return Response(FacilityCategoryCatalogueSerializer(_catalogue_queryset(FacilityCategory, request), many=True).data)
@@ -155,7 +164,11 @@ class FacilityCategoryCatalogueDetailView(CatalogueBaseView):
         return _catalogue_record(FacilityCategory, pk)
 
     def get(self, request, pk):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "facility_category_detail")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CATALOGUE_MUTATION_CAPABILITY),
+            "facility_category_detail",
+        )
         if denial:
             return denial
         return Response(FacilityCategoryCatalogueSerializer(self._get(pk)).data)
@@ -183,7 +196,11 @@ class FacilityCategoryCatalogueDetailView(CatalogueBaseView):
 
 class FacilityDefinitionCatalogueView(CatalogueBaseView):
     def get(self, request):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "facility_list")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CATALOGUE_MUTATION_CAPABILITY),
+            "facility_list",
+        )
         if denial:
             return denial
         queryset = _catalogue_queryset(FacilityDefinition, request).select_related("category")
@@ -216,7 +233,11 @@ class FacilityDefinitionCatalogueDetailView(CatalogueBaseView):
             raise Http404
 
     def get(self, request, pk):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "facility_detail")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CATALOGUE_MUTATION_CAPABILITY),
+            "facility_detail",
+        )
         if denial:
             return denial
         return Response(FacilityDefinitionCatalogueSerializer(self._get(pk)).data)
@@ -244,7 +265,11 @@ class FacilityDefinitionCatalogueDetailView(CatalogueBaseView):
 
 class LayoutTypeCatalogueView(CatalogueBaseView):
     def get(self, request):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "layout_type_list")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, LAYOUT_MUTATION_CAPABILITY),
+            "layout_type_list",
+        )
         if denial:
             return denial
         return Response(LayoutTypeCatalogueSerializer(_catalogue_queryset(LayoutType, request), many=True).data)
@@ -266,7 +291,11 @@ class LayoutTypeCatalogueDetailView(CatalogueBaseView):
         return _catalogue_record(LayoutType, pk)
 
     def get(self, request, pk):
-        denial = self.require(request, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, "layout_type_detail")
+        denial = self.require_any(
+            request,
+            (CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, LAYOUT_MUTATION_CAPABILITY),
+            "layout_type_detail",
+        )
         if denial:
             return denial
         return Response(LayoutTypeCatalogueSerializer(self._get(pk)).data)

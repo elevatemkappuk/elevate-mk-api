@@ -4,16 +4,35 @@ from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.test import RequestFactory, SimpleTestCase, TestCase
+from unittest.mock import patch
 
 from events.catalogue_serializers import FacilityBulkAssignmentSerializer, FacilityDefinitionCatalogueSerializer
-from events.catalogue_services import _impact_token, bulk_assign_facilities
-from events.catalogue_views import CatalogueActivityView, CatalogueLifecycleView
+from events.catalogue_services import _impact_token, bulk_assign_facilities, bulk_facility_impact
+from events.catalogue_views import CatalogueActivityView, CatalogueBaseView, CatalogueLifecycleView
 from events.models import FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueFacility
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST
 
 
 class CatalogueStage2ContractTests(SimpleTestCase):
+    def test_catalogue_read_authorization_accepts_either_operational_or_catalogue_capability(self):
+        request = RequestFactory().get("/api/v1/catalogue/facilities/")
+        request.user = object()
+        with patch("events.catalogue_views.user_has_capability", side_effect=[False, True]):
+            self.assertIsNone(CatalogueBaseView().require_any(request, ("operations", "catalogue"), "facility_list"))
+
+        with patch("events.catalogue_views.user_has_capability", return_value=False), patch("events.catalogue_views._denial", return_value="denied"):
+            self.assertEqual(CatalogueBaseView().require_any(request, ("operations", "catalogue"), "facility_list"), "denied")
+
+    def test_catalogue_reads_use_independent_alternative_authorization(self):
+        for view, operation in (
+            ("FacilityCategoryCatalogueView", "facility_category_list"),
+            ("FacilityDefinitionCatalogueView", "facility_list"),
+            ("LayoutTypeCatalogueView", "layout_type_list"),
+        ):
+            source = getsource(__import__("events.catalogue_views", fromlist=[view]).__dict__[view].get)
+            self.assertIn("require_any", source, operation)
+
     def test_capability_registry_and_disclosure_counts(self):
         self.assertEqual(len(CapabilityDefinition.CANONICAL_CAPABILITIES), 31)
         self.assertEqual(len(CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST), 30)
@@ -122,3 +141,19 @@ class CatalogueStage2ServiceTests(TestCase):
             )
 
         self.assertFalse(VenueFacility.objects.filter(venue=venue).exists())
+
+    def test_bulk_assignment_of_new_facilities_does_not_require_confirmation_reason(self):
+        venue = Venue.objects.create(name="Routine assignment venue")
+        facility = FacilityDefinition.objects.create(name="Projector", slug="projector-routine")
+        impact = bulk_facility_impact(owner=venue, facility_ids=[facility.pk])
+
+        result = bulk_assign_facilities(
+            owner=venue,
+            facility_ids=[facility.pk],
+            actor=None,
+            request=self.request,
+            impact_token=impact["impact_token"],
+        )
+
+        self.assertEqual([row.facility_id for row in result], [facility.pk])
+        self.assertTrue(VenueFacility.objects.filter(venue=venue, facility=facility, is_active=True).exists())

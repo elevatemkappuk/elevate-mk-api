@@ -319,12 +319,12 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
 | `GET` / `POST` | `/api/v1/facilities/` | Operations read/manage |
-| `GET` / `POST` | `/api/v1/catalogue/categories/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
-| `GET` / `PATCH` | `/api/v1/catalogue/categories/{id}/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
-| `GET` / `POST` | `/api/v1/catalogue/facilities/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
-| `GET` / `PATCH` | `/api/v1/catalogue/facilities/{id}/` | Operations read / `EVENTS_FACILITY_CATALOGUE_MANAGE` |
-| `GET` / `POST` | `/api/v1/catalogue/layout-types/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
-| `GET` / `PATCH` | `/api/v1/catalogue/layout-types/{id}/` | Operations read / `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/categories/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; POST: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/categories/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; PATCH: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/facilities/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; POST: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/facilities/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; PATCH: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/layout-types/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_LAYOUT_CATALOGUE_MANAGE`; POST: `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/layout-types/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_LAYOUT_CATALOGUE_MANAGE`; PATCH: `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
 | `POST` | `/api/v1/catalogue/lifecycle/{category|facility|layout}/{id}/` | Dedicated catalogue capability; reason, confirmation, expected timestamp and impact token where required |
 | `POST` | `/api/v1/catalogue/{categories|layout-types}/reorder/` | Dedicated catalogue capability; complete unique identifier list |
 | `GET` | `/api/v1/catalogue/impact/{category|facility|layout}/{id}/` | Dedicated catalogue capability; authorized aggregate impact only |

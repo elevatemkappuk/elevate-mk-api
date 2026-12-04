@@ -81,6 +81,9 @@ Catalogue mutation requires independent `EVENTS_FACILITY_CATALOGUE_MANAGE` or
 management does not imply catalogue management. Assignment mutation continues
 to require `EVENTS_VENUE_OPERATIONS_MANAGE`, and removed assignments require
 explicit reactivation. Impact responses expose authorized aggregate counts only.
+Catalogue list and detail reads accept either `EVENTS_VENUE_OPERATIONS_READ` or
+the corresponding catalogue-management capability; this read alternative does
+not grant operational Venue/Space information.
 Bulk assignment uses a read-only owner-scoped impact preview and state-bound
 impact token; the mutation requires that token, an explicit confirmation and a
 reason, then recomputes the token under the owner lock before committing.

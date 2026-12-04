@@ -288,7 +288,6 @@ def bulk_facility_impact(*, owner, facility_ids, space=False, lock_assignments=F
 @transaction.atomic
 def bulk_assign_facilities(*, owner, facility_ids, actor, request=None, space=False, notes_by_id=None, reactivate=False, reason=None, confirm=False, impact_token=None):
     require_capability(actor, ASSIGNMENT_CAPABILITY, request)
-    require_reason(reason, confirm)
     if space:
         _, owner = _lock_nonarchived_space_for_write(owner)
         model, owner_field, entity_type = VenueSpaceFacility, "space", "VenueSpace"
@@ -298,6 +297,8 @@ def bulk_assign_facilities(*, owner, facility_ids, actor, request=None, space=Fa
     current_impact = bulk_facility_impact(owner=owner, facility_ids=facility_ids, space=space, lock_assignments=True)
     if impact_token != current_impact["impact_token"]:
         raise ValidationError({"impact_token": "The impact changed; refresh the impact preview and retry."})
+    if current_impact["removed_assignment_count"] and reactivate:
+        require_reason(reason, confirm)
     facilities = _resolve_facility_ids(facility_ids)
     notes_by_id = notes_by_id or {}
     rows = []
