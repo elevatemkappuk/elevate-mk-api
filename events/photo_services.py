@@ -69,6 +69,18 @@ def _owner_field(owner_type):
     return "venue" if owner_type == "venue" else "space"
 
 
+def _next_gallery_order(*, model, owner_field, owner_instance):
+    """Return the next position while the owner row is locked by the caller."""
+    last_order = (
+        model.objects.select_for_update()
+        .filter(**{owner_field: owner_instance}, is_active=True, is_cover=False)
+        .order_by("-display_order", "-id")
+        .values_list("display_order", flat=True)
+        .first()
+    )
+    return 0 if last_order is None else last_order + 1
+
+
 def _photo_projection(photo):
     return {
         "id": photo.pk,
@@ -158,8 +170,7 @@ def create_photo(*, owner_type, owner, actor, uploaded_file, request=None, is_co
     owner_instance = venue if owner_type == "venue" else space
     queryset = model.objects.select_for_update().filter(**{owner_field: owner_instance}, is_active=True)
     previous_cover = queryset.filter(is_cover=True).first() if is_cover else None
-    gallery = queryset.filter(is_cover=False)
-    next_order = (gallery.order_by("-display_order", "-id").values_list("display_order", flat=True).first() or -1) + 1
+    next_order = _next_gallery_order(model=model, owner_field=owner_field, owner_instance=owner_instance)
     key = _storage_key(owner_type=owner_type, venue=venue, space=space, extension=extension)
     try:
         default_storage.save(key, output)
@@ -205,7 +216,7 @@ def update_photo(*, owner_type, owner, photo_id, actor, request=None, uploaded_f
     if requested_cover is True and not photo.is_cover:
         prior = model.objects.select_for_update().filter(**{owner_field: owner_instance}, is_active=True, is_cover=True).exclude(pk=photo.pk).first()
         if prior:
-            next_order = (model.objects.filter(**{owner_field: owner_instance}, is_active=True, is_cover=False).order_by("-display_order", "-id").values_list("display_order", flat=True).first() or -1) + 1
+            next_order = _next_gallery_order(model=model, owner_field=owner_field, owner_instance=owner_instance)
             prior.is_cover = False
             prior.display_order = next_order
             prior.save(update_fields=["is_cover", "display_order", "updated_at"])
@@ -213,12 +224,14 @@ def update_photo(*, owner_type, owner, photo_id, actor, request=None, uploaded_f
         photo.display_order = 0
     elif requested_cover is False and photo.is_cover:
         photo.is_cover = False
-        photo.display_order = (model.objects.filter(**{owner_field: owner_instance}, is_active=True, is_cover=False).order_by("-display_order", "-id").values_list("display_order", flat=True).first() or -1) + 1
+        photo.display_order = _next_gallery_order(model=model, owner_field=owner_field, owner_instance=owner_instance)
     if "is_active" in values and values["is_active"] is False:
         photo.is_active = False
     elif values.get("is_active") is True and not photo.is_active:
         if not new_key and (not old_key or not default_storage.exists(old_key)):
             raise ValidationError({"is_active": "A removed photograph requires a replacement file before reactivation."})
+        if not photo.is_cover:
+            photo.display_order = _next_gallery_order(model=model, owner_field=owner_field, owner_instance=owner_instance)
     for field, value in values.items():
         setattr(photo, field, value)
     photo.updated_by = actor

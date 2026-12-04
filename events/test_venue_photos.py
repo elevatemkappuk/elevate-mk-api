@@ -1,19 +1,21 @@
 """Stage 5 venue-photo regression specifications; execution is deferred to final hardening."""
 
 from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
+from django.db import close_old_connections
 from PIL import Image
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from events.media_access import MediaAccessUnavailable, private_storage_payload
 from events.models import Venue, VenuePhoto, VenueSpace, VenueSpacePhoto
-from events.photo_services import _prepare_image, _storage_key
+from events.photo_services import _prepare_image, _storage_key, create_photo, remove_photo, update_photo
 from people.models import Person
 from config.test_utils import test_actor
 from staff_access.models import StaffRole, StaffRoleAssignment
@@ -97,4 +99,153 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         response = client.get(f"{base}?status=removed")
         self.assertEqual(response.status_code, 400)
         self.assertIn("status", response.json())
+
+    @patch("events.photo_views.create_photo")
+    def test_venue_upload_forwards_file_as_uploaded_file(self, create_photo):
+        create_photo.return_value = self.active
+        upload = image_upload()
+        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload, "is_cover": "true"}, format="multipart")
+
+        self.assertEqual(response.status_code, 201)
+        forwarded = create_photo.call_args.kwargs["uploaded_file"]
+        self.assertEqual(forwarded.name, upload.name)
+        self.assertEqual(forwarded.size, upload.size)
+        self.assertTrue(create_photo.call_args.kwargs["is_cover"])
+
+    @patch("events.photo_views.create_photo")
+    def test_space_upload_forwards_file_as_uploaded_file(self, create_photo):
+        create_photo.return_value = self.space_inactive
+        upload = image_upload(name="space.png")
+        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/", {"file": upload}, format="multipart")
+
+        self.assertEqual(response.status_code, 201)
+        forwarded = create_photo.call_args.kwargs["uploaded_file"]
+        self.assertEqual(forwarded.name, upload.name)
+        self.assertEqual(forwarded.size, upload.size)
+
+    def test_missing_upload_returns_validation_error_instead_of_server_error(self):
+        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {}, format="multipart")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.json())
+
+    def test_invalid_image_returns_validation_error_instead_of_server_error(self):
+        upload = SimpleUploadedFile("not-an-image.jpg", b"not an image", content_type="image/jpeg")
+        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload}, format="multipart")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.json())
+
+    @patch("events.photo_views.update_photo")
+    def test_venue_replacement_forwards_file_as_uploaded_file(self, update_photo):
+        update_photo.return_value = self.active
+        upload = image_upload(name="replacement.png")
+        response = self.client().patch(f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/", {"file": upload}, format="multipart")
+
+        self.assertEqual(response.status_code, 200)
+        forwarded = update_photo.call_args.kwargs["uploaded_file"]
+        self.assertEqual(forwarded.name, upload.name)
+        self.assertEqual(forwarded.size, upload.size)
+
+    @patch("events.photo_views.update_photo")
+    def test_space_replacement_forwards_file_as_uploaded_file(self, update_photo):
+        update_photo.return_value = self.space_inactive
+        upload = image_upload(name="space-replacement.png")
+        response = self.client().patch(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/{self.space_inactive.pk}/", {"file": upload}, format="multipart")
+
+        self.assertEqual(response.status_code, 200)
+        forwarded = update_photo.call_args.kwargs["uploaded_file"]
+        self.assertEqual(forwarded.name, upload.name)
+        self.assertEqual(forwarded.size, upload.size)
+
+
+class VenuePhotoOrderingSpecifications(TransactionTestCase):
+    """Ordering specifications; execution remains deferred to final hardening."""
+
+    password = "venue-photo-ordering-pass"
+
+    @classmethod
+    def setUpTestData(cls):
+        actor = test_actor()
+        cls.user = get_user_model().objects.create_user(
+            email="venue-photo-ordering@example.invalid",
+            password=cls.password,
+            person_first_name="Venue",
+            person_last_name="Photo Manager",
+            person_record_type=Person.RecordType.STAFF,
+        )
+        StaffRoleAssignment.objects.assign_role(user=cls.user, role=StaffRole.CRM_MANAGER, assigned_by=actor)
+
+    def _create_gallery(self, *, owner_type, owner):
+        return create_photo(
+            owner_type=owner_type,
+            owner=owner,
+            actor=self.user,
+            uploaded_file=image_upload(name=f"{owner_type}-{owner.pk}-{VenuePhoto.objects.count()}.png"),
+            is_cover=False,
+        )
+
+    def test_gallery_uploads_append_after_zero_and_existing_gaps(self):
+        venue = Venue.objects.create(name="Gallery ordering venue")
+        with patch("events.photo_services.default_storage") as storage:
+            storage.save.side_effect = lambda key, output: key
+            first = self._create_gallery(owner_type="venue", owner=venue)
+            second = self._create_gallery(owner_type="venue", owner=venue)
+
+            self.assertEqual([first.display_order, second.display_order], [0, 1])
+
+            VenuePhoto.objects.create(
+                venue=venue,
+                storage_object_key="private/gap.png",
+                original_filename="gap.png",
+                mime_type="image/png",
+                display_order=3,
+            )
+            third = self._create_gallery(owner_type="venue", owner=venue)
+
+        self.assertEqual(third.display_order, 4)
+
+    def test_cover_and_gallery_positions_are_independent_for_venue_and_space(self):
+        venue = Venue.objects.create(name="Cover ordering venue")
+        space = VenueSpace.objects.create(venue=venue, name="Cover ordering space")
+        with patch("events.photo_services.default_storage") as storage:
+            storage.save.side_effect = lambda key, output: key
+            cover = create_photo(owner_type="venue", owner=venue, actor=self.user, uploaded_file=image_upload(name="cover.png"), is_cover=True)
+            gallery = self._create_gallery(owner_type="venue", owner=venue)
+            space_gallery = self._create_gallery(owner_type="space", owner=space)
+
+        self.assertTrue(cover.is_cover)
+        self.assertEqual(gallery.display_order, 0)
+        self.assertEqual(space_gallery.display_order, 0)
+
+    def test_reactivation_receives_a_new_unique_gallery_position(self):
+        venue = Venue.objects.create(name="Restore ordering venue")
+        with patch("events.photo_services.default_storage") as storage:
+            storage.save.side_effect = lambda key, output: key
+            storage.exists.return_value = True
+            removed = self._create_gallery(owner_type="venue", owner=venue)
+            remove_photo(owner_type="venue", owner=venue, photo_id=removed.pk, actor=self.user)
+            replacement = self._create_gallery(owner_type="venue", owner=venue)
+            restored = update_photo(owner_type="venue", owner=venue, photo_id=removed.pk, actor=self.user, is_active=True)
+
+        self.assertEqual(replacement.display_order, 0)
+        self.assertEqual(restored.display_order, 1)
+        self.assertTrue(restored.is_active)
+
+    def test_concurrent_uploads_use_the_owner_lock_for_distinct_positions(self):
+        venue = Venue.objects.create(name="Concurrent ordering venue")
+
+        def upload():
+            close_old_connections()
+            try:
+                return self._create_gallery(owner_type="venue", owner=venue).display_order
+            finally:
+                close_old_connections()
+
+        with patch("events.photo_services.default_storage") as storage:
+            storage.save.side_effect = lambda key, output: key
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                positions = sorted(executor.map(lambda _: upload(), range(2)))
+
+        self.assertEqual(positions, [0, 1])
 

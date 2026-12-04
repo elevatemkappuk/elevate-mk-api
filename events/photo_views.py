@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.urls import reverse
@@ -67,8 +68,13 @@ class VenuePhotoListCreateView(VenuePhotoBaseView):
             return self.deny()
         serializer = VenuePhotoUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        uploaded_file = values.pop("file")
         try:
-            photo = create_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), actor=request.user, request=request, **serializer.validated_data)
+            photo = create_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), actor=request.user, request=request, uploaded_file=uploaded_file, **values)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise ValidationError(detail) from exc
         except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
             raise Http404
         return Response(photo_response(photo), status=status.HTTP_201_CREATED)
@@ -93,8 +99,13 @@ class VenuePhotoDetailView(VenuePhotoListCreateView):
             return self.deny()
         serializer = VenuePhotoUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        uploaded_file = values.pop("file", None)
         try:
-            photo = update_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id=photo_id, actor=request.user, request=request, **serializer.validated_data)
+            photo = update_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id=photo_id, actor=request.user, request=request, uploaded_file=uploaded_file, **values)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise ValidationError(detail) from exc
         except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
             raise Http404
         return Response(photo_response(photo))
