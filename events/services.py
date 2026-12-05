@@ -214,6 +214,19 @@ def _prepare_location(values, *, current=None, actor, request=None, assignment_c
     return values
 
 
+def _location_assignment_changed(values, current):
+    """Return whether an update changes either persisted location association."""
+    if current is None:
+        return True
+    for field in ("venue", "venue_space"):
+        if field not in values:
+            continue
+        candidate = getattr(values[field], "pk", values[field])
+        if candidate != getattr(current, f"{field}_id"):
+            return True
+    return False
+
+
 def _require_publishable_location(event):
     source = event.location_source or _location_source({}, event)
     if source == LocationSource.ONLINE:
@@ -280,7 +293,7 @@ def update_event(*, event, actor, request=None, **values):
         raise ValidationError({"venue_snapshot": "This field is server-managed."})
     location_keys = {"location_source", "location_details", "venue", "venue_space", "location_name", "format"}
     if location_keys.intersection(values):
-        values = _prepare_location(values, current=event, actor=actor, request=request, assignment_changed=("venue" in values or "venue_space" in values or "location_source" in values))
+        values = _prepare_location(values, current=event, actor=actor, request=request, assignment_changed=_location_assignment_changed(values, event))
     values["updated_by"] = actor
     venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
     changed = {}
@@ -360,7 +373,7 @@ def update_event_series(*, series, actor, request=None, **values):
         raise ValidationError({"venue_snapshot": "This field is server-managed."})
     location_keys = {"location_source", "location_details", "venue", "venue_space", "format"}
     if location_keys.intersection(values):
-        values = _prepare_location(values, current=series, actor=actor, request=request, assignment_changed=("venue" in values or "venue_space" in values or "location_source" in values))
+        values = _prepare_location(values, current=series, actor=actor, request=request, assignment_changed=_location_assignment_changed(values, series))
     changed = {}
     for key, value in values.items():
         if key == "updated_by":
