@@ -186,6 +186,15 @@ class AuditEvent(models.Model):
         LEGAL_HOLD_RELEASE_REQUESTED = "LEGAL_HOLD_RELEASE_REQUESTED", "Legal hold release requested"
         LEGAL_HOLD_RELEASE_CANCELLED = "LEGAL_HOLD_RELEASE_CANCELLED", "Legal hold release request cancelled"
         LEGAL_HOLD_RELEASED = "LEGAL_HOLD_RELEASED", "Legal hold released"
+        CATALOGUE_CREATED = "CATALOGUE_CREATED", "Catalogue record created"
+        CATALOGUE_INITIALIZED = "CATALOGUE_INITIALIZED", "Catalogue initialized"
+        CATALOGUE_UPDATED = "CATALOGUE_UPDATED", "Catalogue record updated"
+        CATALOGUE_ORDERED = "CATALOGUE_ORDERED", "Catalogue ordering changed"
+        CATALOGUE_DEACTIVATED = "CATALOGUE_DEACTIVATED", "Catalogue record deactivated"
+        CATALOGUE_REACTIVATED = "CATALOGUE_REACTIVATED", "Catalogue record reactivated"
+        CATALOGUE_ASSIGNMENT_REACTIVATED = "CATALOGUE_ASSIGNMENT_REACTIVATED", "Catalogue assignment reactivated"
+        CATALOGUE_BULK_ASSIGNED = "CATALOGUE_BULK_ASSIGNED", "Catalogue assignments created"
+        CATALOGUE_AUTHORIZATION_DENIED = "CATALOGUE_AUTHORIZATION_DENIED", "Catalogue authorization denied"
 
     actor_user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

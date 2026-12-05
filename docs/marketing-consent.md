@@ -1,6 +1,6 @@
 # CRM marketing consent
 
-## Phase 1B.2 campaign privacy boundary
+## Campaign privacy boundary
 
 Campaign V1 audience preview is privacy-aware without changing consent
 semantics. `PERSON_CONTACT_READ` controls email/mobile search and preview

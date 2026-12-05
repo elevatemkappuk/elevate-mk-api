@@ -1,6 +1,6 @@
 # Elevate MK Authorization
 Status: Living Documentation
-Last Updated: 2026-11-27
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the currently implemented staff authorization foundation for the Elevate MK Django API.
@@ -169,6 +169,44 @@ Currently implemented:
 - Internal Notes are restricted to `CRM_ADMIN` and `CRM_MANAGER`
 - `CRM_VIEWER` has no Internal Notes read or write access
 
+### Events venue/location capability foundation
+
+The API now defines these additive capability codes:
+
+- `EVENTS_VENUE_OPERATIONS_READ` / `EVENTS_VENUE_OPERATIONS_MANAGE`
+- `EVENTS_VENUE_CONTACT_READ` / `EVENTS_VENUE_CONTACT_MANAGE`
+- `EVENTS_LOCATION_RESTRICTED_READ` / `EVENTS_LOCATION_RESTRICTED_MANAGE`
+- `EVENTS_LOCATION_SNAPSHOT_REFRESH`
+- `EVENTS_VENUE_ARCHIVE` / `EVENTS_VENUE_RESTORE`
+
+The capability-definition migration gives `CRM_MANAGER` the operations,
+contact, and restricted-location read/manage defaults. `CRM_ADMIN` receives all
+listed defaults. `CRM_VIEWER` receives none of these additions. The codes are
+included in the backend effective-access disclosure allowlist so the CRM can
+project them through the existing capability infrastructure.
+
+The current capability foundation does not implement venue archive/restore endpoints, snapshot-refresh
+operations, structured one-off location persistence, or new privacy-contact
+fields. Those remain deferred work and must add backend-authoritative
+resource scope, revocation, audit, and permission-aware exposure before use.
+
+Access-control acceptance status for this foundation:
+
+| Control | Status | Evidence / limitation |
+| --- | --- | --- |
+| Least privilege and deny by default | Implemented | Additive codes are seeded only to approved Manager/Admin defaults; no Viewer defaults. Runtime migration/evaluator execution is unverified. |
+| Backend-authoritative enforcement | Implemented | Capability definitions/defaults and disclosure allowlist are server-side. No client capability claims are trusted. |
+| Ownership/resource scope | Not applicable | The capability vocabulary is defined here; no additional venue/location mutation endpoint is exposed by this section. |
+| Horizontal/vertical escalation protection | Implemented / runtime Unverified | No new bypass is introduced; existing authorization evaluation remains the boundary. Regression execution is deferred. |
+| Revocation | Implemented / runtime Unverified | Existing capability evaluator remains authoritative and request-time; no new cached grant path is added. |
+| Security-sensitive failure logging | Not applicable | No new protected mutation/read endpoint is introduced by this capability vocabulary section. |
+| Privileged-operation auditing | Not applicable | No snapshot-refresh/archive/restore operation is implemented yet. |
+| Permission-aware data exposure | Implemented / runtime Unverified | New codes are exposed only through the existing allowlisted effective-access projection. |
+| Functional authorization regression coverage | Implemented / execution Unverified | Existing Staff Access expectations are updated; tests are written but not executed. |
+
+The generic Django-superuser capability-evaluator bypass remains a separately
+deferred prior finding and is not remediated by this capability vocabulary change.
+
 ## Person Audit History Visibility
 Current backend rule:
 
@@ -245,8 +283,16 @@ The original capability-foundation baseline contained six capability codes:
 - `PRIVACY_AUDIT_READ`
 - `STAFF_CAPABILITY_ADMIN`
 
-The current capability-and-audit catalogue contains those six baseline capabilities plus
-`LEGAL_HOLD_ADMIN`. Migration `staff_access.0008_legal_hold_admin` advances the
+The historical capability-and-audit foundation contains those six baseline capabilities plus
+`LEGAL_HOLD_ADMIN`. The current source catalogue additionally contains the Events capability
+definitions introduced by `staff_access.0013_events_capabilities`,
+`staff_access.0014_events_venue_location_capabilities`, and
+`staff_access.0016_event_taxonomy_capabilities`. The current source therefore defines
+33 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+32 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+disclosed through `GET /api/v1/staff/access/me/`.
+
+Migration `staff_access.0008_legal_hold_admin` advances the
 existing policy version and records one audited `CAPABILITY_CATALOG_EXTENDED`
 event with explicit migration provenance. It does not alter the original
 `CAPABILITY_POLICY_BASELINED` event, role defaults, assignments, restrictions,
@@ -277,6 +323,28 @@ separately audited.
 The reusable `HasCapability` DRF permission class delegates to this evaluator
 for future endpoint adoption. No existing endpoint has been switched from its
 role-based permission class; capability endpoint enforcement remains deferred.
+
+### Current catalogue status
+
+**Implemented in source:** the 33 current `CapabilityDefinition` codes and the
+32-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
+`EVENTS_TAG_MANAGE` are independent Event taxonomy management capabilities;
+`EVENTS_TAXONOMY_MANAGE` remains a compatibility grant. `EVENTS_FACILITY_CATALOGUE_MANAGE`
+and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
+`CRM_ADMIN` by `staff_access.0015_events_catalogue_capabilities`, and evaluated
+at request time for individual grants, restrictions and revocation.
+
+Catalogue reads accept either the existing `EVENTS_VENUE_OPERATIONS_READ`
+capability or the corresponding catalogue-management capability. Catalogue
+management remains independent: facility catalogue management does not grant
+layout management or Venue/Space operational access, and layout catalogue
+management does not grant facility management or Venue/Space operational access.
+Catalogue mutations, impact projections and individual catalogue activity remain
+gated by their dedicated management capability; the combined initialization
+activity projection requires both management capabilities.
+
+The CRM compatibility release must be deployed before the API begins disclosing
+the two new codes through the ordinary capability projection.
 
 ### Capability governance activation boundary
 
@@ -423,7 +491,7 @@ one of those roles receive `403`. A mobile JWT, Django `is_staff`, or Django
 `is_superuser` alone does not satisfy endpoint admission.
 
 Historically, the CRM capability disclosure allowlist was intentionally empty
-at this stage. The endpoint therefore returned `capability_codes: []` for every
+at that point. The endpoint therefore returned `capability_codes: []` for every
 admitted caller. This historical contract is superseded by the coordinated
 The coordinated capability disclosure described below.
 
@@ -716,3 +784,18 @@ operational Staff access. Viewer and Manager restoration is immediate only for
 an active eligible account; Administrator restoration remains independently
 approved. Existing pending invitation-backed reactivation requests are not
 automatically consumed or activated by this rule.
+## Events V1 location safeguards
+
+Location freshness and snapshot refresh are backend-authoritative. Freshness
+requires `EVENTS_LOCATION_SNAPSHOT_REFRESH`; restricted differences are exposed
+only with `EVENTS_LOCATION_RESTRICTED_READ`, and applying a refresh that changes
+restricted content additionally requires `EVENTS_LOCATION_RESTRICTED_MANAGE`.
+Preview revisions are checked again under row locks, and bulk refresh validates
+all selected records before writing any snapshot. Event and EventSeries Admin
+create/update paths call the same location services, so source consistency,
+Venue/Space availability, server-owned snapshots and publication checks are
+not bypassed by those forms. No Django superuser issue is changed here.
+
+## Events V1 photograph authorization
+
+CRM Venue and Space photograph reads and protected delivery require both `EVENTS_READ` and `EVENTS_VENUE_OPERATIONS_READ`. CRM upload, metadata update, cover replacement, reorder, and soft removal require both `EVENTS_VENUE_MANAGE` and `EVENTS_VENUE_OPERATIONS_MANAGE`. Backend lookups bind every CRM operation to the requested parent and photo ID. Django Admin remains a trusted administrative and technical interface governed by standard Django Admin authentication and model permissions; it is not subject to these CRM capability gates. This does not alter ordinary CRM API authorization. Runtime authorization and regression execution remain unverified.

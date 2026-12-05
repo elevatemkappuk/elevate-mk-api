@@ -73,6 +73,18 @@ focused suite was rerun. Caller
 coverage, public activation and operational deployment remain unverified.
 Automatic retention disposal and sensitive-data access paths remain deferred.
 
+## Events venue privacy projections
+
+Events venue operations use capability-aware projections. General Venue and
+Space identity/address data is available only through the Events CRM boundary;
+operational notes, restricted arrival instructions, contacts, rates, facility
+assignments, storage keys, and photo metadata are not included in ordinary
+Events responses. Mutation responses are reduced when the caller has write
+authority without the corresponding read capability. Venue activity responses
+redact location-shaped audit payloads to change markers and do not rewrite
+historical audit rows. This classification is source-inspected and
+runtime verification remains outstanding.
+
 ## Database and migration references
 
 The additive schema is documented in [DATABASE.md](DATABASE.md). Migrations
@@ -112,7 +124,7 @@ session-only `GET /api/v1/staff/access/me/` projection, but does not add a
 capability projection to `/auth/me/`, a frontend guard, Person field masking,
 search protection, campaign protection, or export enforcement. Runtime
 compatibility across the API, CRM, Mobile, and Community applications was not
-validated in this stage.
+validated in this implementation.
 
 ## Current implementation evidence
 
@@ -223,7 +235,7 @@ dedicated audited route; ordinary administrators retain proposal and
 separation-of-duty rules. The directory and target projections contain identifiers, safe Staff display
 metadata, staff-role state, capability state and backend-permitted actions only.
 Person contact and demographic fields, general Person search, exports and
-exceptional restricted-access workflows remain outside this stage. Ordinary
+exceptional restricted-access workflows remain deferred. Ordinary
 individual changes are immediate where authorized; grant/restore/unrestrict of
 `STAFF_CAPABILITY_ADMIN` remains proposal-based. Duplicate pending proposals
 are returned as sanitized HTTP 409 conflicts. Focused governance API validation
@@ -329,7 +341,7 @@ implemented but runtime-unverified until the final focused rerun.
 
 ## Privacy-audit foundation and retention
 
-Status: **Implemented and locally verified.** This stage adds
+Status: **Implemented and locally verified.** This implementation adds
 the versioned audit contract, trusted request provenance, separate operational
 and privacy audit domains, normalized `AuditEventSubject` Person associations,
 the `LEGAL_HOLD_ADMIN` capability, versioned retention-policy records, and
@@ -568,7 +580,7 @@ silently risk-accepted. Automatic disposal, anonymisation, Person masking,
 export enforcement, and GDPR-FUTURE-001 remain deferred.
 
 These obligations are carried into consolidated GDPR final
-hardening stage. The implementation-stage specialist acceptance gate was not
+hardening cycle. The implementation specialist acceptance gate was not
 completed for every specialist because the active agent-thread limit prevented
 delegation; no independent acceptance is claimed. All regression tests added
 in this implementation were **Implemented / Unexecuted at the final-hardening cutoff**.
@@ -670,7 +682,7 @@ snapshots remain available to authorized internal provider processing; API
 projections mask them when contact disclosure is not authorized. Provider error
 projections are bounded and redact URLs, email addresses, phone-like values,
 and credential-like diagnostics. No raw provider response or credential is
-returned, and no external provider was called in this stage.
+returned, and no external provider was called in this implementation.
 
 No new marketing capability, campaign permission, blanket campaign/recipient
 audit, export enforcement, or provider workflow was introduced. Deliberate
@@ -717,7 +729,7 @@ pending. CSV/XLSX runtime downloads,
 Microsoft Excel compatibility, formula-injection behavior, export
 authorization and capability-revocation behavior, export-audit visibility,
 mandatory audit-failure behavior, and manual export UAT remain **Unverified**.
-Independent specialist acceptance for this closure stage was unavailable under
+Independent specialist acceptance for this closure was unavailable under
 the active agent-thread limit. The UI polishing and final UAT backlog includes
 People export format selection, denied/revoked export feedback, safe download
 handling, restricted-column verification, and the existing Angular warnings.
@@ -966,3 +978,16 @@ discretionary Privacy Administration. Automatic protective suspension is the
 only privacy mutation performed by staff deactivation; it does not grant
 arbitrary grant restoration or restriction-management authority. This
 integration is **Implemented / Unverified at runtime** pending final hardening.
+## Events V1 location privacy
+
+Location freshness responses deliberately return only general-change status
+unless the current user has `EVENTS_LOCATION_RESTRICTED_READ`; protected
+changes are represented as `null` otherwise, with no protected hashes, counts,
+values or audit payloads. Recovery and publication failure audit metadata use
+operation, record identity, reason-present and count/status values only. Venue
+contacts, internal notes, rates, facilities, photographs, restricted arrival
+content and storage keys remain outside Event and EventSeries snapshots.
+
+## Events V1 photograph privacy
+
+Venue and Space photographs are not copied into Event or EventSeries snapshots. Metadata projections exclude storage keys, uploader identities, original filenames, and signed provider URLs. Captions, titles, and alt text are bounded plain text; source EXIF metadata is removed during re-encoding. Access and preview are authenticated, capability-checked, parent-scoped, and private/no-store. Soft removal preserves the metadata row while storage deletion is scheduled after transaction commit.

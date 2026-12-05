@@ -157,13 +157,13 @@ Why this is the current choice:
 - the server controls revocation
 - the browser credential is an HttpOnly session cookie managed by Django
 - it uses native Django authentication/session integration
-- it avoids unnecessary access/refresh token lifecycle complexity at this stage
+- it avoids unnecessary access/refresh token lifecycle complexity in the current implementation
 
 This does not prevent additional authentication mechanisms later if future clients justify them. Any future mechanism can still keep the same `Person` versus `User` domain distinction.
 
 Current product direction recorded in the codebase:
 
-- Elevate applications are intended to maintain independent login sessions at this stage
+- Elevate applications are intended to maintain independent login sessions in the current implementation
 - shared-login SSO is not currently implemented
 - some bootstrap or technical human accounts may still require a linked `Person`, and those can use `record_type=TECHNICAL`
 - `Person.record_type` does not replace authentication, but it is an
@@ -548,7 +548,7 @@ Eligible active Django Superusers with a non-archived linked Person may pass
 the Staff Management boundary without receiving a CRM role. `is_staff` alone,
 inactive accounts, revoked roles and missing Person linkage do not qualify.
 This exception does not create general CRM access or alter existing session
-semantics. Later account lifecycle stages must integrate session invalidation
+semantics. Later account lifecycle work must integrate session invalidation
 and account-state transitions explicitly.
 
 Role replacement and revocation increment the affected User's

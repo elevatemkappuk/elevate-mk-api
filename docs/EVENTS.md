@@ -1,22 +1,207 @@
 # Events V1
 
 Status: **Implemented / source-inspected; not accepted as fully verified.**
-This document records the committed Stage 1 reference at API commit `cd7da29`.
-The API worktree is not clean during this review: `events/models.py`,
-`events/serializers.py`, `events/services.py`, and the Events routing source have
-uncommitted changes. The route and workflow claims below
-therefore describe the committed reference, not an accepted working-tree
-baseline. The additive protected-media section below instead records the current
-working-tree implementation and supplied review evidence on 2026-12-02.
+This document records the committed reference and the approved source implementation.
+Prerequisite hardening is recorded below as source-inspected and
+runtime-unverified until the operational migration and runtime gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
+
+The final supplied API and CRM suites passed **1,735/1,735** and **795/795**.
+Earlier
+section-specific statements that tests were unexecuted are historical snapshots;
+they do not override the final suite result. Operational migrations, live runtime
+authorization, browser/UAT, storage CORS and deployment remain separate
+unverified gates.
 
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
 
+## Venue and location foundation
+
+**Implemented in the current working tree; runtime and migration verification
+are pending.** The compatibility and security foundation for venue/location
+work is implemented additively in the API
+source.
+
+- `Event.venue_snapshot` and `EventSeries.venue_snapshot` are server-owned.
+  Explicit client submissions are rejected, and create/replacement flows derive
+  snapshots from the selected Venue on the server.
+- Editing unrelated fields, or submitting the same Venue ID again, does not
+  refresh a snapshot. An explicit Venue replacement does refresh it. Existing
+  snapshots remain historical values when a Venue is later edited.
+- `events.location_contract.LocationSource` defines the persisted,
+  compatibility-safe vocabulary `ONLINE`, `REUSABLE_VENUE`,
+  `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED`. `location_source` and the
+  controlled `location_details` editor payload are accepted through the
+  existing service validation; `venue_snapshot` remains server-managed.
+- Event and EventSeries add an optional protected VenueSpace relation and
+  controlled location source/details fields; `location_name`, Venue IDs, and
+  historical snapshots remain compatible. Location details are allowlisted in
+  responses, with restricted arrival instructions capability-gated.
+- Venue remains the aggregate root. VenueSpace is optional and independently
+  stores subdivision identity, lifecycle, and capacity. Layouts, hire rates,
+  facilities, contacts, and photo metadata are independently maintained and
+  protected from ordinary Events response exposure.
+- Venue and Space permanent deletion is blocked at model level. The migration
+  maps existing `is_active` values to Venue lifecycle state without rewriting
+  snapshots or archiving records.
+- The additive capability foundation defines venue operations, venue contact,
+  restricted location, snapshot refresh, venue archive, and venue restore
+  capabilities. Manager defaults receive operational/contact/restricted
+  management capabilities; Admin defaults receive the venue/location
+  capabilities. Viewer defaults are unchanged.
+- Ordinary Venue permanent deletion is disabled in Django Admin, including
+  bulk-delete hooks. There is no Venue delete API route. Event deletion rules
+  are unchanged.
+
+### Venue catalogue foundation
+
+**Implemented / applied and verified on the authorized local development database;
+the final supplied API suite passed 1,735/1,735.** Operational migration and
+runtime verification remain separate acceptance gates.
+The Events bounded context now contains protected `FacilityCategory` and
+`LayoutType` catalogues. Facility definitions use normalized backend-owned
+name keys and optional category relationships. Layout capacity assignments use
+required layout-type references, positive-capacity validation, unique
+parent/layout-type pairs and soft removal. Existing `layout_code` API fields
+remain compatibility projections of the backend-owned layout slug.
+
+Migration `events.0009_catalogue_foundation` is an irreversible guarded schema
+transition. It
+fails safely if either legacy layout table contains records, preserves
+existing facility category text where unambiguous, and seeds only missing
+starter records. It is intentionally irreversible because the legacy layout
+columns are removed; recovery therefore requires a verified pre-application
+backup rather than a routine Django rollback. Migration
+`events.0010_catalogue_initialization_audit` records one idempotent,
+actorless system initialization event using the actual migration execution time
+and resulting catalogue counts; it does not fabricate a staff actor or
+historical timestamp. Compatibility writes resolve
+existing active backend-owned slugs/categories only, never create catalogue
+rows, and inactive catalogue entries remain readable for historical
+assignments. Catalogue management capabilities, catalogue list/detail/lifecycle,
+ordering, impact, activity and bulk-assignment endpoints are implemented in the
+backend; CRM catalogue interfaces remain outside this stage.
+
+Catalogue mutation requires independent `EVENTS_FACILITY_CATALOGUE_MANAGE` or
+`EVENTS_LAYOUT_CATALOGUE_MANAGE` capability authority. Venue operations
+management does not imply catalogue management. Assignment mutation continues
+to require `EVENTS_VENUE_OPERATIONS_MANAGE`, and removed assignments require
+explicit reactivation. Impact responses expose authorized aggregate counts only.
+Catalogue list and detail reads accept either `EVENTS_VENUE_OPERATIONS_READ` or
+the corresponding catalogue-management capability; this read alternative does
+not grant operational Venue/Space information.
+Bulk assignment uses a read-only owner-scoped impact preview and state-bound
+impact token; the mutation requires that token, an explicit confirmation and a
+reason, then recomputes the token under the owner lock before committing.
+
+Stage 2A local verification applied `audit.0032_alter_auditevent_action`,
+`events.0009_catalogue_foundation`,
+`events.0010_catalogue_initialization_audit`, and
+`staff_access.0015_events_catalogue_capabilities` successfully. The local
+database contained four active categories, 23 active facility definitions and
+nine active layout types after initialization, with no generated assignments.
+
+## Prerequisite hardening
+
+**Implemented / source-inspected; automated tests, migration application, and
+runtime endpoint verification remain unverified.** The existing Venue response
+is an explicit general-information projection and is available to authorized
+`EVENTS_READ` users; creation and updates remain separately managed. Event and
+Series responses project only the known legacy `venue_snapshot` keys, so future
+or arbitrary JSON keys are not exposed through ordinary responses. Stored
+snapshots are not rewritten.
+
+New Venue assignments and explicit replacements reject inactive Venues. Existing
+historical references remain valid for unrelated edits and unchanged Venue
+submissions. Immediate publication, scheduled publication, and recurrence
+generation cannot create new published/occurrence state against an inactive
+Venue. Existing published Events are not unpublished, and Venue reactivation
+does not automatically resume recurrence or publication retries.
+
+Location-shaped audit payloads are recursively reduced to change markers for
+snapshot, address, directions, and accessibility fields. Activity responses
+continue to use explicit allowlists and do not expose raw audit metadata. This
+does not inspect or rewrite historical audit rows, and it cannot determine
+whether approved legacy free-text values contain misclassified restricted
+content. A governed inventory of legacy location text and snapshots remains a
+release gate before protected projections.
+
+The generic Django-superuser authorization bypass remains explicitly outside
+this remediation. Django Admin authorization remains a separate boundary.
+
+Focused serializer, service, compatibility, and Admin regression tests are
+written in `events/tests.py`, but are intentionally **not executed** in this
+implementation. The capability migration is definition-only in this worktree and has
+not been applied to a database.
+media MIME/locking hardening remain outstanding deferred work. The generic
+Django-superuser capability bypass remains deferred; this implementation
+introduces no new bypass.
+
 ## Implemented API foundation
+
+## Venue operations
+
+**Implemented / source-inspected; tests, runtime checks, and operational database
+changes remain unexecuted.** Venue management is API-only in this implementation and
+uses CRM session authentication with capability checks on every request.
+
+- `GET /api/v1/venues/` provides a compatibility-preserving directory; it
+  defaults to ACTIVE and INACTIVE venues, supports explicit lifecycle filters,
+  search, optional pagination, and facility filtering for operations readers.
+- Venue and nested Space detail, dependency, association, activity, duplicate,
+  layout, rate, facility, and contact routes are available under the venue
+  routes listed below. There are no delete routes for Venues or Spaces.
+- Venue and Space lifecycle changes require the dedicated manage capability,
+  an explicit action, a reason, and confirmation. Archive is blocked when
+  upcoming Events or active Series depend on the record; restoration returns
+  the record to INACTIVE. Reactivating a Space requires an active parent Venue.
+- General identity/address/capacity data, operational notes, and restricted
+  arrival instructions have separate write/read capability boundaries. Mutation
+  responses are reduced to an identifier when the caller lacks the matching
+  read capability. Activity projections redact location-shaped audit payloads.
+- Rate unit/pricing type remains independent from charging basis: unit supports
+  hourly, daily, session, event, and other, while charging basis supports
+  fixed, starting-from, free, and quote-required states with database and
+  service validation. Currency codes use the application ISO 4217 registry.
+  Cover flags are unique among
+  active Venue and Space photos; photo upload/replacement and signed delivery
+  remain outside this implementation.
+- Event and EventSeries location assignment paths lock the selected Venue and
+  Space during validation and continue to preserve historical snapshots. No
+  structured Event/Series write, refresh, or recovery workflow is added here.
+
+## Event and EventSeries location integration
+
+**Implemented / source-inspected; final supplied API and CRM suites passed
+1,735/1,735 and 795/795.** Runtime authorization, browser/UAT, operational
+migration and deployment verification remain unverified. Event and EventSeries
+accept the four approved location sources through the existing JSON persistence
+fields. Reusable Venue and optional Space assignments are validated and locked
+transactionally; one-off structured locations remain non-reusable and default a
+missing country to GB.
+
+New assignments capture schema-versioned server snapshots. Unrelated edits and
+unchanged Venue/Space identifiers preserve existing snapshots; the CRM omits an
+empty location-details override for reusable assignments, so unrelated edits do
+not clear existing snapshot or override data. Snapshot
+projections exclude operational, contact, rate, facility, photo, website,
+storage, and signed-URL data; restricted arrival information is capability
+gated. Existing restricted arrival instructions are preserved when an update
+omits them without restricted-location manage capability; only an authorized
+restricted-location manager can explicitly clear or replace that field. Explicit
+snapshot preview/apply and selected-record bulk refresh require
+refresh capability, management authorization, confirmation, reason, revision
+validation, and transactional audit metadata.
+
+Location navigation uses snapshot coordinates first and structured postal data
+second to create an HTTPS Google Maps destination. No geocoding, paid Maps
+dependency, device permission, Community integration, or Mobile integration was
+added. Physical publication requires structured address completeness; online
+publication retains existing online-access validation.
 
 The Django `events` app currently contains:
 
@@ -46,10 +231,14 @@ The current API routes are:
 When directory query parameters are supplied, `GET /api/v1/events/` returns
 the standard `{count, next, previous, results}` pagination envelope. Supported
 parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
-`category`, `series`, `from_date`, `to_date`, `ordering` (`name`, `-name`,
-`start_at`, `-start_at`, `updated_at`, `-updated_at`), `page` and `page_size`
-(maximum 100). A request without query parameters retains the legacy list
-array contract for existing non-directory callers.
+`category` (repeatable), `tag`/`tags` (repeatable), `series`, `from_date`,
+`to_date`, `ordering` (`name`, `-name`, `start_at`, `-start_at`, `updated_at`,
+`-updated_at`), `page` and `page_size` (maximum 100). Category IDs are ORed
+within the category group, tag IDs are ORed within the tag group, and the two
+groups are ANDed. Tag joins are distinct before pagination. Event Series uses
+the same category/tag filters and paginated contract. A request without query
+parameters retains the legacy list array contract for existing non-directory
+callers.
 
 | Method | Route | Source capability or boundary |
 | --- | --- | --- |
@@ -63,6 +252,23 @@ array contract for existing non-directory callers.
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE`; explicit `DELETE EVENT` confirmation and deletion eligibility checks |
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/venues/duplicates/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{id}/lifecycle/` | `EVENTS_VENUE_ARCHIVE` or `EVENTS_VENUE_RESTORE` |
+| `GET` | `/api/v1/venues/{id}/{dependencies\|associations\|activity}/` | `EVENTS_READ`; protected projections are capability-aware |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/spaces/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/layouts/`, `/spaces/{space_id}/layouts/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/rates/`, `/spaces/{space_id}/rates/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/facilities/`, `/api/v1/venues/{venue_id}/facilities/` | Operations management/read |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/contacts/` | Venue contact management/read |
+| `GET` | `/api/v1/events/{id}/location/navigation/` | `EVENTS_READ`; snapshot-only HTTPS Maps destination |
+| `POST` | `/api/v1/events/{id}/location-refresh/{preview\|apply}/` | `EVENTS_EDIT` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH` |
+| `GET` | `/api/v1/event-series/{id}/location/navigation/` | `EVENTS_READ`; snapshot-only HTTPS Maps destination |
+| `POST` | `/api/v1/event-series/{id}/location-refresh/{preview\|apply}/` | `EVENTS_SERIES_MANAGE` plus refresh capability |
+| `POST` | `/api/v1/location-refresh/{events\|event-series}/bulk/` | Explicit selected-record atomic refresh |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
@@ -73,11 +279,101 @@ array contract for existing non-directory callers.
 
 There are no Events public, Community, or Mobile routes. Taxonomy and venue
 models are registered in Django Admin and capabilities are seeded; the CRM API
-now exposes active lookup/create routes for taxonomy and venues. Excluded-
-occurrence management remains a service/Admin concern rather than a completed
-CRM API workflow.
+exposes active lookup, management, impact and activity routes for Event
+classification and venues. Excluded-occurrence management remains a
+service/Admin concern rather than a completed CRM API workflow.
 
-## Stage 1 workflow coverage
+### Event categories and tags
+
+**Status: Implemented in API source; runtime and automated validation remain
+unverified.** The CRM session API exposes Event categories and tags as active
+lookup resources with independent management capabilities. The legacy combined
+`EVENTS_TAXONOMY_MANAGE` capability remains accepted for compatibility.
+
+| Method | Route | Authorization |
+| --- | --- | --- |
+| `GET` | `/api/v1/event-categories/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-categories/` | `EVENTS_CATEGORY_MANAGE` or legacy combined capability |
+| `GET` / `PATCH` | `/api/v1/event-categories/{id}/` | `EVENTS_READ` for active reads; category or legacy combined capability for unrestricted read/update |
+| `POST` | `/api/v1/event-categories/{id}/lifecycle/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-categories/{id}/impact/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-categories/{id}/activity/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-tags/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-tags/` | `EVENTS_TAG_MANAGE` or legacy combined capability |
+| `GET` / `PATCH` | `/api/v1/event-tags/{id}/` | `EVENTS_READ` for active reads; tag or legacy combined capability for unrestricted read/update |
+| `POST` | `/api/v1/event-tags/{id}/lifecycle/` | Tag or legacy combined capability |
+| `GET` | `/api/v1/event-tags/{id}/impact/` | Tag or legacy combined capability |
+| `GET` | `/api/v1/event-tags/{id}/activity/` | Tag or legacy combined capability |
+
+GET responses contain active rows only by default. Management callers may use
+`is_active=true|false|all` (or the `active` alias), `search`/`q`, and the
+allowlisted `ordering` values; inactive/all states require the independent
+category/tag management capability (or the legacy combined capability).
+Explicit `page` and `page_size` return the standard pagination envelope.
+Category and tag rows return `id`, `name`, `slug`, `description`, and
+`is_active`; `id` and `is_active` are read-only in mutation serializers.
+Category and tag names have backend-maintained normalized values and unique
+database constraints; slugs are also unique. Create and update operations
+normalize names/slugs, reject empty normalized names, and convert uniqueness
+integrity failures to field validation errors. Taxonomy creation, update and
+lifecycle changes are performed by the backend service and record immutable
+audit events. Authorization failures write a safe denial audit event without
+exposing request secrets.
+
+PATCH requests accept the writable taxonomy fields plus command metadata where
+required: `reason`, `confirm`, `expected_updated_at`, and `impact_token`.
+Lifecycle requests require `action` set to `deactivate` or `reactivate` and
+use the same confirmation/freshness fields. Deactivation is non-destructive;
+existing Event and Event Series references remain preserved, while inactive
+rows are excluded from ordinary lookup and cannot be newly assigned.
+
+Impact responses expose only authorized aggregate counts for referenced Events,
+active Events, Event Series and active Series, together with the current
+`updated_at` and a state-bound `impact_token`. Impact-sensitive rename and
+lifecycle mutations require a reason, explicit confirmation, a matching
+`expected_updated_at` and, when references exist, the matching impact token.
+Activity responses are limited to the latest 100 taxonomy audit rows and redact
+impact tokens and internal audit metadata.
+
+Event create and update requests accept one nullable category ID and a list of
+tag IDs. The service resolves only active taxonomy rows, so unknown or inactive
+IDs cannot be used for new or updated event classification. Event Series has
+the same fields; Series create/update and future-series updates resolve active
+category/tag IDs, and generated/future Events retain the Series classification
+according to the existing Series update rules.
+
+### Taxonomy migration ordering and safeguards
+
+The additive taxonomy foundation migration is
+`events.0011_event_taxonomy_foundation`, after `events.0010_catalogue_initialization_audit`
+and `audit.0032_alter_auditevent_action`. It backfills normalized names before
+adding non-empty checks, uniqueness constraints and active/name indexes. A
+duplicate normalized name raises a migration error before the constraints are
+created; the migration does not silently rename or reactivate existing rows.
+It then idempotently seeds ten categories—Celebrations, Community events,
+Conferences, Exhibitions, Networking, Seminars, Social events, Webinars and
+Workshops—and fifteen tags—Business growth, Career development, Community,
+Digital skills, Entrepreneurship, Finance, Health and wellbeing, Innovation,
+Investment, Leadership, Marketing, Mentoring, Personal development,
+Professional development and Technology—without deleting unrelated rows, and records one provenance-
+identified initialization audit event.
+
+The independent capability seed is
+`staff_access.0016_event_taxonomy_capabilities`, after
+`staff_access.0015_events_catalogue_capabilities`. It creates or re-enables
+`EVENTS_CATEGORY_MANAGE` and `EVENTS_TAG_MANAGE` and enables them for the
+`CRM_ADMIN` default. The existing combined taxonomy capability is retained as
+a compatibility grant. Both independent codes are included in the backend
+effective-access disclosure allowlist and the current CRM source registry.
+Clients must not infer grants from missing codes. Deployment must introduce the
+CRM capability-registry/parser support before an API rollout can disclose the
+independent codes to deployed clients; during a rolling deployment, retain the
+combined capability compatibility behavior until all supported CRM clients are
+compatible. Apply the API migrations in dependency order before enabling the
+corresponding API workflows: audit `0032`, Events `0010` then `0011`, and staff
+access `0015` then `0016`.
+
+## Workflow coverage
 
 The API foundation currently supports these source-backed workflows:
 
@@ -145,7 +441,7 @@ beginning through Django's chunked file interface, and the service restores the
 file's prior position after storage. A failed model save or audit write triggers
 cleanup of the newly stored object. Source implementation and focused regression
 specifications are present; the regression specifications remain unexecuted in
-this implementation stage.
+this implementation.
 
 ### Media gallery ordering
 
@@ -355,9 +651,45 @@ Admin deletion still uses the standard eligibility service.
 
 ## Capability and privacy boundary
 
+### Freshness and controlled recovery
+
+Location freshness is exposed for eligible future Events and active Series at
+`GET /api/v1/events/{id}/location/freshness/` and
+`GET /api/v1/event-series/{id}/location/freshness/`. The caller needs the
+corresponding Events read capability and `EVENTS_LOCATION_SNAPSHOT_REFRESH`.
+The response reports `general_changed`; `restricted_changed` is returned only
+with `EVENTS_LOCATION_RESTRICTED_READ`, otherwise it is `null`. No hashes,
+counts or protected values are returned. Freshness never updates a snapshot.
+
+Controlled recurrence recovery is available at
+`POST /api/v1/event-series/{id}/recovery/preview/` and
+`POST /api/v1/event-series/{id}/recovery/apply/`, using
+`EVENTS_SERIES_MANAGE`. Apply requires an explicit selected Series, preview
+`expected_revision`, reason and confirmation. It locks the Series, revalidates
+the current active Venue/Space, creates only missing future occurrences, and
+leaves customized, completed, cancelled, archived and existing occurrences
+unchanged. A durable `EventSeriesRecovery` row blocks ordinary generation
+until explicit recovery succeeds; reactivation or replacement does not resume
+generation automatically.
+
+Scheduled publication location failures are persisted as `FAILED` with the
+privacy-safe `LOCATION_VALIDATION_FAILED` code. The worker does not silently
+retry those failures; staff must create an explicit new schedule. Existing
+publication schedule identities and event records are preserved.
+
+Snapshot refresh apply revalidates permissions, eligibility, the selected
+source and the preview `candidate_revision` under transaction locking; apply
+must submit that source revision returned by preview. Restricted changes
+require both restricted read for inspection and restricted management for
+apply. Bulk refresh locks and previews every selected record before any write,
+so a failed target aborts the complete operation.
+
 Events use the existing Django CRM session boundary. Mobile JWTs are not an
-authentication path for these routes. The `0013_events_capabilities` data
-migration seeds the event capability catalog and role defaults:
+authentication path for these routes. The Event capability catalog and role
+defaults are additive across the capability migrations: `0013_events_capabilities`
+introduces the initial Event capabilities, `0014` and `0015` add venue/location
+and catalogue capabilities, and `0016_event_taxonomy_capabilities` adds the
+independent category/tag management capabilities. The resulting defaults are:
 
 - `CRM_VIEWER`: `EVENTS_READ`;
 - `CRM_MANAGER`: read/create/edit/series/media/venue/online-access;
@@ -417,37 +749,40 @@ CRM API authority or make Django staff/superuser status an operational CRM role.
 
 Events schema changes are represented by `0001_initial`,
 `0002_eventcategory_eventmedia_eventpublicationschedule_and_more`,
-`0003_eventdeletionevidence_eventseriesexcludedoccurrence`, and the current
-committed `0004_eventmedia_series_one_active_cover`. The capability seed is
-`staff_access.0013_events_capabilities`; earlier references to
-`0008_events_capabilities` were incorrect. Migration application and
-operational rollback have not been verified and remain subject to the normal
-migration approval gate.
+`0003_eventdeletionevidence_eventseriesexcludedoccurrence`, the committed
+`0004_eventmedia_series_one_active_cover`, and the current additive
+`0011_event_taxonomy_foundation`. The taxonomy migration depends on
+`events.0010_catalogue_initialization_audit` and `audit.0032_alter_auditevent_action`;
+the independent capability seed `staff_access.0016_event_taxonomy_capabilities`
+depends on `staff_access.0015_events_catalogue_capabilities`. The earlier
+reference to `staff_access.0008_events_capabilities` was incorrect. Migration
+application and operational rollback have not been executed for this change
+and remain subject to the normal migration approval gate.
 
-The reviewed API implementation baseline is commit `cd7da29`, including the
-Events authorization, Admin override, audit, media-constraint, and migration
-changes. The baseline is committed, but the current working-tree changes must
-be reconciled by the API owner before they can be documented as an accepted
-implementation. The listed regression, runtime, and specialist evidence also
-remains required.
+The last committed API source reference is `47eb1ea`; the current working tree
+contains additional API and test-source changes beyond that commit. Final
+supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
+diff validation also passing for the reviewed changes. Operational migration,
+live runtime, browser, and deployment verification are not established by those
+results and remain unverified.
 
-## Deferred or incomplete Stage 1 work
+## Deferred or incomplete work
 
 HYBRID format, registration/ticketing, Stripe, attendance, networking, push
 notifications, live Eventbrite synchronization, video transcoding, resumable
 uploads, signed consumer media delivery, excluded-occurrence HTTP management,
-full CRM taxonomy/venue editor screens, and Community/Mobile integration remain
-deferred or incomplete. Series update and future-occurrence application are
-implemented in the API; focused endpoint and concurrency evidence remains.
+and Community/Mobile integration remain deferred or incomplete. Event
+taxonomy management, Event create/update classification, and Series
+classification/future-occurrence application are implemented in source;
+focused endpoint, migration and concurrency evidence remains unverified.
 Django Admin lifecycle and deletion override
 actions are implemented at source level; their end-to-end parity remains an
 evidence gap rather than an unimplemented workflow. See [Events V1 verification
 status](EVENTS_TESTING.md) for evidence and required validation.
 
-The current uncommitted API changes add further series validation and service
-operations while the routing source is changing. Those changes are therefore
-**Unverified / not accepted** and must not be treated as an active HTTP
-workflow until the API owner reconciles and validates the routing changes.
+Any future source changes affecting series validation, service operations or
+routing require separate source and runtime verification before being treated as
+an active HTTP workflow.
 
 The current source contract exposes read/create/update/delete media operations
 for both `/events/<id>/media/` and `/event-series/<id>/media/`, with reads gated
@@ -457,3 +792,27 @@ media and publication-schedule collection URLs, confirming that the running
 process was stale relative to the checked-in source; no source authorization
 bypass was introduced. Restart/reload of that local process remains an
 operational validation step.
+
+## Events V1 venue and space photographs
+
+The source implementation is present in the API working tree and remains unapplied and unexecuted. Venue and VenueSpace photographs are independently owned, soft-removed, and stored under opaque per-owner namespaces. Uploads are server-decoded with Pillow, limited to JPEG, PNG, or WebP, bounded by size and dimensions, EXIF-transposed, and re-encoded without source metadata. API projections exclude storage keys, original filenames, uploader identities, and provider details.
+
+Parent-scoped routes cover list/create, detail update/soft removal, protected access, local preview, and gallery reorder for both Venues and nested Spaces. CRM reads require `EVENTS_READ` plus `EVENTS_VENUE_OPERATIONS_READ`; CRM writes require `EVENTS_VENUE_MANAGE` plus `EVENTS_VENUE_OPERATIONS_MANAGE`. Venue, Space, capacity, rate, facility, contact, and photo Admin registrations use the existing domain services and data-integrity validation. Django Admin remains trusted and uses standard Admin authentication and model permissions; CRM capability gates do not apply to Admin. Permanent deletion remains disabled. The additive photo-security migration backfills opaque namespaces per row, normalizes gallery order, and adds ordering constraints; it has not been executed. Dedicated Admin workflows for freshness, snapshot refresh, bulk refresh, recurrence recovery, and publication recovery remain deferred.
+
+Photograph listing accepts optional `status=active`, `status=inactive`, or
+`status=all` query values for both Venue and nested Space collections. Omitted
+status remains active-only for compatibility; invalid values return `400`.
+Inactive rows expose only the safe photograph projection and do not grant
+protected binary access. Reactivation uses the existing detail `PATCH`
+contract, and a replacement multipart `file` is required when the stored
+object has been cleaned up. Owner scoping, capabilities, archived-record
+restrictions, cover uniqueness, gallery ordering and audit history remain
+service-enforced.
+
+The current Event and Event Series location contract supports `ONLINE`,
+`REUSABLE_VENUE`, `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED` sources,
+optional Venue Spaces, controlled source/details inputs, server-managed snapshots, navigation, freshness,
+controlled preview/apply refresh, atomic bulk refresh, future-series updates,
+recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
+never client-writable; response projection remains capability-aware and legacy
+free-text records remain readable through compatibility readers.

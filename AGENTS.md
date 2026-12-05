@@ -24,6 +24,16 @@ schema work; and investigate slow tests without weakening assertions,
 security coverage, migration verification, or isolation. Production-hashing
 tests must explicitly use production-equivalent configuration.
 
+Tests must own their mutable state and dependency substitutions. Use explicit,
+deterministic synchronization for asynchronous work; do not rely on execution
+order, arbitrary sleeps, fixed microtask drains, or leaked mocks. Unexpected
+unhandled errors are failures; never skip a failing test or suppress a genuine
+failure to obtain a pass. Meaningful assertions must not be weakened or
+removed. Follow the repository runtime and dependency
+declarations and the linked CI workflows; a local test pass is not GitHub CI
+acceptance. See [docs/TESTING.md](docs/TESTING.md) for permanent regression
+strategy and workflow-specific acceptance.
+
 During implementation run only authorized focused tests; run affected groups at
 feature completion and the complete fresh isolated suite at milestone closure.
 Separate approval remains required where the workspace policy requires it.
