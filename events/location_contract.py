@@ -40,6 +40,7 @@ LOCATION_AUDIT_REDACTED_FIELDS = frozenset({
     "contact_email",
     "contact_phone",
     "internal_notes",
+    "restricted_arrival_instructions",
 })
 # These fields are approved general information in the existing Stage 1
 # contract, including the current structured address and accessibility text.

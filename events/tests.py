@@ -146,10 +146,15 @@ class VenueSnapshotFoundationTests(TestCase):
     def test_nested_location_audit_payloads_use_change_markers(self):
         projected = redact_location_audit_payload({
             "venue_snapshot": {"address_line_1": "1 Main Street"},
-            "nested": [{"directions": "private arrival route", "name": "Civic Hall"}],
+            "nested": [{
+                "directions": "private arrival route",
+                "restricted_arrival_instructions": "staff entrance only",
+                "name": "Civic Hall",
+            }],
         })
         self.assertEqual(projected["venue_snapshot"], {"updated": True})
         self.assertEqual(projected["nested"][0]["directions"], {"updated": True})
+        self.assertEqual(projected["nested"][0]["restricted_arrival_instructions"], {"updated": True})
         self.assertEqual(projected["nested"][0]["name"], "Civic Hall")
 
     def test_inactive_venue_assignments_are_rejected_but_unchanged_references_survive(self):
@@ -292,6 +297,93 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(projected.status_code, 200, projected.data)
         self.assertEqual(projected.data["location_details"]["display_name"], "Room One")
         self.assertNotIn("restricted_arrival_instructions", projected.data["location_details"])
+
+    def test_event_and_series_location_audits_redact_restricted_details(self):
+        manager = self._client(self.manager)
+        event_created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Audited restricted event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Private room",
+                    "town": "Milton Keynes",
+                    "restricted_arrival_instructions": "event-create-secret",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(event_created.status_code, 201, event_created.data)
+        event_create_audit = AuditEvent.objects.filter(
+            entity_type="Event", entity_id=event_created.data["id"], action=AuditEvent.Action.EVENT_CREATED,
+        ).latest("id")
+        self.assertNotIn("event-create-secret", json.dumps(event_create_audit.changes or {}))
+
+        event_updated = manager.patch(
+            f"/api/v1/events/{event_created.data['id']}/",
+            {"location_details": {
+                "display_name": "Updated private room",
+                "town": "Milton Keynes",
+                "restricted_arrival_instructions": "event-update-secret",
+            }},
+            format="json",
+        )
+        self.assertEqual(event_updated.status_code, 200, event_updated.data)
+        event_update_audit = AuditEvent.objects.filter(
+            entity_type="Event", entity_id=event_created.data["id"], action=AuditEvent.Action.EVENT_UPDATED,
+        ).latest("id")
+        self.assertNotIn("event-update-secret", json.dumps(event_update_audit.changes or {}))
+        self.assertEqual(
+            event_update_audit.changes["location_details"]["to"]["restricted_arrival_instructions"],
+            {"updated": True},
+        )
+
+        series_created = manager.post(
+            "/api/v1/event-series/",
+            {
+                "title": "Audited restricted series",
+                "first_start_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                "timezone": "Europe/London",
+                "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+                "generation_mode": "ROLLING",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Series private room",
+                    "town": "Milton Keynes",
+                    "restricted_arrival_instructions": "series-create-secret",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(series_created.status_code, 201, series_created.data)
+        series_create_audit = AuditEvent.objects.filter(
+            entity_type="EventSeries", entity_id=series_created.data["id"], action=AuditEvent.Action.EVENT_UPDATED,
+        ).latest("id")
+        self.assertNotIn("series-create-secret", json.dumps(series_create_audit.changes or {}))
+        self.assertNotIn("series-create-secret", json.dumps(series_create_audit.metadata or {}))
+
+        series_updated = manager.patch(
+            f"/api/v1/event-series/{series_created.data['id']}/",
+            {"location_details": {
+                "display_name": "Updated series private room",
+                "town": "Milton Keynes",
+                "restricted_arrival_instructions": "series-update-secret",
+            }},
+            format="json",
+        )
+        self.assertEqual(series_updated.status_code, 200, series_updated.data)
+        series_update_audit = AuditEvent.objects.filter(
+            entity_type="EventSeries", entity_id=series_created.data["id"], action=AuditEvent.Action.EVENT_UPDATED,
+        ).latest("id")
+        self.assertNotIn("series-update-secret", json.dumps(series_update_audit.changes or {}))
+        self.assertEqual(
+            series_update_audit.changes["location_details"]["to"]["restricted_arrival_instructions"],
+            {"updated": True},
+        )
 
     def test_category_only_event_patch_accepts_crm_empty_coordinates(self):
         manager = self._client(self.manager)
