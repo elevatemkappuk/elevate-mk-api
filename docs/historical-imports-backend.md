@@ -6,7 +6,7 @@ Scope: implemented V1 Historical Import behavior for backend maintainers. For th
 
 ## Purpose And Principles
 
-Historical Import brings source workbook data into Elevate MK in two stages. Staging and reconciliation happen before any authoritative CRM mutation; the backend and database remain authoritative throughout.
+Historical Import brings source workbook data into Elevate MK through separate processing steps. Staging and reconciliation happen before any authoritative CRM mutation; the backend and database remain authoritative throughout.
 
 ```text
 XLSX source -> ImportBatch / ImportRecord staging -> identity analysis
@@ -80,8 +80,8 @@ All endpoints are under `/api/v1/`, require an authenticated session and active 
 | --- | --- |
 | `GET /imports/` | List batches and safe summary counts. |
 | `GET /imports/{batch_id}/` | Retrieve one batch. |
-| `POST /imports/membership-form/` | Upload, stage, and analyze a Membership Form workbook. |
-| `POST /imports/eventbrite/` | Upload and stage an Eventbrite workbook. |
+| `POST /imports/membership-form/` | Upload, prepare for analysis, and analyze a Membership Form workbook. |
+| `POST /imports/eventbrite/` | Upload, prepare for analysis, and analyze an Eventbrite workbook. |
 | `POST /imports/{batch_id}/analyze/` | Analyze a `STAGED` Eventbrite batch. |
 | `GET /imports/{batch_id}/records/` | Paginated resolution preview. |
 | `GET /imports/{batch_id}/review/` | Review queue. |

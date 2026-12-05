@@ -103,7 +103,7 @@ optional for `CRM_MANAGER` and `CRM_VIEWER`.
 Validation is intentionally non-persistent. It reports whether a new
 `PENDING_ACTIVATION` account can be created; it never authorizes reuse of an
 existing Person or User. No Person, User, role assignment,
-invitation, email job or Administrator proposal is created by this stage.
+invitation, email job or Administrator proposal is created by this implementation.
 The authoritative submission is `POST /api/v1/staff/onboarding/`. It independently
 revalidates identity, account state, duplicate signals, role and reason, then
 atomically creates a new STAFF Person and pending User. The one submitted email

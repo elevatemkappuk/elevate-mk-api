@@ -1,6 +1,6 @@
 # Campaign V1 foundation
 
-## Phase 1B.2 privacy projection boundary
+## Campaign privacy projection boundary
 
 Audience Preview and recipient projections apply the effective
 `PERSON_CONTACT_READ` boundary. Callers without contact access cannot use

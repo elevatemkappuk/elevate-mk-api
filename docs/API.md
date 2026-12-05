@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-11-30
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -267,27 +267,143 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
-The Events API is a CRM-session-only, capability-controlled foundation. The
-complete implementation status, model behavior, limitations, access-control
-checklist, and verification evidence are maintained in [Events V1](EVENTS.md).
-The table below is the current route inventory; it is not a public Events API.
+The Events API routes below are source-inspected in the current working tree.
+They are CRM-session-only and capability-controlled; this inventory does not
+assert that migrations have been applied or that runtime behavior has been
+verified. The complete implementation status, model behavior, limitations,
+access-control checklist, and recorded verification evidence are maintained
+in [Events V1](EVENTS.md). That document also records its earlier committed
+baseline and working-tree review limitations.
 
 | Method | Endpoint | Access |
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
-| `POST` | `/api/v1/events/{id}/{transition}/` | CRM session plus transition capability |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `POST` | `/api/v1/events/{id}/{transition}/` | CRM session; mapped transition capability (`publish`, `unpublish`, `cancel`, `postpone`, `archive`, or `restore`) |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
 | `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the event |
+| `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE` and explicit confirmation |
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-series/{id}/` | CRM session; `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
+| `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event Series |
+| `GET` / `POST` | `/api/v1/event-categories/` | GET: `EVENTS_READ`; POST: `EVENTS_CATEGORY_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-categories/{id}/` | GET: `EVENTS_READ` for active rows or category management; PATCH: category management |
+| `POST` | `/api/v1/event-categories/{id}/lifecycle/` | Category management; reason/confirmation and freshness/impact guards where required |
+| `GET` | `/api/v1/event-categories/{id}/impact/` | Category management; authorized aggregate impact only |
+| `GET` | `/api/v1/event-categories/{id}/activity/` | Category management; redacted taxonomy activity |
+| `GET` / `POST` | `/api/v1/event-tags/` | GET: `EVENTS_READ`; POST: `EVENTS_TAG_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-tags/{id}/` | GET: `EVENTS_READ` for active rows or tag management; PATCH: tag management |
+| `POST` | `/api/v1/event-tags/{id}/lifecycle/` | Tag management; reason/confirmation and freshness/impact guards where required |
+| `GET` | `/api/v1/event-tags/{id}/impact/` | Tag management; authorized aggregate impact only |
+| `GET` | `/api/v1/event-tags/{id}/activity/` | Tag management; redacted taxonomy activity |
+| `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` | `/api/v1/events/{id}/location/navigation/` | `EVENTS_READ`; snapshot-based HTTPS Google Maps destination |
+| `GET` | `/api/v1/events/{id}/location/freshness/` | `EVENTS_READ` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; protected difference indicator |
+| `POST` | `/api/v1/events/{id}/location-refresh/{preview|apply}/` | `EVENTS_EDIT` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; apply binds `expected_candidate_revision` |
+| `GET` | `/api/v1/event-series/{id}/location/navigation/` | `EVENTS_READ`; snapshot-based HTTPS Google Maps destination |
+| `GET` | `/api/v1/event-series/{id}/location/freshness/` | `EVENTS_READ` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; protected difference indicator |
+| `POST` | `/api/v1/event-series/{id}/location-refresh/{preview|apply}/` | `EVENTS_SERIES_MANAGE` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; apply binds `expected_candidate_revision` |
+| `POST` | `/api/v1/event-series/{id}/recovery/{preview|apply}/` | `EVENTS_SERIES_MANAGE`; explicit recurrence recovery |
+| `POST` | `/api/v1/location-refresh/{events|event-series}/bulk/` | Explicit selected records; atomic refresh |
+| `GET` / `POST` | `/api/v1/venues/duplicates/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{id}/lifecycle/` | Archive/restore capability; reason and confirmation required |
+| `GET` | `/api/v1/venues/{id}/dependencies/` | `EVENTS_READ`; dependency counts and safe identifiers |
+| `GET` | `/api/v1/venues/{id}/associations/` | `EVENTS_READ`; safe Event/Series association projection |
+| `GET` | `/api/v1/venues/{id}/activity/` | `EVENTS_READ`; redacted audit projection |
+| `GET` / `POST` | `/api/v1/venues/{venue_id}/spaces/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/venues/{venue_id}/spaces/{id}/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{id}/lifecycle/` | Venue lifecycle capability boundary |
+| `GET` / `POST` | `/api/v1/facilities/` | Operations read/manage |
+| `GET` / `POST` | `/api/v1/catalogue/categories/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; POST: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/categories/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; PATCH: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/facilities/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; POST: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/facilities/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_FACILITY_CATALOGUE_MANAGE`; PATCH: `EVENTS_FACILITY_CATALOGUE_MANAGE` |
+| `GET` / `POST` | `/api/v1/catalogue/layout-types/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_LAYOUT_CATALOGUE_MANAGE`; POST: `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/catalogue/layout-types/{id}/` | GET: `EVENTS_VENUE_OPERATIONS_READ` OR `EVENTS_LAYOUT_CATALOGUE_MANAGE`; PATCH: `EVENTS_LAYOUT_CATALOGUE_MANAGE` |
+| `POST` | `/api/v1/catalogue/lifecycle/{category|facility|layout}/{id}/` | Dedicated catalogue capability; reason, confirmation, expected timestamp and impact token where required |
+| `POST` | `/api/v1/catalogue/{categories|layout-types}/reorder/` | Dedicated catalogue capability; complete unique identifier list |
+| `GET` | `/api/v1/catalogue/impact/{category|facility|layout}/{id}/` | Dedicated catalogue capability; authorized aggregate impact only |
+| `GET` | `/api/v1/catalogue/activity/{entity_type}/{entity_id}/` | Dedicated catalogue capability for the entity type; redacted catalogue activity |
+| `POST` | `/api/v1/venues/{venue_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
+| `GET` | `/api/v1/venues/{venue_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
+| `POST` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
+| `GET` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
 
 Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
 authenticate CRM-only Events routes.
+
+#### Catalogue integration contract
+
+Category and layout-type `{id}` values are public UUIDs. Facility definition
+identifiers remain integer primary keys because the existing model has no public
+UUID field. Category and layout detail, update, impact, lifecycle and activity
+routes resolve public UUIDs; numeric compatibility is retained only for category
+and layout resolution where an older internal contract may still provide it.
+
+Catalogue list responses are unpaginated arrays. Supported query parameters are
+`active=true|false` and `q=search`; facility lists additionally accept
+`category={category-public-uuid}`. Category responses contain
+`public_id`, `name`, `description`, `is_active`, `display_order`,
+`created_at` and `updated_at`. Facility responses contain integer `id`,
+`name`, `slug`, `category` (a nullable category public UUID),
+`category_public_id`, `description`, `is_active`, `created_at` and
+`updated_at`. Layout responses contain `public_id`, `name`, `slug`,
+`description`, `icon_identifier`, `is_active`, `display_order`, `created_at`
+and `updated_at`.
+
+Facility create and PATCH requests accept a nullable category public UUID. Send
+`"category": null` to clear the relationship. Unknown or inactive category
+UUIDs are rejected; omitting `category` during a partial update preserves the
+existing relationship.
+
+Impactful PATCH and lifecycle requests use command metadata:
+
+```json
+{
+  "name": "Projector",
+  "reason": "Corrected catalogue naming",
+  "confirm": true,
+  "expected_updated_at": "2026-12-04T18:53:18.839954Z",
+  "impact_token": "synthetic-token"
+}
+```
+
+Lifecycle requests additionally require `action` set to `deactivate` or
+`reactivate`. Missing, malformed or stale timestamps and impact tokens return
+field-level validation errors such as:
+`{"impact_token":["The impact changed; refresh the impact preview and retry."]}`.
+Unknown or read-only fields are rejected before domain mutation.
+
+Ordering requests are complete UUID lists:
+`{"identifiers":["11111111-1111-4111-8111-111111111111"]}`. The list must
+contain every category or layout identifier exactly once.
+
+Catalogue activity is read-only and redacted. Responses contain `id`, `action`,
+`occurred_at`, nullable `actor_id`, `provenance_source`, redacted `changes` and
+safe metadata. Individual category and facility activity requires
+`EVENTS_FACILITY_CATALOGUE_MANAGE`; layout activity requires
+`EVENTS_LAYOUT_CATALOGUE_MANAGE`. The system-generated
+`EventsCatalogue/events.0009_catalogue_foundation` initialization event requires
+both catalogue capabilities so one catalogue permission cannot disclose the
+other catalogue's initialization counts.
+
+Catalogue administration capabilities are distinct from operational assignment
+permission. Facility assignment and bulk assignment continue to require
+`EVENTS_VENUE_OPERATIONS_MANAGE`; catalogue CRUD, lifecycle and ordering do not
+grant assignment authority.
 
 Django Admin is a separate technical boundary. Its standard model permissions
 and the source-inspected superuser override actions are documented in
@@ -934,12 +1050,23 @@ Successful response:
 
 ```json
 {
-  "capability_codes": ["LEGAL_HOLD_ADMIN", "PRIVACY_AUDIT_READ", "STAFF_CAPABILITY_ADMIN"],
+  "capability_codes": [
+    "EVENTS_ARCHIVE", "EVENTS_CANCEL", "EVENTS_CREATE", "EVENTS_DELETE",
+    "EVENTS_EDIT", "EVENTS_PUBLISH", "EVENTS_READ", "EVENTS_RESTORE",
+    "EVENTS_SERIES_MANAGE", "EVENTS_TAXONOMY_MANAGE", "EVENTS_CATEGORY_MANAGE",
+    "EVENTS_TAG_MANAGE", "EVENTS_MEDIA_MANAGE",
+    "EVENTS_ONLINE_ACCESS_READ", "EVENTS_VENUE_ARCHIVE", "EVENTS_VENUE_CONTACT_MANAGE",
+    "EVENTS_VENUE_CONTACT_READ", "EVENTS_VENUE_MANAGE", "EVENTS_VENUE_OPERATIONS_MANAGE",
+    "EVENTS_VENUE_OPERATIONS_READ", "EVENTS_VENUE_RESTORE", "EVENTS_LOCATION_RESTRICTED_MANAGE",
+    "EVENTS_LOCATION_RESTRICTED_READ", "EVENTS_LOCATION_SNAPSHOT_REFRESH",
+    "LEGAL_HOLD_ADMIN", "PERSON_CONTACT_READ", "PERSON_DEMOGRAPHIC_READ",
+    "PERSON_EXPORT", "PRIVACY_AUDIT_READ", "STAFF_CAPABILITY_ADMIN"
+  ],
   "policy_version": 2
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The coordinated allowlist contains `STAFF_CAPABILITY_ADMIN`, `PRIVACY_AUDIT_READ`, and `LEGAL_HOLD_ADMIN`; all other capability codes remain excluded.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 33 capability codes; the CRM disclosure allowlist contains 32 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The independent Event category/tag management capabilities are included in the API allowlist; CRM clients must add them to their strict disclosure registries before an API deployment can return those grants to them.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.
@@ -951,7 +1078,7 @@ Superuser boundary:
 
 Evidence status:
 
-- **Implemented / Source-inspected:** route, view, serializer, CRM-session authentication, active-role permission, three-capability disclosure allowlist, transactional policy-state read, superuser boundary, and `private, no-store` response header were inspected in `staff_access/urls.py`, `staff_access/views.py`, `staff_access/serializers.py`, and `staff_access/permissions.py`.
+- **Implemented / Source-inspected:** route, view, serializer, CRM-session authentication, active-role permission, current 28-code disclosure allowlist, transactional policy-state read, superuser boundary, and `private, no-store` response header were inspected in `staff_access/urls.py`, `staff_access/views.py`, `staff_access/serializers.py`, and `staff_access/permissions.py`.
 - **Verified / isolated local runtime (historical effective-access evidence):** `http://localhost:8000` served the API against `elevate_gdpr_phase1a4c_manual`; synthetic admin and delegated manager sessions received the then-current `STAFF_CAPABILITY_ADMIN` projection, while an explicitly restricted account received no capability projection. The later three-capability allowlist rollout remains source-inspected and requires current isolated validation. The operational `elevate` database was not used.
 - **Verified — focused API evidence:** 34/34 effective-access focused tests passed against isolated PostgreSQL database `test_elevate_gdpr_phase1a4a_20261124`; `manage.py check` passed; `makemigrations --check --dry-run` reported `No changes detected`; `migrate --plan` reported no planned migration operations; and `git diff --check` was clean. No schema or migration files changed, and no migrations were applied for the effective-access contract.
 - **Unverified:** broader runtime behavior, deployment behavior, CRM tests/build/runtime, and cross-repository CRM consumption.
@@ -2595,7 +2722,7 @@ Identity analysis is internal processing. A successful zero-review batch returns
 
 ## Endpoint: `POST /api/v1/imports/eventbrite/`
 Purpose:
-- Upload and stage a historical Eventbrite `.xlsx` workbook for later identity analysis and authoritative Events import.
+- Upload and prepare a historical Eventbrite `.xlsx` workbook for later identity analysis and authoritative Events import.
 
 Authentication and authorization:
 - Authenticated Django session and normal CSRF protection are required.
@@ -3313,3 +3440,54 @@ checks also passed. Persistent-database migration application, Mobile browser
 E2E, and clean OpenAPI schema diagnostics remain separately unverified.
 Public token inspection is non-mutating; login-email completion requires
 authenticated exact target ownership.
+
+## Venue photograph API
+
+Implemented in source, not runtime-verified: parent-scoped Venue and nested Space photo list/create, detail patch/soft removal, reorder, protected access, and preview routes. Multipart uploads accept `file`, `title`, `caption`, `alt_text`, and `is_cover`. Responses are explicit metadata projections and never expose storage keys, original filenames, uploader identities, or provider URLs. Writes are capability- and parent-scoped, cover replacement is atomic, and no CRM, Mobile, or Community contract was changed.
+
+## Angular CRM Venue Management contract
+
+The implemented CRM contract is parent-scoped and uses the existing CRM session authentication and capability responses:
+
+```text
+GET, POST  /venues/
+POST       /venues/duplicates/
+GET,PATCH  /venues/{venue_id}/
+POST       /venues/{venue_id}/lifecycle/
+GET        /venues/{venue_id}/dependencies/
+GET        /venues/{venue_id}/associations/
+GET        /venues/{venue_id}/activity/
+GET, POST  /venues/{venue_id}/spaces/
+GET,PATCH  /venues/{venue_id}/spaces/{space_id}/
+POST       /venues/{venue_id}/spaces/{space_id}/lifecycle/
+GET        /venues/{venue_id}/spaces/{space_id}/dependencies/
+GET        /venues/{venue_id}/spaces/{space_id}/activity/
+GET, POST  /venues/{venue_id}/layouts/
+PATCH, DELETE /venues/{venue_id}/layouts/{layout_id}/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/layouts/
+PATCH, DELETE /venues/{venue_id}/spaces/{space_id}/layouts/{layout_id}/
+GET, POST  /venues/{venue_id}/rates/
+GET,PATCH /venues/{venue_id}/rates/{rate_id}/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/rates/
+GET,PATCH /venues/{venue_id}/spaces/{space_id}/rates/{rate_id}/
+GET, POST  /venues/{venue_id}/facilities/
+PATCH,DELETE /venues/{venue_id}/facilities/{assignment_id}/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/facilities/
+PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/facilities/{assignment_id}/
+GET, POST  /venues/{venue_id}/contacts/
+GET,PATCH /venues/{venue_id}/contacts/{contact_id}/
+GET, POST  /facilities/
+GET,PATCH /facilities/{facility_id}/
+GET, POST  /venues/{venue_id}/photos/
+PATCH,DELETE /venues/{venue_id}/photos/{photo_id}/
+POST       /venues/{venue_id}/photos/reorder/
+GET        /venues/{venue_id}/photos/{photo_id}/access/
+GET        /venues/{venue_id}/photos/{photo_id}/preview/
+GET, POST  /venues/{venue_id}/spaces/{space_id}/photos/
+PATCH,DELETE /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/
+POST       /venues/{venue_id}/spaces/{space_id}/photos/reorder/
+GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/access/
+GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/
+```
+
+Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries accept the controlled `location_source` and `location_details` editor fields through service validation; `venue_snapshot` remains server-managed and raw snapshot writes are rejected. Location details are allowlisted in responses, with restricted arrival instructions capability-gated.

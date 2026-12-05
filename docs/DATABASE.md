@@ -1,6 +1,6 @@
 # Elevate MK Database
 Status: Living Documentation
-Last Updated: 2026-11-29
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the Elevate-owned database/domain structures currently implemented in the Django API codebase.
@@ -53,6 +53,14 @@ The current Elevate-owned models are:
 - `events.Event`
 - `events.EventParticipation`
 - `events.ExternalEventReference`
+- `events.EventCategory`
+- `events.EventTag`
+- `events.Venue`
+- `events.EventSeries`
+- `events.EventSeriesExcludedOccurrence`
+- `events.EventMedia`
+- `events.EventDeletionEvidence`
+- `events.EventPublicationSchedule`
 - `community.JoinSubmissionReceipt`
 - `community.CommunityAccountInvitation`
 - `community.CommunityProfile`
@@ -83,11 +91,13 @@ not change existing API endpoint authorization.
 
 ### Capability tables
 
-- `CapabilityDefinition` stores the seven current capability identifiers and
-  their descriptions. The original six-capability capability-foundation catalogue remains
-  represented by its historical baseline event; the capability-and-audit extension is
-  separately audited. References to definitions use `PROTECT`, and definitions
-  may be deactivated without deleting historical references.
+- `CapabilityDefinition` stores the 29 current source capability identifiers and
+  their descriptions. The ordinary CRM disclosure projection contains 28 codes;
+  `PERSON_RESTRICTED_ACCESS` is intentionally excluded as an exceptional backend gate.
+  The original six-capability capability-foundation catalogue remains represented by
+  its historical baseline event, while later capability additions are separately audited.
+  References to definitions use `PROTECT`, and definitions may be deactivated without
+  deleting historical references.
 - `RoleCapabilityDefault` maps a role to an enabled or disabled capability.
   The `(role, capability)` pair is unique through
   `staff_role_capability_default_unique`; the explicit role-evaluation index is
@@ -288,6 +298,10 @@ production, staging, deployment or cross-repository runtime behavior.
   the local test database was preserved.
 - **Deployment-unverified:** production, staging, deployment behavior, and
   live migration safety remain unverified.
+- **Stage 2A local migration verification:** the authorized local PostgreSQL
+  database was confirmed as `elevate` on `localhost:5432`; the approved
+  catalogue migrations were applied successfully after a verified local
+  backup. No staging or production database was accessed.
 - **Historical runtime evidence (superseded):** the final 21-test governance suite passed in
   166.170 seconds; the combined focused run of governance, capability
   foundation, and final CRM-admin concurrency tests passed 35 tests in
@@ -380,24 +394,162 @@ The Eventbrite importer accepts only a fully reconciled `READY_FOR_IMPORT` Event
 
 ## Events Domain
 
-The Events domain is provider-neutral. External providers and future Elevate MK Community ticketing feed authoritative `Event` and `EventParticipation` records through provider adapters; Eventbrite is not part of the core schema.
+Status: **Implemented / source-inspected; runtime behavior and automated tests unverified.** The current Events model definitions are in `events/models.py`. The schema changes are additive and preserve existing records and compatibility fields. See [Events V1](EVENTS.md) for API behavior, access controls, limitations, and recorded verification status.
+
+The current Events app contains these models:
+
+- `Event`: provider-neutral event content, time and timezone, optional series/category/venue, tags, online joining information, visibility, lifecycle/publication state, and actor/timestamps. It has an optional protected `EventSeries`, `EventCategory`, and `Venue` relation, plus many-to-many `EventTag`.
+- `EventParticipation`: protected many-to-one links to `Event` and `people.Person`; one participation per Person/Event. Status defaults to `REGISTERED`; ticket quantity and registration time are optional.
+- `ExternalEventReference`: external provider identity and optional `data_imports.ImportRecord` provenance, linked to an Event and optionally a participation. Its provider/type/external ID tuple is unique; `EVENT` references must have no participation and `PARTICIPATION` references must have one.
+- `EventCategory` and `EventTag`: unique-slug lookup taxonomies with backend-maintained normalized names, database uniqueness, active state and timestamps. Events and series may reference one category and multiple tags; taxonomy rows are lifecycle-managed rather than permanently deleted.
+- `Venue`: primary aggregate with structured address, paired optional latitude/longitude, website, parking, capacity, lifecycle state, general accessibility/directions, and protected restricted-arrival/internal notes. Permanent deletion is prohibited; `is_active` remains a compatibility representation of ACTIVE versus INACTIVE/ARCHIVED. Event and series retain server-managed historical `venue_snapshot` JSON values.
+- `VenueSpace`: optional room/hall/subdivision owned by a Venue. It has independent capacity and lifecycle state and inherits the parent Venue geography by relationship rather than duplicating address/coordinates. Permanent deletion is prohibited.
+- `FacilityCategory`: configurable protected category catalogue with immutable UUID, normalized name, optional description, active lifecycle, display order and timestamps. Normalized names are unique across active and inactive rows.
+- `LayoutType`: protected central layout catalogue with immutable UUID, backend-owned slug, normalized name, description, allowlisted icon identifier, active lifecycle, display order and timestamps.
+- `VenueLayoutCapacity` and `VenueSpaceLayoutCapacity`: positive capacities linked to required `LayoutType` rows with unique `(venue, layout_type)` or `(space, layout_type)` pairs. Assignments retain capacity and use soft removal through `is_active`; `all_objects` is available for controlled discovery.
+- `VenueHireRate` and `VenueSpaceHireRate`: independently maintained rates with currency, unit, charging basis (`FIXED`, `STARTING_FROM`, `FREE`, or `QUOTE_REQUIRED`), optional amount, conditions, and VAT notes; protected ownership and unique owner/name/unit tuples apply. Currency codes are normalized to uppercase and validated against the application-owned ISO 4217 alphabetic registry in `events/currency.py`, based on the ISO 4217 Maintenance Agency (SIX Group) code list. `GBP` remains the default; the registry requires review when the standard is amended.
+- `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs. Facility definitions retain their existing primary keys and now use an optional protected `FacilityCategory` relationship plus a backend-normalized name key.
+- `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. Venue and Space photos support at most one active cover each. Photo upload/replacement/delivery is documented in the current API contract.
+- `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, controlled `location_source`/`location_details` editor fields, server-managed historical snapshots, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
+- `Event`: retains `location_name`, `venue`, and server-managed `venue_snapshot`; adds nullable protected `venue_space`, controlled `location_source`, and validated `location_details`. Compatibility readers and serializers expose only allowlisted general details; restricted arrival instructions remain capability-gated.
+- `EventSeriesExcludedOccurrence`: series-owned excluded occurrence key and optional reason; unique per `(series, occurrence_key)`.
+- `EventMedia`: media owned by exactly one Event or EventSeries, optionally linked to a protected source-media row for occurrence copies. It stores upload or external-video metadata, presentation/access fields, and uploader/timestamps.
+- `EventDeletionEvidence`: durable deletion evidence containing unique Event public ID, name, actor reference, confirmation text, eligibility data, and deletion time; it retains a snapshot rather than a foreign key to the deleted Event.
+- `EventPublicationSchedule`: Event-owned publish/unpublish action, execution time, status, unique idempotency key, attempts, processing result fields, and timestamps.
+
+Key relational and database integrity rules defined by the models/migrations:
+
+- Event end time, when present, must follow its start time. A generated occurrence key is unique within a non-null series.
+- Participation is unique on `(event, person)`; a supplied ticket quantity must be positive. Both Event and Person foreign keys use `PROTECT`.
+- External references are unique on `(provider, reference_type, external_id)` and have indexes by Event/type and participation/type. Event and participation references use protected relations; optional ImportRecord provenance also uses `PROTECT`.
+- Event public ID and slug, series public ID, category slug, and tag slug are unique.
+- `events.0011_event_taxonomy_foundation` adds normalized-name backfill, non-empty and uniqueness constraints, active/name indexes, and deterministic starter data (ten categories and fifteen tags). It fails before constraint creation when existing rows collide after normalization, preserves unrelated rows, and records idempotent migration provenance. `staff_access.0016_event_taxonomy_capabilities` follows the catalogue capability migration and seeds the independent category/tag management capabilities for `CRM_ADMIN`.
+- Event media must have exactly one owner; covers must be uploaded images; source metadata must match upload or external-video mode. Conditional uniqueness permits at most one active cover for each Event and each series. Event/series ownership cascades media deletion; copied source media is protected.
+- Publication schedule idempotency keys are unique and `(status, execute_at)` is indexed for due-work lookup. Schedule rows cascade with their Event.
+- Series excluded-occurrence rows cascade with their series and are unique by series/key.
+- Venue/Space lifecycle checks keep the compatibility `is_active` flag aligned with ACTIVE versus INACTIVE/ARCHIVED. Coordinates are all-null or both present; capacities are null or positive; active Venue contacts have at most one primary contact per Venue. Venue/Space ownership and all location-management references use `PROTECT`.
+- Event/Series Space assignments are validated so the Space belongs to the selected Venue. Existing venue snapshots and legacy location fields are not backfilled or rewritten.
+- Catalogue names use Unicode NFKC normalization, case folding and removal of non-letter/non-number formatting characters. This treats capitalization, surrounding/repeated whitespace and common formatting such as `Wi-Fi`/`wifi` as equivalent. Empty normalized names are rejected and database uniqueness covers active and inactive rows. The strategy can intentionally collide semantically different punctuation-only variants, which require manual naming resolution.
+- Facility categories, facilities and layout types use non-destructive model/queryset deletion safeguards. Layout assignments are soft-removed and remain uniquely identified by parent plus layout type, including inactive rows. Historical assignment access is provided through a non-deleting all-rows manager, so queryset deletion cannot bypass the safeguard. Catalogue and assignment lifecycles remain independent.
+- Venue coordinates, website, parking, lifecycle, and Space identity are general Events-read metadata under the approved current staff-wide catalog. Restricted arrival instructions, internal notes, contacts, rates, facilities, storage keys, and photo metadata remain outside ordinary projections. New assignments, publication, scheduling, and occurrence generation reject inactive Spaces; historical references are retained.
+
+### Catalogue foundation migration 0009
+
+**Implemented / applied and verified on the authorized local development
+database; not applied to staging or production.**
+Migration `events.0009_catalogue_foundation` depends on
+`events.0008_stage5_venue_photo_security_and_ordering` and:
+
+- creates `FacilityCategory` and `LayoutType`;
+- adds normalized facility-name and category relationship fields;
+- verifies both legacy layout-capacity tables are empty before removing `layout_code`;
+- replaces layout text storage with protected `LayoutType` relationships;
+- adds soft-removal state to layout assignments;
+- adds normalized uniqueness, ordering indexes and non-empty constraints;
+- seeds four categories, 23 facilities and nine layout types only when missing.
+
+The migration uses historical models and does not fabricate audit actors or
+events. It preserves existing facilities and free-text categories when a safe
+conversion is possible; normalized facility-name conflicts or non-empty layout
+tables abort the transaction. The migration is intentionally irreversible:
+because it removes legacy layout columns and changes the category
+representation, Django refuses to reverse it before any schema rollback can
+occur. Recovery requires a verified pre-application backup and an explicitly
+approved recovery plan; it must not be treated as a routine rollback. The
+migration is atomic under Django's migration executor (and the supported
+PostgreSQL deployment), so a failed layout precondition or category conflict
+rolls back the schema and data work performed by this migration.
+Existing API `layout_code` payloads are compatibility readers/writers backed by the
+central `LayoutType.slug`; only active layout types/categories can be selected
+for new writes, while existing assignments and inactive catalogue rows remain
+readable. Catalogue services and assignment workflows are implemented in the
+Events API; the CRM catalogue interface remains a downstream dependency.
+
+Migration `events.0010_catalogue_initialization_audit` records one idempotent
+actorless system event after the foundation migration, using actual execution
+time and resulting row counts. It does not fabricate a staff actor or historical
+user action.
+
+Stage 2A verification confirmed the local preflight conditions before execution:
+both legacy layout-capacity tables were empty, facility and assignment tables
+contained no rows, and no normalized facility-name/category or assignment-pair
+conflicts existed. A secure local PostgreSQL custom-format backup was created
+and verified readable before migration execution. The four approved migrations
+completed successfully, and the post-migration catalogue contains four active
+categories, 23 active facility definitions and nine active layout types. The
+initialization audit event has no actor, uses the actual migration timestamp,
+and exists exactly once. No automated tests were executed.
+
+### Operational database impact
+
+**Implemented / source-inspected; migration application, runtime checks, and
+automated tests remain unverified.** The operational changes extend the existing Venue/Space
+domain additively. Space arrival/accessibility/internal-note fields, rate
+charging-basis fields, facility categories, and active-cover flags are
+nullable or defaulted where required for existing rows. Rate shape constraints
+prevent invalid amount/basis combinations; active cover uniqueness is scoped to
+each Venue or Space. No existing Event, Series, Venue, Space, or snapshot row
+is deleted or rewritten, and Event deletion policy is unchanged.
+
+Service-level invariants include parent-scoped Space ownership, active-parent
+requirements for reactivation and new Event/Series assignment, capacity
+reduction checks against layouts and child Spaces, reasoned lifecycle changes,
+and protected-field projections. Venue and Space deletion remains prohibited.
+
+### Migration integrity closure
+
+The lifecycle ordering defect was corrected after stakeholder confirmation that
+the relevant migrations have not been applied to any database. The lifecycle
+field is introduced, existing `is_active` values are deterministically mapped,
+and the Venue lifecycle consistency constraint is then applied. The correction
+does not alter IDs, relationships, snapshots, timestamps, Eventbrite
+provenance, or operational history. Migration `0006` remains additive and
+continues to depend on `0005`. Rollback remains unverified and requires the
+normal backup/recovery approval gate.
+
+The models also validate IANA timezones, online joining information, finite/rolling series bounds and supported recurrence frequencies/intervals, and media source requirements in model/serializer code. These validation rules are not all database constraints.
+
+The API source exposes CRM-session, capability-controlled Event routes; see [API](API.md) and [Events V1](EVENTS.md). There are no public, Community, or Mobile Events routes in the inspected source. EventParticipation remains separate from Membership lifecycle.
 
 ```text
-External provider or Community platform
-  -> provider adapter
-  -> Event <- ExternalEventReference (EVENT)
-  -> EventParticipation <- ExternalEventReference (PARTICIPATION)
-  -> Person
+External source -> ExternalEventReference -> Event
+                                      `-> EventParticipation -> Person
+EventSeries -> generated Event
+Event or EventSeries -> EventMedia
 ```
 
-- one source row does not imply one Event, Person, or EventParticipation
-- repeated provider identities resolve through `ExternalEventReference`, allowing a future adapter to reuse an Event and participation idempotently
-- Event identity and registration/order/participation identity use separate typed references; `external_id` is never overloaded without its `reference_type`
-- `provider` is an extensible string, not an Eventbrite-only enum. Current and future adapters may use values such as `EVENTBRITE` and `COMMUNITY`.
-- `ImportRecord` may be retained as optional provenance on an external reference without adding provider-specific columns to Event or EventParticipation
-- an EventParticipation is one Person's participation in one Event. The Eventbrite historical buyer import creates one participation per buyer/Event even when an order has multiple tickets; it intentionally does not infer guests or individual registrations from Order ID.
-- EventParticipation is fully isolated from Membership: it never creates, changes, reactivates, ends, or otherwise mutates Membership. A contact, ACTIVE Member, FORMER Member, or archived Person may be referenced without lifecycle changes.
-- no Events API or Staff CRM Events UI exists in V1; Django Admin is technical inspection only.
+- External identity is typed as `EVENT` or `PARTICIPATION`; provider IDs are not stored on the core Event or participation records.
+- `EventParticipation` represents one Person/Event relationship and is distinct from Membership. The Eventbrite historical importer behavior and provenance rules are documented in [Historical Import Staging](historical-imports-backend.md).
+- The schema supports Event Series and media ownership. It does not establish public or consumer access merely because Event visibility/access-mode fields exist; those workflows remain subject to their implemented API and delivery boundaries.
+
+### Events migration history
+
+The current model declarations are **source-inspected**. Existing records, compatibility fields, and historical snapshots remain preserved.
+
+### Venue and Event location database impact
+
+**Implemented / source-inspected; migration application, runtime and test verification unverified.**
+
+- Schema changes are additive: they create the new Venue/Space domain tables and add nullable Event/Series location fields, so existing rows remain valid.
+- Existing `Venue.is_active`, Event/Series `venue`, `location_name`, and `venue_snapshot` values are preserved. The data operation only maps the compatibility boolean to the new lifecycle state; it does not archive, delete, refresh, or rewrite snapshots.
+- `location_source` and `location_details` accept only the controlled editor vocabulary through the existing location service validation. `venue_snapshot` remains server-managed and client writes are rejected. Responses project allowlisted general details; restricted arrival instructions, contacts, internal notes, rates, facilities, and photo metadata are not exposed without their applicable capability.
+- Venue and Space deletion is blocked at model and existing Admin boundaries; related objects use protected foreign keys. Event deletion behavior is unchanged.
+
+### Prerequisite database impact
+
+**Implemented / source-inspected; runtime and migration verification unverified.**
+
+- No tables, columns, indexes, constraints, or data migrations were added by
+  prerequisite hardening.
+- Existing `Venue`, `Event.venue`, `EventSeries.venue`, `location_name`, and
+  `venue_snapshot` storage remain compatible and are not rewritten.
+- Existing Venue rows retain their `is_active` representation. New or changed
+  assignments are service-validated against active Venues; historical
+  references may remain after a Venue becomes inactive.
+- API snapshot projection filters unknown legacy JSON keys at response time;
+  it does not backfill, redact, reclassify, or rewrite stored JSON.
+- Audit safeguards affect newly created audit payloads only. Historical
+  `AuditEvent` rows are append-only and were not rewritten.
 
 ## Community Domain
 
@@ -1557,80 +1709,6 @@ Current implementation:
 - normal application hard-delete is blocked at model and queryset level
 - no revision table exists in V1
 
-## Model: `events.Event`
-Database table: `events_event`
-
-Purpose:
-- Provider-neutral authoritative event record. It stores Elevate's Event identity, not an external provider's identifier.
-
-### Fields
-| Field | Type | Null / Blank | Default / Automatic | Notes |
-| --- | --- | --- | --- | --- |
-| `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
-| `name` | `CharField(255)` | not null | none | Event name |
-| `start_at` | `DateTimeField` | not null | none | Canonical start instant |
-| `end_at` | `DateTimeField` | `null=True`, `blank=True` | none | Optional end instant |
-| `timezone` | `CharField(64)` | not null | none | Source/canonical timezone identifier, for example `Africa/Blantyre` |
-| `location_name` | `CharField(255)` | not null, `blank=True` | empty string | Optional provider-neutral location text |
-| `status` | `CharField(20)` | not null | `SCHEDULED` | `SCHEDULED`, `COMPLETED`, or `CANCELLED` |
-| `created_at` | `DateTimeField` | not null | `auto_now_add=True` | Set automatically on create |
-| `updated_at` | `DateTimeField` | not null | `auto_now=True` | Updated automatically on save |
-
-### Constraints and Behavior
-- default ordering is `start_at DESC`, then `id DESC`
-- Event has no provider-specific identifier such as an Eventbrite event ID
-- external identity is stored separately by `ExternalEventReference`
-
-## Model: `events.EventParticipation`
-Database table: `events_eventparticipation`
-
-Purpose:
-- Authoritative relationship between one canonical Person and one Event.
-
-### Fields
-| Field | Type | Null / Blank | Default / Automatic | Notes |
-| --- | --- | --- | --- | --- |
-| `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
-| `event` | `ForeignKey(events.Event)` | not null | none | Required Event, `PROTECT` |
-| `person` | `ForeignKey(people.Person)` | not null | none | Required canonical Person, `PROTECT` |
-| `status` | `CharField(20)` | not null | `REGISTERED` | `REGISTERED`, `ATTENDED`, or `CANCELLED` |
-| `ticket_quantity` | `PositiveIntegerField` | `null=True`, `blank=True` | none | Optional provider-neutral quantity |
-| `registered_at` | `DateTimeField` | `null=True`, `blank=True` | none | Optional registration instant |
-| `created_at` | `DateTimeField` | not null | `auto_now_add=True` | Set automatically on create |
-| `updated_at` | `DateTimeField` | not null | `auto_now=True` | Updated automatically on save |
-
-### Constraints and Behavior
-- unique constraint: `(event_id, person_id)`; repeated imports cannot create a second authoritative participation for the same Person and Event
-- index: `(person_id, event_id)` for Person-centric lookup
-- provider data must not cause `ATTENDED` to be claimed unless source evidence proves attendance; imported registrations normally begin as `REGISTERED`
-- no Person contact snapshot is duplicated here in V1
-- no Membership lifecycle behavior is coupled to this model
-
-## Model: `events.ExternalEventReference`
-Database table: `events_externaleventreference`
-
-Purpose:
-- Durable provider-neutral external identity and import provenance for Event and EventParticipation records.
-
-### Fields
-| Field | Type | Null / Blank | Default / Automatic | Notes |
-| --- | --- | --- | --- | --- |
-| `id` | `BigAutoField` | not null | auto-created primary key | Django default primary key |
-| `provider` | `CharField(100)` | not null | none | Extensible provider identifier, such as `EVENTBRITE` or `COMMUNITY` |
-| `reference_type` | `CharField(20)` | not null | none | `EVENT` or `PARTICIPATION` |
-| `external_id` | `CharField(255)` | not null | none | Provider ID scoped by provider and reference type |
-| `event` | `ForeignKey(events.Event)` | not null | none | Required authoritative Event, `PROTECT` |
-| `participation` | `ForeignKey(events.EventParticipation)` | `null=True`, `blank=True` | none | Optional authoritative participation, `PROTECT` |
-| `import_record` | `ForeignKey(data_imports.ImportRecord)` | `null=True`, `blank=True` | none | Optional durable source-row provenance, `PROTECT` |
-| `created_at` | `DateTimeField` | not null | `auto_now_add=True` | Set automatically on create |
-
-### Constraints and Behavior
-- unique constraint: `(provider, reference_type, external_id)`
-- the same provider ID may be used once as an Event reference and once as a participation reference because those are distinct identity namespaces
-- the same external ID can coexist across providers; an Eventbrite ID and a Community ID are not treated as the same source identity
-- indexes support lookup by Event/reference type and Participation/reference type
-- future Eventbrite and Community adapters attach their source IDs here, leaving Event and EventParticipation provider-neutral
-
 ## Audit, retention and legal-hold schema
 
 Implemented and locally verified for the audit, retention and legal-hold migration chain.
@@ -1650,7 +1728,7 @@ and treats unresolved privacy subjects as non-eligible.
 history. `LegalHoldReleaseRequest` permits one pending request per hold.
 Named constraints and indexes are defined in
 `audit/migrations/0022_auditeventsubject_legalhold_legalholdreleaserequest_and_more.py`.
-No disposal or operational-database migration is enabled by this stage.
+No disposal or operational-database migration is enabled by this implementation.
 
 Current targeted evidence: isolated PostgreSQL migration and schema checks
 passed, the remediation subset passed 9/9, and the broader authorized focused
@@ -1738,3 +1816,22 @@ Shared token primitives live in `accounts.email_change`; they do not introduce
 a polymorphic request table. Staff and Community request rows remain
 domain-owned, while completion invalidates incompatible pending requests for
 the same User and cancels their queued verification jobs.
+## Events V1 recovery persistence
+
+The API source includes an additive `EventSeriesRecovery` persistence record
+for durable recurrence recovery state. It stores the Series, `REQUIRED` or
+`RESOLVED` status, privacy-safe reason code, source and preview revisions,
+detection/resolution timestamps, and the resolving user. It does not store
+restricted location values or occurrence payloads. The additive migration
+definition exists in the API repository and has not been executed; no
+operational database was accessed.
+
+Existing Event and EventSeries JSON snapshots remain historical records. Freshness
+uses deterministic source revisions for comparison and never rewrites stored
+snapshots automatically. Publication schedule failure state continues to use
+the existing durable schedule row and records `LOCATION_VALIDATION_FAILED`
+without provider data or protected location values.
+
+## Events V1 photograph database impact
+
+The unexecuted additive photograph migration adds opaque per-Venue and per-Space photo namespaces; photo caption, file size, width, height, and updated-by metadata; and active-gallery ordering constraints for `VenuePhoto` and `VenueSpacePhoto`. Existing namespace values are generated per row before the fields become non-null and unique. Existing IDs, parent relationships, timestamps, snapshots, and provenance are preserved. Active non-cover gallery rows are deterministically normalized by owner. Reverse migration is schema-only for the added fields and constraints; it does not restore pre-normalization order or remove storage objects. No operational database was accessed and no migration was executed.
