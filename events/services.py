@@ -21,6 +21,7 @@ from django.utils.text import slugify
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
+from events.catalogue_services import _audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -259,9 +260,31 @@ def _require_active_superuser(actor):
         raise PermissionDenied("Only an active authenticated Django superuser may use an administrative override.")
 
 
+def _resolve_event_taxonomy(*, category=None, tags=None):
+    """Resolve classification through the active backend-owned taxonomy."""
+    if category is not None:
+        category_id = getattr(category, "pk", category)
+        category = EventCategory.objects.filter(pk=category_id, is_active=True).first()
+        if category is None:
+            raise ValidationError({"category": "Only active categories may be assigned."})
+
+    if tags is None:
+        return category, tags
+
+    tag_ids = [getattr(tag, "pk", tag) for tag in tags]
+    if len(tag_ids) != len(set(tag_ids)):
+        raise ValidationError({"tags": "Each tag may be selected only once."})
+    resolved_tags = list(EventTag.objects.filter(pk__in=tag_ids, is_active=True))
+    if len(resolved_tags) != len(tag_ids):
+        raise ValidationError({"tags": "Only active tags may be assigned."})
+    tags_by_id = {tag.pk: tag for tag in resolved_tags}
+    return category, [tags_by_id[tag_id] for tag_id in tag_ids]
+
+
 @transaction.atomic
 def create_event(*, actor, request=None, **values):
     tags = values.pop("tags", None)
+    values["category"], tags = _resolve_event_taxonomy(category=values.get("category"), tags=tags)
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
@@ -287,6 +310,11 @@ def create_event(*, actor, request=None, **values):
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
     tags = values.pop("tags", None)
+    if "category" in values or tags is not None:
+        category = values.get("category") if "category" in values else None
+        resolved_category, tags = _resolve_event_taxonomy(category=category, tags=tags)
+        if "category" in values:
+            values["category"] = resolved_category
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
     if "venue_snapshot" in values:
@@ -343,6 +371,7 @@ def _validate_venue_space(venue, space, *, require_active=False):
 @transaction.atomic
 def create_event_series(*, actor, request=None, **values):
     tags = values.pop("tags", None)
+    values["category"], tags = _resolve_event_taxonomy(category=values.get("category"), tags=tags)
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
@@ -367,6 +396,11 @@ def create_event_series(*, actor, request=None, **values):
 @transaction.atomic
 def update_event_series(*, series, actor, request=None, **values):
     tags = values.pop("tags", None)
+    if "category" in values or tags is not None:
+        category = values.get("category") if "category" in values else None
+        resolved_category, tags = _resolve_event_taxonomy(category=category, tags=tags)
+        if "category" in values:
+            values["category"] = resolved_category
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
     if "venue_snapshot" in values:
@@ -544,28 +578,140 @@ def delete_event_series(*, series, actor):
     record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventSeries", entity_id=series_id)
 
 
+def event_taxonomy_impact(instance, *, lock_references=False):
+    """Return reference counts and a mutation-bound token for one taxonomy row."""
+    entity_type = instance.__class__.__name__
+    if entity_type == "EventCategory":
+        events = Event.objects.filter(category_id=instance.pk)
+        series = EventSeries.objects.filter(category_id=instance.pk)
+        through_rows = []
+        operation = "event_category_mutation"
+    elif entity_type == "EventTag":
+        events = Event.objects.filter(tags=instance).distinct()
+        series = EventSeries.objects.filter(tags=instance).distinct()
+        event_through = Event.tags.through.objects.filter(eventtag_id=instance.pk)
+        series_through = EventSeries.tags.through.objects.filter(eventtag_id=instance.pk)
+        if lock_references:
+            event_through = event_through.select_for_update()
+            series_through = series_through.select_for_update()
+        through_rows = [
+            ("event_tag_link", row_id, True, None)
+            for row_id in event_through.values_list("id", flat=True)
+        ] + [
+            ("series_tag_link", row_id, True, None)
+            for row_id in series_through.values_list("id", flat=True)
+        ]
+        operation = "event_tag_mutation"
+    else:
+        raise ValidationError({"taxonomy": "Unsupported event taxonomy model."})
+
+    if lock_references:
+        events = events.select_for_update()
+        series = series.select_for_update()
+    event_rows = list(events.values_list("pk", "is_archived", "updated_at"))
+    series_rows = list(series.values_list("pk", "is_active", "updated_at"))
+    payload = {
+        "event_count": len(event_rows),
+        "active_event_count": sum(not archived for _pk, archived, _updated in event_rows),
+        "series_count": len(series_rows),
+        "active_series_count": sum(active for _pk, active, _updated in series_rows),
+    }
+    payload["impact_token"] = _impact_token(
+        entity_type=entity_type,
+        entity_id=instance.pk,
+        operation=operation,
+        rows=[
+            *[("event", pk, not archived, updated) for pk, archived, updated in event_rows],
+            *[("series", pk, active, updated) for pk, active, updated in series_rows],
+            *through_rows,
+        ],
+    )
+    return payload
+
+
+def _taxonomy_integrity_error(exc):
+    message = str(exc).lower()
+    if "normalized_name" in message:
+        return ValidationError({"name": "A taxonomy entry with this normalized name already exists."})
+    return ValidationError({"slug": "A taxonomy entry with this slug already exists."})
+
+
 @transaction.atomic
-def create_event_taxonomy(*, model, actor, **values):
+def create_event_taxonomy(*, model, actor, request=None, **values):
     values["is_active"] = values.get("is_active", True)
+    if "name" in values:
+        values["name"] = values["name"].strip()
+    if "slug" in values:
+        values["slug"] = slugify(values["slug"])
     instance = model(**values)
     if hasattr(instance, "created_by"):
         instance.created_by = actor
         instance.updated_by = actor
-    instance.full_clean()
-    instance.save()
-    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=model.__name__, entity_id=instance.pk, metadata={"operation": "created"})
+    try:
+        instance.full_clean()
+        instance.save()
+    except IntegrityError as exc:
+        raise _taxonomy_integrity_error(exc) from exc
+    record_audit_event(
+        action=AuditEvent.Action.CATALOGUE_CREATED,
+        actor_user=actor,
+        entity_type=model.__name__,
+        entity_id=instance.pk,
+        metadata={"operation": "created"},
+    )
     return instance
 
 
 @transaction.atomic
-def update_event_taxonomy(*, instance, actor, **values):
+def update_event_taxonomy(
+    *,
+    instance,
+    actor,
+    request=None,
+    reason=None,
+    confirm=False,
+    expected_updated_at=None,
+    impact_token=None,
+    **values,
+):
+    instance = instance.__class__.objects.select_for_update().get(pk=instance.pk)
+    _version_matches(instance, expected_updated_at)
+    impact = event_taxonomy_impact(instance, lock_references=True)
+    if "name" in values:
+        values["name"] = values["name"].strip()
+    if "slug" in values:
+        values["slug"] = slugify(values["slug"])
+    changes = {field: value for field, value in values.items() if getattr(instance, field) != value}
+    lifecycle_change = "is_active" in changes and changes["is_active"] != instance.is_active
+    if (lifecycle_change or ("name" in changes and (impact["event_count"] or impact["series_count"]))) and not _trusted_admin(request):
+        require_reason(reason, confirm)
+        if impact_token != impact["impact_token"]:
+            raise ValidationError({"impact_token": "The impact changed; refresh the impact preview and retry."})
     for key, value in values.items():
         setattr(instance, key, value)
     if hasattr(instance, "updated_by"):
         instance.updated_by = actor
-    instance.full_clean()
-    instance.save()
-    record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor, entity_type=instance.__class__.__name__, entity_id=instance.pk, metadata={"operation": "updated"})
+    try:
+        instance.full_clean()
+        instance.save()
+    except IntegrityError as exc:
+        raise _taxonomy_integrity_error(exc) from exc
+    action = (
+        AuditEvent.Action.CATALOGUE_REACTIVATED
+        if lifecycle_change and instance.is_active
+        else AuditEvent.Action.CATALOGUE_DEACTIVATED
+        if lifecycle_change
+        else AuditEvent.Action.CATALOGUE_UPDATED
+    )
+    _audit(
+        actor=actor,
+        action=action,
+        entity_type=instance.__class__.__name__,
+        entity_id=instance.pk,
+        changes={field: {"changed": True} for field in changes},
+        reason=reason,
+        metadata={"operation": "updated", "impact": impact},
+    )
     return instance
 
 
@@ -637,6 +783,8 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
             raise ValidationError({"category": "The selected category does not exist or is inactive."})
     if "tags" in normalized:
         tag_ids = normalized["tags"] or []
+        if len(tag_ids) != len(set(tag_ids)):
+            raise ValidationError({"tags": "Each tag may be selected only once."})
         normalized["tags"] = list(EventTag.objects.filter(pk__in=tag_ids, is_active=True))
         if len(normalized["tags"]) != len(set(tag_ids)):
             raise ValidationError({"tags": "All selected tags must exist and be active."})

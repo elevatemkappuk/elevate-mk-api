@@ -4,7 +4,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 
 from events.models import (Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
 from events.photo_services import create_photo, remove_photo, update_photo
-from events.services import create_event_series, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_media, validate_external_video, validate_media_upload
+from events.services import create_event_series, create_event_taxonomy, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, validate_external_video, validate_media_upload
 from events.venue_services import (assign_facility, create_space, create_venue, save_contact, save_facility_definition, save_space_rate, save_venue_rate, transition_space, transition_venue, update_space, update_venue, upsert_space_layout, upsert_venue_layout)
 from events.catalogue_services import save_category, save_facility, save_layout_type
 
@@ -108,6 +108,23 @@ class EventsCapabilityAdminMixin:
 
     def has_delete_permission(self, request, obj=None):
         return super().has_delete_permission(request, obj=obj)
+
+
+class EventTaxonomyAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    readonly_fields = ("created_at", "updated_at")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        fields = tuple(field for field in ("name", "slug", "description", "is_active") if field in form.fields)
+        values = {field: getattr(obj, field) for field in fields}
+        saved = (
+            update_event_taxonomy(instance=obj, actor=request.user, request=request, **values)
+            if change
+            else create_event_taxonomy(model=obj.__class__, actor=request.user, request=request, **values)
+        )
+        obj.pk = saved.pk
 
 
 @admin.register(Event)
@@ -232,15 +249,17 @@ class EventSeriesAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
 
 
 @admin.register(EventCategory)
-class EventCategoryAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    list_display = ("name", "slug", "is_active")
-    search_fields = ("name", "slug")
+class EventCategoryAdmin(EventTaxonomyAdmin):
+    list_display = ("name", "slug", "is_active", "updated_at")
+    list_filter = ("is_active",)
+    search_fields = ("name", "slug", "description")
 
 
 @admin.register(EventTag)
-class EventTagAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
-    list_display = ("name", "slug", "is_active")
-    search_fields = ("name", "slug")
+class EventTagAdmin(EventTaxonomyAdmin):
+    list_display = ("name", "slug", "is_active", "updated_at")
+    list_filter = ("is_active",)
+    search_fields = ("name", "slug", "description")
 
 
 @admin.register(Venue)

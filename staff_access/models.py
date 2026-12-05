@@ -218,6 +218,8 @@ class CapabilityDefinition(models.Model):
     EVENTS_VENUE_RESTORE = "EVENTS_VENUE_RESTORE"
     EVENTS_ONLINE_ACCESS_READ = "EVENTS_ONLINE_ACCESS_READ"
     EVENTS_TAXONOMY_MANAGE = "EVENTS_TAXONOMY_MANAGE"
+    EVENTS_CATEGORY_MANAGE = "EVENTS_CATEGORY_MANAGE"
+    EVENTS_TAG_MANAGE = "EVENTS_TAG_MANAGE"
     EVENTS_PUBLISH = "EVENTS_PUBLISH"
     EVENTS_CANCEL = "EVENTS_CANCEL"
     EVENTS_ARCHIVE = "EVENTS_ARCHIVE"
@@ -251,6 +253,8 @@ class CapabilityDefinition(models.Model):
         (EVENTS_VENUE_RESTORE, "Events venue restore", "Restore archived venues and spaces to inactive state."),
         (EVENTS_ONLINE_ACCESS_READ, "Events online access read", "Read protected online joining information."),
         (EVENTS_TAXONOMY_MANAGE, "Events taxonomy management", "Manage event categories and tags."),
+        (EVENTS_CATEGORY_MANAGE, "Events category management", "Manage event categories."),
+        (EVENTS_TAG_MANAGE, "Events tag management", "Manage event tags."),
         (EVENTS_PUBLISH, "Events publish", "Publish and unpublish event content."),
         (EVENTS_CANCEL, "Events cancel", "Cancel and postpone events."),
         (EVENTS_ARCHIVE, "Events archive", "Archive event records."),

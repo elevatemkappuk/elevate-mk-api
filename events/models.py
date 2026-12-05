@@ -200,9 +200,21 @@ class ExternalEventReference(models.Model):
         return f"{self.provider} {self.reference_type}: {self.external_id}"
 
 
+class EventTaxonomyQuerySet(models.QuerySet):
+    def delete(self):
+        return self.update(is_active=False, updated_at=timezone.now())
+
+
+class EventTaxonomyManager(models.Manager):
+    def get_queryset(self):
+        return EventTaxonomyQuerySet(self.model, using=self._db)
+
+
 class EventCategory(models.Model):
+    objects = EventTaxonomyManager()
     name = models.CharField(max_length=120)
     slug = models.SlugField(max_length=140, unique=True)
+    normalized_name = models.CharField(max_length=120, editable=False)
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -210,17 +222,52 @@ class EventCategory(models.Model):
 
     class Meta:
         ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(condition=~Q(normalized_name=""), name="event_category_normalized_name_nonempty"),
+            models.UniqueConstraint(fields=["normalized_name"], name="event_category_norm_unique"),
+        ]
+        indexes = [models.Index(fields=["is_active", "name", "id"], name="event_category_active_name_idx")]
+
+    def clean(self):
+        self.normalized_name = normalize_catalogue_name(self.name)
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
 
 
 class EventTag(models.Model):
+    objects = EventTaxonomyManager()
     name = models.CharField(max_length=80)
     slug = models.SlugField(max_length=100, unique=True)
+    description = models.TextField(blank=True)
+    normalized_name = models.CharField(max_length=80, editable=False)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(condition=~Q(normalized_name=""), name="event_tag_normalized_name_nonempty"),
+            models.UniqueConstraint(fields=["normalized_name"], name="event_tag_norm_unique"),
+        ]
+        indexes = [models.Index(fields=["is_active", "name", "id"], name="event_tag_active_name_idx")]
+
+    def clean(self):
+        self.normalized_name = normalize_catalogue_name(self.name)
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self.is_active = False
+        self.save(update_fields=["is_active", "updated_at"])
 
 
 class Venue(models.Model):

@@ -214,10 +214,14 @@ The current API routes are:
 When directory query parameters are supplied, `GET /api/v1/events/` returns
 the standard `{count, next, previous, results}` pagination envelope. Supported
 parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
-`category`, `series`, `from_date`, `to_date`, `ordering` (`name`, `-name`,
-`start_at`, `-start_at`, `updated_at`, `-updated_at`), `page` and `page_size`
-(maximum 100). A request without query parameters retains the legacy list
-array contract for existing non-directory callers.
+`category` (repeatable), `tag`/`tags` (repeatable), `series`, `from_date`,
+`to_date`, `ordering` (`name`, `-name`, `start_at`, `-start_at`, `updated_at`,
+`-updated_at`), `page` and `page_size` (maximum 100). Category IDs are ORed
+within the category group, tag IDs are ORed within the tag group, and the two
+groups are ANDed. Tag joins are distinct before pagination. Event Series uses
+the same category/tag filters and paginated contract. A request without query
+parameters retains the legacy list array contract for existing non-directory
+callers.
 
 | Method | Route | Source capability or boundary |
 | --- | --- | --- |
@@ -258,9 +262,90 @@ array contract for existing non-directory callers.
 
 There are no Events public, Community, or Mobile routes. Taxonomy and venue
 models are registered in Django Admin and capabilities are seeded; the CRM API
-now exposes active lookup/create routes for taxonomy and venues. Excluded-
-occurrence management remains a service/Admin concern rather than a completed
-CRM API workflow.
+exposes active lookup, management, impact and activity routes for Event
+classification and venues. Excluded-occurrence management remains a
+service/Admin concern rather than a completed CRM API workflow.
+
+### Event categories and tags
+
+**Status: Implemented in API source; runtime and automated validation remain
+unverified.** The CRM session API exposes Event categories and tags as active
+lookup resources with independent management capabilities. The legacy combined
+`EVENTS_TAXONOMY_MANAGE` capability remains accepted for compatibility.
+
+| Method | Route | Authorization |
+| --- | --- | --- |
+| `GET` | `/api/v1/event-categories/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-categories/` | `EVENTS_CATEGORY_MANAGE` or legacy combined capability |
+| `GET` / `PATCH` | `/api/v1/event-categories/{id}/` | `EVENTS_READ` for active reads; category or legacy combined capability for unrestricted read/update |
+| `POST` | `/api/v1/event-categories/{id}/lifecycle/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-categories/{id}/impact/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-categories/{id}/activity/` | Category or legacy combined capability |
+| `GET` | `/api/v1/event-tags/` | `EVENTS_READ` |
+| `POST` | `/api/v1/event-tags/` | `EVENTS_TAG_MANAGE` or legacy combined capability |
+| `GET` / `PATCH` | `/api/v1/event-tags/{id}/` | `EVENTS_READ` for active reads; tag or legacy combined capability for unrestricted read/update |
+| `POST` | `/api/v1/event-tags/{id}/lifecycle/` | Tag or legacy combined capability |
+| `GET` | `/api/v1/event-tags/{id}/impact/` | Tag or legacy combined capability |
+| `GET` | `/api/v1/event-tags/{id}/activity/` | Tag or legacy combined capability |
+
+GET responses contain active rows only by default. Management callers may use
+`is_active=true|false|all` (or the `active` alias), `search`/`q`, and the
+allowlisted `ordering` values; inactive/all states require the independent
+category/tag management capability (or the legacy combined capability).
+Explicit `page` and `page_size` return the standard pagination envelope.
+Category and tag rows return `id`, `name`, `slug`, `description`, and
+`is_active`; `id` and `is_active` are read-only in mutation serializers.
+Category and tag names have backend-maintained normalized values and unique
+database constraints; slugs are also unique. Create and update operations
+normalize names/slugs, reject empty normalized names, and convert uniqueness
+integrity failures to field validation errors. Taxonomy creation, update and
+lifecycle changes are performed by the backend service and record immutable
+audit events. Authorization failures write a safe denial audit event without
+exposing request secrets.
+
+PATCH requests accept the writable taxonomy fields plus command metadata where
+required: `reason`, `confirm`, `expected_updated_at`, and `impact_token`.
+Lifecycle requests require `action` set to `deactivate` or `reactivate` and
+use the same confirmation/freshness fields. Deactivation is non-destructive;
+existing Event and Event Series references remain preserved, while inactive
+rows are excluded from ordinary lookup and cannot be newly assigned.
+
+Impact responses expose only authorized aggregate counts for referenced Events,
+active Events, Event Series and active Series, together with the current
+`updated_at` and a state-bound `impact_token`. Impact-sensitive rename and
+lifecycle mutations require a reason, explicit confirmation, a matching
+`expected_updated_at` and, when references exist, the matching impact token.
+Activity responses are limited to the latest 100 taxonomy audit rows and redact
+impact tokens and internal audit metadata.
+
+Event create and update requests accept one nullable category ID and a list of
+tag IDs. The service resolves only active taxonomy rows, so unknown or inactive
+IDs cannot be used for new or updated event classification. Event Series has
+the same fields; Series create/update and future-series updates resolve active
+category/tag IDs, and generated/future Events retain the Series classification
+according to the existing Series update rules.
+
+### Taxonomy migration ordering and safeguards
+
+The additive taxonomy foundation migration is
+`events.0011_event_taxonomy_foundation`, after `events.0010_catalogue_initialization_audit`
+and `audit.0032_alter_auditevent_action`. It backfills normalized names before
+adding non-empty checks, uniqueness constraints and active/name indexes. A
+duplicate normalized name raises a migration error before the constraints are
+created; the migration does not silently rename or reactivate existing rows.
+It then idempotently seeds five categories—Networking, Workshop, Seminar,
+Social and Training—and five tags—Featured, Online, Members only, Free and
+Beginner friendly—without deleting unrelated rows, and records one provenance-
+identified initialization audit event.
+
+The independent capability seed is
+`staff_access.0016_event_taxonomy_capabilities`, after
+`staff_access.0015_events_catalogue_capabilities`. It creates or re-enables
+`EVENTS_CATEGORY_MANAGE` and `EVENTS_TAG_MANAGE` and enables them for the
+`CRM_ADMIN` default. The existing combined taxonomy capability is retained as
+a compatibility grant. Both independent codes are included in the backend
+effective-access disclosure allowlist and the current CRM source registry.
+Clients must not infer grants from missing codes.
 
 ## Workflow coverage
 
@@ -635,26 +720,30 @@ CRM API authority or make Django staff/superuser status an operational CRM role.
 
 Events schema changes are represented by `0001_initial`,
 `0002_eventcategory_eventmedia_eventpublicationschedule_and_more`,
-`0003_eventdeletionevidence_eventseriesexcludedoccurrence`, and the current
-committed `0004_eventmedia_series_one_active_cover`. The capability seed is
-`staff_access.0013_events_capabilities`; earlier references to
-`0008_events_capabilities` were incorrect. Migration application and
-operational rollback have not been verified and remain subject to the normal
-migration approval gate.
+`0003_eventdeletionevidence_eventseriesexcludedoccurrence`, the committed
+`0004_eventmedia_series_one_active_cover`, and the current additive
+`0011_event_taxonomy_foundation`. The taxonomy migration depends on
+`events.0010_catalogue_initialization_audit` and `audit.0032_alter_auditevent_action`;
+the independent capability seed `staff_access.0016_event_taxonomy_capabilities`
+depends on `staff_access.0015_events_catalogue_capabilities`. The earlier
+reference to `staff_access.0008_events_capabilities` was incorrect. Migration
+application and operational rollback have not been executed for this change
+and remain subject to the normal migration approval gate.
 
 The prerequisite API baseline is represented by the current committed API source;
-the current working tree contains the documented uncommitted implementation changes. No migration, operational database,
-automated test suite, dependency installation, commit, or deployment was
-performed for the current changes.
+the current working tree contains the documented uncommitted implementation
+changes. No migration, operational database, automated test suite, dependency
+installation, commit, or deployment was performed for the current changes.
 
 ## Deferred or incomplete work
 
 HYBRID format, registration/ticketing, Stripe, attendance, networking, push
 notifications, live Eventbrite synchronization, video transcoding, resumable
 uploads, signed consumer media delivery, excluded-occurrence HTTP management,
-full CRM taxonomy/venue editor screens, and Community/Mobile integration remain
-deferred or incomplete. Series update and future-occurrence application are
-implemented in the API; focused endpoint and concurrency evidence remains.
+and Community/Mobile integration remain deferred or incomplete. Event
+taxonomy management, Event create/update classification, and Series
+classification/future-occurrence application are implemented in source;
+focused endpoint, migration and concurrency evidence remains unverified.
 Django Admin lifecycle and deletion override
 actions are implemented at source level; their end-to-end parity remains an
 evidence gap rather than an unimplemented workflow. See [Events V1 verification

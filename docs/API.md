@@ -298,8 +298,16 @@ baseline and working-tree review limitations.
 | `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event Series |
-| `GET` / `POST` | `/api/v1/event-categories/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
-| `GET` / `POST` | `/api/v1/event-tags/` | `EVENTS_READ` / `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `POST` | `/api/v1/event-categories/` | GET: `EVENTS_READ`; POST: `EVENTS_CATEGORY_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-categories/{id}/` | GET: `EVENTS_READ` for active rows or category management; PATCH: category management |
+| `POST` | `/api/v1/event-categories/{id}/lifecycle/` | Category management; reason/confirmation and freshness/impact guards where required |
+| `GET` | `/api/v1/event-categories/{id}/impact/` | Category management; authorized aggregate impact only |
+| `GET` | `/api/v1/event-categories/{id}/activity/` | Category management; redacted taxonomy activity |
+| `GET` / `POST` | `/api/v1/event-tags/` | GET: `EVENTS_READ`; POST: `EVENTS_TAG_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |
+| `GET` / `PATCH` | `/api/v1/event-tags/{id}/` | GET: `EVENTS_READ` for active rows or tag management; PATCH: tag management |
+| `POST` | `/api/v1/event-tags/{id}/lifecycle/` | Tag management; reason/confirmation and freshness/impact guards where required |
+| `GET` | `/api/v1/event-tags/{id}/impact/` | Tag management; authorized aggregate impact only |
+| `GET` | `/api/v1/event-tags/{id}/activity/` | Tag management; redacted taxonomy activity |
 | `GET` / `POST` | `/api/v1/venues/` | `EVENTS_READ` / `EVENTS_VENUE_MANAGE` |
 | `GET` | `/api/v1/events/{id}/location/navigation/` | `EVENTS_READ`; snapshot-based HTTPS Google Maps destination |
 | `GET` | `/api/v1/events/{id}/location/freshness/` | `EVENTS_READ` plus `EVENTS_LOCATION_SNAPSHOT_REFRESH`; protected difference indicator |
@@ -1045,7 +1053,8 @@ Successful response:
   "capability_codes": [
     "EVENTS_ARCHIVE", "EVENTS_CANCEL", "EVENTS_CREATE", "EVENTS_DELETE",
     "EVENTS_EDIT", "EVENTS_PUBLISH", "EVENTS_READ", "EVENTS_RESTORE",
-    "EVENTS_SERIES_MANAGE", "EVENTS_TAXONOMY_MANAGE", "EVENTS_MEDIA_MANAGE",
+    "EVENTS_SERIES_MANAGE", "EVENTS_TAXONOMY_MANAGE", "EVENTS_CATEGORY_MANAGE",
+    "EVENTS_TAG_MANAGE", "EVENTS_MEDIA_MANAGE",
     "EVENTS_ONLINE_ACCESS_READ", "EVENTS_VENUE_ARCHIVE", "EVENTS_VENUE_CONTACT_MANAGE",
     "EVENTS_VENUE_CONTACT_READ", "EVENTS_VENUE_MANAGE", "EVENTS_VENUE_OPERATIONS_MANAGE",
     "EVENTS_VENUE_OPERATIONS_READ", "EVENTS_VENUE_RESTORE", "EVENTS_LOCATION_RESTRICTED_MANAGE",
@@ -1057,7 +1066,7 @@ Successful response:
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 31 capability codes; the CRM disclosure allowlist contains 30 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The two catalogue-management capabilities are disclosed only after the coordinated CRM compatibility release.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 33 capability codes; the CRM disclosure allowlist contains 32 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The independent Event category/tag management capabilities are included in the API allowlist; CRM clients must add them to their strict disclosure registries before an API deployment can return those grants to them.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.

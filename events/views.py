@@ -21,9 +21,9 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
-    recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
+    event_taxonomy_impact, recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 
@@ -39,6 +39,81 @@ class EventsBaseView:
 def permitted(user, capability, request):
     from staff_access.permissions import user_has_capability
     return user_has_capability(user, capability, request=request)
+
+
+def _taxonomy_capability(model):
+    if model is EventCategory:
+        return CapabilityDefinition.EVENTS_CATEGORY_MANAGE
+    if model is EventTag:
+        return CapabilityDefinition.EVENTS_TAG_MANAGE
+    raise ValueError("Unsupported event taxonomy model.")
+
+
+def _taxonomy_allowed(user, model, request):
+    """Allow the new least-privilege capability and the legacy combined grant."""
+    return any(
+        permitted(user, capability, request)
+        for capability in (_taxonomy_capability(model), CapabilityDefinition.EVENTS_TAXONOMY_MANAGE)
+    )
+
+
+def _taxonomy_denial(request, operation):
+    try:
+        from audit.services import record_audit_event
+
+        record_audit_event(
+            action=AuditEvent.Action.CATALOGUE_AUTHORIZATION_DENIED,
+            actor_user=request.user if getattr(request.user, "is_authenticated", False) else None,
+            entity_type="EventTaxonomyAuthorization",
+            entity_id=None,
+            metadata={"operation": operation, "outcome": "DENIED"},
+        )
+    except Exception:
+        logger.exception("Failed to persist event taxonomy authorization denial audit event.")
+    return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
+
+
+def _positive_query_ids(params, *names):
+    """Read repeated positive integer filters without silently widening scope."""
+    named_values = []
+    for name in names:
+        named_values.extend((name, raw) for raw in params.getlist(name))
+    result = []
+    for name, raw in named_values:
+        for value in str(raw).split(","):
+            value = value.strip()
+            try:
+                identifier = int(value)
+            except (TypeError, ValueError):
+                identifier = 0
+            if identifier <= 0:
+                raise serializers.ValidationError({name: "Use one or more positive integer IDs."})
+            if identifier not in result:
+                result.append(identifier)
+    return result
+
+
+def _apply_event_taxonomy_filters(queryset, params):
+    """Apply OR-within-group and AND-between-group event taxonomy filters."""
+    category_ids = _positive_query_ids(params, "category", "categories")
+    tag_ids = _positive_query_ids(params, "tag", "tags")
+    if category_ids:
+        queryset = queryset.filter(category_id__in=category_ids)
+    if tag_ids:
+        queryset = queryset.filter(tags__id__in=tag_ids).distinct()
+    return queryset
+
+
+def _safe_taxonomy_activity_value(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_taxonomy_activity_value(item)
+            for key, item in value.items()
+            if key != "impact_token"
+        }
+    if isinstance(value, list):
+        return [_safe_taxonomy_activity_value(item) for item in value]
+    return value
 
 
 def _create_media_from_request(*, request, owner):
@@ -109,8 +184,7 @@ class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
             value = params.get(field)
             if value:
                 queryset = queryset.filter(**{field: value})
-        if params.get("category"):
-            queryset = queryset.filter(category_id=params["category"])
+        queryset = _apply_event_taxonomy_filters(queryset, params)
         if params.get("series"):
             queryset = queryset.filter(series_id=params["series"])
         if params.get("from_date"):
@@ -600,10 +674,19 @@ class EventSeriesMediaPreviewView(EventMediaPreviewView):
 
 class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
     queryset = EventSeries.objects.all(); serializer_class = EventSeriesSerializer
+    class Pagination(PageNumberPagination):
+        page_size = 25
+        page_size_query_param = "page_size"
+        max_page_size = 100
+
+    pagination_class = Pagination
+
     def list(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request): return Response({"detail": "You do not have the required capability."}, status=403)
         return super().list(request, *args, **kwargs)
-    def get_queryset(self): return super().get_queryset() if permitted(self.request.user, CapabilityDefinition.EVENTS_READ, self.request) else self.queryset.none()
+    def get_queryset(self):
+        queryset = super().get_queryset() if permitted(self.request.user, CapabilityDefinition.EVENTS_READ, self.request) else self.queryset.none()
+        return _apply_event_taxonomy_filters(queryset, self.request.query_params)
     def perform_create(self, serializer):
         if not permitted(self.request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, self.request): self.permission_denied(self.request)
         self._created_series = create_event_series(actor=self.request.user, request=self.request, **serializer.validated_data)
@@ -636,17 +719,200 @@ class EventSeriesFutureUpdateView(EventsBaseView, APIView):
 
 class EventTaxonomyView(EventsBaseView, APIView):
     model = EventCategory; serializer_class = EventCategorySerializer; capability = CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
+
+    def _management_allowed(self, request):
+        if self.model in (EventCategory, EventTag):
+            return _taxonomy_allowed(request.user, self.model, request)
+        return permitted(request.user, self.capability, request)
+
     def get(self, request):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request): return Response({"detail": "You do not have the required capability."}, status=403)
-        return Response(self.serializer_class(self.model.objects.filter(is_active=True), many=True).data)
+        has_read = permitted(request.user, CapabilityDefinition.EVENTS_READ, request)
+        has_management = self._management_allowed(request)
+        if not has_read and not has_management:
+            if self.model in (EventCategory, EventTag):
+                return _taxonomy_denial(request, "taxonomy_list")
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        params = request.query_params
+        state = params.get("is_active", params.get("active"))
+        if state is None:
+            queryset = self.model.objects.filter(is_active=True)
+        else:
+            normalized_state = state.strip().lower()
+            if normalized_state in {"true", "1", "yes", "active"}:
+                queryset = self.model.objects.filter(is_active=True)
+            elif normalized_state in {"false", "0", "no", "inactive"}:
+                if not has_management:
+                    return _taxonomy_denial(request, "taxonomy_list_inactive")
+                queryset = self.model.objects.filter(is_active=False)
+            elif normalized_state in {"all", "any"}:
+                if not has_management:
+                    return _taxonomy_denial(request, "taxonomy_list_all")
+                queryset = self.model.objects.all()
+            else:
+                raise serializers.ValidationError({"is_active": "Use true, false, or all."})
+
+        search = params.get("search", params.get("q", "")).strip()
+        if search:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(slug__icontains=search)
+                | Q(description__icontains=search)
+            )
+        ordering = params.get("ordering", "name")
+        allowed_ordering = {
+            "name", "-name", "slug", "-slug", "description", "-description",
+            "is_active", "-is_active", "created_at", "-created_at", "updated_at", "-updated_at",
+        }
+        queryset = queryset.order_by(ordering if ordering in allowed_ordering else "name", "id")
+        if "page" in params or "page_size" in params:
+            paginator = PageNumberPagination()
+            paginator.page_size = 25
+            paginator.page_size_query_param = "page_size"
+            paginator.max_page_size = 100
+            page = paginator.paginate_queryset(queryset, request, view=self)
+            return paginator.get_paginated_response(self.serializer_class(page, many=True).data)
+        return Response(self.serializer_class(queryset, many=True).data)
     def post(self, request):
-        if not permitted(request.user, self.capability, request): return Response({"detail": "You do not have the required capability."}, status=403)
+        if not self._management_allowed(request):
+            if self.model in (EventCategory, EventTag):
+                return _taxonomy_denial(request, "taxonomy_create")
+            return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = self.serializer_class(data=request.data); serializer.is_valid(raise_exception=True)
-        return Response(self.serializer_class(create_event_taxonomy(model=self.model, actor=request.user, **serializer.validated_data)).data, status=201)
+        try:
+            instance = create_event_taxonomy(model=self.model, actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.serializer_class(instance).data, status=201)
 
 
 class EventTagView(EventTaxonomyView):
     model = EventTag; serializer_class = EventTagSerializer
+
+
+class EventTaxonomyDetailView(EventsBaseView, APIView):
+    model = EventCategory
+    serializer_class = EventCategorySerializer
+
+    def _get(self, request, pk):
+        queryset = self.model.objects.all()
+        if not _taxonomy_allowed(request.user, self.model, request):
+            queryset = queryset.filter(is_active=True)
+        return get_object_or_404(queryset, pk=pk)
+
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request) and not _taxonomy_allowed(request.user, self.model, request):
+            return _taxonomy_denial(request, "taxonomy_detail")
+        return Response(self.serializer_class(self._get(request, pk)).data)
+
+    def patch(self, request, pk):
+        if not _taxonomy_allowed(request.user, self.model, request):
+            return _taxonomy_denial(request, "taxonomy_update")
+        instance = self._get(request, pk)
+        payload = dict(request.data)
+        command_fields = {"reason", "confirm", "expected_updated_at", "impact_token"}
+        metadata = {key: payload.pop(key) for key in list(payload) if key in command_fields}
+        serializer = self.serializer_class(instance, data=payload, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = update_event_taxonomy(
+                instance=instance,
+                actor=request.user,
+                request=request,
+                **metadata,
+                **serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.serializer_class(result).data)
+
+
+class EventTagDetailView(EventTaxonomyDetailView):
+    model = EventTag
+    serializer_class = EventTagSerializer
+
+
+class EventTaxonomyLifecycleView(EventsBaseView, APIView):
+    model = EventCategory
+    serializer_class = EventCategorySerializer
+
+    def post(self, request, pk):
+        if not _taxonomy_allowed(request.user, self.model, request):
+            return _taxonomy_denial(request, "taxonomy_lifecycle")
+        command = EventTaxonomyMutationSerializer(data=request.data)
+        command.is_valid(raise_exception=True)
+        action = command.validated_data.pop("action", None)
+        if action not in {"deactivate", "reactivate"}:
+            raise serializers.ValidationError({"action": "Use deactivate or reactivate."})
+        instance = get_object_or_404(self.model, pk=pk)
+        try:
+            result = update_event_taxonomy(
+                instance=instance,
+                actor=request.user,
+                request=request,
+                is_active=action == "reactivate",
+                **command.validated_data,
+            )
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.serializer_class(result).data)
+
+
+class EventTagLifecycleView(EventTaxonomyLifecycleView):
+    model = EventTag
+    serializer_class = EventTagSerializer
+
+
+class EventTaxonomyImpactView(EventsBaseView, APIView):
+    model = EventCategory
+
+    def get(self, request, pk):
+        if not _taxonomy_allowed(request.user, self.model, request):
+            return _taxonomy_denial(request, "taxonomy_impact")
+        instance = get_object_or_404(self.model, pk=pk)
+        return Response({
+            "taxonomy_type": self.model.__name__,
+            "id": instance.pk,
+            "updated_at": instance.updated_at,
+            "impact": event_taxonomy_impact(instance),
+        })
+
+
+class EventTagImpactView(EventTaxonomyImpactView):
+    model = EventTag
+
+
+class EventTaxonomyActivityView(EventsBaseView, APIView):
+    model = EventCategory
+
+    def get(self, request, pk):
+        if not _taxonomy_allowed(request.user, self.model, request):
+            return _taxonomy_denial(request, "taxonomy_activity")
+        get_object_or_404(self.model, pk=pk)
+        rows = AuditEvent.objects.filter(
+            entity_type=self.model.__name__,
+            entity_id=str(pk),
+            action__startswith="CATALOGUE_",
+        ).order_by("-occurred_at", "-id")[:100]
+        return Response([{
+            "id": row.id,
+            "action": row.action,
+            "occurred_at": row.occurred_at,
+            "actor_id": row.actor_user_id,
+            "provenance_source": row.provenance_source,
+            "changes": {str(key): {"changed": True} for key in (row.changes or {})},
+            "metadata": _safe_taxonomy_activity_value({
+                key: row.metadata[key]
+                for key in ("operation", "outcome", "reason_provided", "impact")
+                if key in (row.metadata or {})
+            }),
+        } for row in rows])
+
+
+class EventTagActivityView(EventTaxonomyActivityView):
+    model = EventTag
 
 
 class VenueView(EventTaxonomyView):

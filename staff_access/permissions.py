@@ -40,6 +40,8 @@ CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST = frozenset({
     CapabilityDefinition.EVENTS_VENUE_RESTORE,
     CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
     CapabilityDefinition.EVENTS_TAXONOMY_MANAGE,
+    CapabilityDefinition.EVENTS_CATEGORY_MANAGE,
+    CapabilityDefinition.EVENTS_TAG_MANAGE,
     CapabilityDefinition.EVENTS_PUBLISH,
     CapabilityDefinition.EVENTS_CANCEL,
     CapabilityDefinition.EVENTS_ARCHIVE,

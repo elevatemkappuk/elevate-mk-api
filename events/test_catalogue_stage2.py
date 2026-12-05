@@ -34,8 +34,8 @@ class CatalogueStage2ContractTests(SimpleTestCase):
             self.assertIn("require_any", source, operation)
 
     def test_capability_registry_and_disclosure_counts(self):
-        self.assertEqual(len(CapabilityDefinition.CANONICAL_CAPABILITIES), 31)
-        self.assertEqual(len(CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST), 30)
+        self.assertEqual(len(CapabilityDefinition.CANONICAL_CAPABILITIES), 33)
+        self.assertEqual(len(CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST), 32)
         self.assertIn(CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)
         self.assertIn(CapabilityDefinition.EVENTS_LAYOUT_CATALOGUE_MANAGE, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)
         self.assertNotIn(CapabilityDefinition.PERSON_RESTRICTED_ACCESS, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)

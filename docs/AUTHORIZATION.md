@@ -285,10 +285,11 @@ The original capability-foundation baseline contained six capability codes:
 
 The historical capability-and-audit foundation contains those six baseline capabilities plus
 `LEGAL_HOLD_ADMIN`. The current source catalogue additionally contains the Events capability
-definitions introduced by `staff_access.0013_events_capabilities` and
-`staff_access.0014_events_venue_location_capabilities`. The current source therefore defines
-31 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
-30 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+definitions introduced by `staff_access.0013_events_capabilities`,
+`staff_access.0014_events_venue_location_capabilities`, and
+`staff_access.0016_event_taxonomy_capabilities`. The current source therefore defines
+33 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+32 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
 disclosed through `GET /api/v1/staff/access/me/`.
 
 Migration `staff_access.0008_legal_hold_admin` advances the
@@ -325,8 +326,10 @@ role-based permission class; capability endpoint enforcement remains deferred.
 
 ### Current catalogue status
 
-**Implemented in source:** the 31 current `CapabilityDefinition` codes and the
-30-code CRM disclosure allowlist described above. `EVENTS_FACILITY_CATALOGUE_MANAGE`
+**Implemented in source:** the 33 current `CapabilityDefinition` codes and the
+32-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
+`EVENTS_TAG_MANAGE` are independent Event taxonomy management capabilities;
+`EVENTS_TAXONOMY_MANAGE` remains a compatibility grant. `EVENTS_FACILITY_CATALOGUE_MANAGE`
 and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
 `CRM_ADMIN` by `staff_access.0015_events_catalogue_capabilities`, and evaluated
 at request time for individual grants, restrictions and revocation.

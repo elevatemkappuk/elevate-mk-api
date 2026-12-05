@@ -17,12 +17,31 @@ class EventCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = EventCategory
         fields = ["id", "name", "slug", "description", "is_active"]
+        read_only_fields = ["id", "is_active"]
 
 
 class EventTagSerializer(serializers.ModelSerializer):
     class Meta:
         model = EventTag
-        fields = ["id", "name", "slug", "is_active"]
+        fields = ["id", "name", "slug", "description", "is_active"]
+        read_only_fields = ["id", "is_active"]
+
+
+class EventTaxonomyMutationSerializer(serializers.Serializer):
+    """Command metadata shared by taxonomy PATCH and lifecycle endpoints."""
+
+    reason = serializers.CharField(max_length=4000, required=False, allow_blank=False)
+    confirm = serializers.BooleanField(required=False, default=False)
+    expected_updated_at = serializers.DateTimeField(required=False, allow_null=True)
+    impact_token = serializers.CharField(max_length=128, required=False, allow_blank=False)
+    action = serializers.ChoiceField(choices=["deactivate", "reactivate"], required=False)
+
+    def to_internal_value(self, data):
+        writable = {name for name, field in self.fields.items() if not field.read_only}
+        unknown = set(data) - writable
+        if unknown:
+            raise serializers.ValidationError({name: "This field is not writable." for name in sorted(unknown)})
+        return super().to_internal_value(data)
 
 
 class VenueSerializer(serializers.ModelSerializer):
@@ -151,8 +170,12 @@ class EventSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
         if attrs.get("category") is not None and not attrs["category"].is_active:
             raise serializers.ValidationError({"category": "Only active categories may be assigned."})
-        if any(not tag.is_active for tag in attrs.get("tags", [])):
-            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        tags = attrs.get("tags")
+        if tags is not None:
+            if len(tags) != len({tag.pk for tag in tags}):
+                raise serializers.ValidationError({"tags": "Each tag may be selected only once."})
+            if any(not tag.is_active for tag in tags):
+                raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
         return attrs
 
     def to_representation(self, instance):
@@ -221,8 +244,12 @@ class EventSeriesSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"rolling_horizon_days": "Rolling horizons must be between 1 and 366 days."})
         if attrs.get("category") is not None and not attrs["category"].is_active:
             raise serializers.ValidationError({"category": "Only active categories may be assigned."})
-        if any(not tag.is_active for tag in attrs.get("tags", [])):
-            raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
+        tags = attrs.get("tags")
+        if tags is not None:
+            if len(tags) != len({tag.pk for tag in tags}):
+                raise serializers.ValidationError({"tags": "Each tag may be selected only once."})
+            if any(not tag.is_active for tag in tags):
+                raise serializers.ValidationError({"tags": "Only active tags may be assigned."})
         return attrs
 
     def to_representation(self, instance):
