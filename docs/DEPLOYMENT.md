@@ -139,7 +139,41 @@ dedicated `elevate-mk-api-staging` IAM identity. Credentials belong only in
 Railway secret configuration and must never be committed or exposed to the
 Angular frontend. Server-side Django-to-S3 access does not require bucket CORS.
 The Events browser binary loader fetches signed S3 URLs directly and requires
-the separately reviewed bucket CORS configuration below.
+the separately reviewed bucket CORS configuration below. Venue and Space
+photograph previews use native `<img crossorigin="use-credentials">` requests
+to authenticated API `/preview/` endpoints. Those endpoints stream the object
+through Django with `FileResponse`, set `Cache-Control: private, no-store` and
+`Referrer-Policy: no-referrer`, and do not send the browser directly to S3.
+Image display requires the exact CRM origin to be allowed by the API's existing
+credentialed CORS configuration. This is not a new API contract and does not
+change S3 bucket CORS. The existing bucket CORS rule remains relevant to
+JavaScript binary retrieval such as Event/Event Series PDF.js preview.
+
+### Venue/Space credentialed image CORS
+
+The CRM image request includes the API session cookie. The API must return
+`Access-Control-Allow-Origin` for the exact requesting CRM origin and
+`Access-Control-Allow-Credentials: true` for the browser to expose and render
+the image. The existing `CORS_ALLOWED_ORIGINS` setting is the exact-origin
+allowlist, and `CORS_ALLOW_CREDENTIALS` is already enabled in API settings;
+these settings are not a new API contract. Keep the API CORS allowlist distinct
+from S3 bucket CORS and the CRM `MEDIA_STORAGE_ORIGINS` allowlist. No S3 CORS
+change is required for the API-streamed image path.
+
+**Synthetic Chrome evidence supplied for this stage — Verified:** from the
+exact allowlisted localhost CRM origin, the cross-port `<img
+crossorigin="use-credentials">` request carried the HttpOnly API session
+cookie and rendered. From an unlisted synthetic origin, the request may still
+be sent, but Chrome blocked rendering and reported `naturalWidth` 0. This does
+not verify deployment cookie behavior.
+
+**Staging acceptance gate — Unverified:** the CRM is served from
+`https://elevate-mk-crm-staging.up.railway.app` and the API origin is
+`https://crm-api.staging.elevatemk.org`. These are cross-site origins. Verify
+that the exact CRM origin is present in the staging API CORS allowlist, that
+credentialed CORS succeeds, and that the browser sends the API's session cookie
+under current third-party-cookie policies. Until an authenticated staging
+browser run confirms the image renders, this remains an acceptance gate.
 
 ### Events protected media browser CORS
 
