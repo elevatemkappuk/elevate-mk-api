@@ -3,9 +3,16 @@
 Status: **Implemented / source-inspected; not accepted as fully verified.**
 This document records the committed reference and the approved source implementation.
 Prerequisite hardening is recorded below as source-inspected and
-runtime-unverified until the deferred test and migration gates are completed.
+runtime-unverified until the operational migration and runtime gates are completed.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
+
+The final supplied API and CRM suites passed **1,735/1,735** and **795/795**.
+Earlier
+section-specific statements that tests were unexecuted are historical snapshots;
+they do not override the final suite result. Operational migrations, live runtime
+authorization, browser/UAT, storage CORS and deployment remain separate
+unverified gates.
 
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
@@ -27,11 +34,13 @@ source.
   snapshots remain historical values when a Venue is later edited.
 - `events.location_contract.LocationSource` defines the persisted,
   compatibility-safe vocabulary `ONLINE`, `REUSABLE_VENUE`,
-  `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED`. Persistence and structured
-  one-off location fields now persist as a server-managed foundation.
+  `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED`. `location_source` and the
+  controlled `location_details` editor payload are accepted through the
+  existing service validation; `venue_snapshot` remains server-managed.
 - Event and EventSeries add an optional protected VenueSpace relation and
-  server-managed location source/details fields; `location_name`, Venue IDs,
-  and historical snapshots remain compatible.
+  controlled location source/details fields; `location_name`, Venue IDs, and
+  historical snapshots remain compatible. Location details are allowlisted in
+  responses, with restricted arrival instructions capability-gated.
 - Venue remains the aggregate root. VenueSpace is optional and independently
   stores subdivision identity, lifecycle, and capacity. Layouts, hire rates,
   facilities, contacts, and photo metadata are independently maintained and
@@ -51,7 +60,8 @@ source.
 ### Venue catalogue foundation
 
 **Implemented / applied and verified on the authorized local development database;
-automated tests were not executed.**
+the final supplied API suite passed 1,735/1,735.** Operational migration and
+runtime verification remain separate acceptance gates.
 The Events bounded context now contains protected `FacilityCategory` and
 `LayoutType` catalogues. Facility definitions use normalized backend-owned
 name keys and optional category relationships. Layout capacity assignments use
@@ -166,17 +176,24 @@ uses CRM session authentication with capability checks on every request.
 
 ## Event and EventSeries location integration
 
-**Implemented / source-inspected; automated tests and runtime verification are
-unexecuted.** Event and EventSeries now accept the four approved location
-sources through the existing JSON persistence fields. Reusable Venue and
-optional Space assignments are validated and locked transactionally; one-off
-structured locations remain non-reusable and default a missing country to GB.
+**Implemented / source-inspected; final supplied API and CRM suites passed
+1,735/1,735 and 795/795.** Runtime authorization, browser/UAT, operational
+migration and deployment verification remain unverified. Event and EventSeries
+accept the four approved location sources through the existing JSON persistence
+fields. Reusable Venue and optional Space assignments are validated and locked
+transactionally; one-off structured locations remain non-reusable and default a
+missing country to GB.
 
 New assignments capture schema-versioned server snapshots. Unrelated edits and
-unchanged Venue/Space identifiers preserve existing snapshots. Snapshot
+unchanged Venue/Space identifiers preserve existing snapshots; the CRM omits an
+empty location-details override for reusable assignments, so unrelated edits do
+not clear existing snapshot or override data. Snapshot
 projections exclude operational, contact, rate, facility, photo, website,
 storage, and signed-URL data; restricted arrival information is capability
-gated. Explicit snapshot preview/apply and selected-record bulk refresh require
+gated. Existing restricted arrival instructions are preserved when an update
+omits them without restricted-location manage capability; only an authorized
+restricted-location manager can explicitly clear or replace that field. Explicit
+snapshot preview/apply and selected-record bulk refresh require
 refresh capability, management authorization, confirmation, reason, revision
 validation, and transactional audit metadata.
 
@@ -333,9 +350,12 @@ and `audit.0032_alter_auditevent_action`. It backfills normalized names before
 adding non-empty checks, uniqueness constraints and active/name indexes. A
 duplicate normalized name raises a migration error before the constraints are
 created; the migration does not silently rename or reactivate existing rows.
-It then idempotently seeds five categories—Networking, Workshop, Seminar,
-Social and Training—and five tags—Featured, Online, Members only, Free and
-Beginner friendly—without deleting unrelated rows, and records one provenance-
+It then idempotently seeds ten categories—Celebrations, Community events,
+Conferences, Exhibitions, Networking, Seminars, Social events, Webinars and
+Workshops—and fifteen tags—Business growth, Career development, Community,
+Digital skills, Entrepreneurship, Finance, Health and wellbeing, Innovation,
+Investment, Leadership, Marketing, Mentoring, Personal development,
+Professional development and Technology—without deleting unrelated rows, and records one provenance-
 identified initialization audit event.
 
 The independent capability seed is
@@ -345,7 +365,13 @@ The independent capability seed is
 `CRM_ADMIN` default. The existing combined taxonomy capability is retained as
 a compatibility grant. Both independent codes are included in the backend
 effective-access disclosure allowlist and the current CRM source registry.
-Clients must not infer grants from missing codes.
+Clients must not infer grants from missing codes. Deployment must introduce the
+CRM capability-registry/parser support before an API rollout can disclose the
+independent codes to deployed clients; during a rolling deployment, retain the
+combined capability compatibility behavior until all supported CRM clients are
+compatible. Apply the API migrations in dependency order before enabling the
+corresponding API workflows: audit `0032`, Events `0010` then `0011`, and staff
+access `0015` then `0016`.
 
 ## Workflow coverage
 
@@ -659,8 +685,11 @@ apply. Bulk refresh locks and previews every selected record before any write,
 so a failed target aborts the complete operation.
 
 Events use the existing Django CRM session boundary. Mobile JWTs are not an
-authentication path for these routes. The `0013_events_capabilities` data
-migration seeds the event capability catalog and role defaults:
+authentication path for these routes. The Event capability catalog and role
+defaults are additive across the capability migrations: `0013_events_capabilities`
+introduces the initial Event capabilities, `0014` and `0015` add venue/location
+and catalogue capabilities, and `0016_event_taxonomy_capabilities` adds the
+independent category/tag management capabilities. The resulting defaults are:
 
 - `CRM_VIEWER`: `EVENTS_READ`;
 - `CRM_MANAGER`: read/create/edit/series/media/venue/online-access;
@@ -730,10 +759,12 @@ reference to `staff_access.0008_events_capabilities` was incorrect. Migration
 application and operational rollback have not been executed for this change
 and remain subject to the normal migration approval gate.
 
-The prerequisite API baseline is represented by the current committed API source;
-the current working tree contains the documented uncommitted implementation
-changes. No migration, operational database, automated test suite, dependency
-installation, commit, or deployment was performed for the current changes.
+The last committed API source reference is `47eb1ea`; the current working tree
+contains additional API and test-source changes beyond that commit. Final
+supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
+diff validation also passing for the reviewed changes. Operational migration,
+live runtime, browser, and deployment verification are not established by those
+results and remain unverified.
 
 ## Deferred or incomplete work
 
@@ -780,7 +811,7 @@ service-enforced.
 
 The current Event and Event Series location contract supports `ONLINE`,
 `REUSABLE_VENUE`, `ONE_OFF_STRUCTURED`, and `LEGACY_UNSTRUCTURED` sources,
-optional Venue Spaces, server-managed snapshots, navigation, freshness,
+optional Venue Spaces, controlled source/details inputs, server-managed snapshots, navigation, freshness,
 controlled preview/apply refresh, atomic bulk refresh, future-series updates,
 recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
 never client-writable; response projection remains capability-aware and legacy

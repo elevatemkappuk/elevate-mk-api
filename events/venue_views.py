@@ -24,7 +24,7 @@ from events.venue_serializers import (
     VenueSpaceHireRateSerializer, VenueSpaceLayoutCapacitySerializer, VenueSpaceSerializer,
 )
 from events.venue_services import (
-    assign_facility, create_space, create_venue, location_dependencies,
+    VenueDependencyValidationError, assign_facility, create_space, create_venue, location_dependencies,
     normalized_duplicate_candidates, remove_space_layout, remove_venue_layout, save_contact, save_facility_definition,
     save_space_rate, save_venue_rate, transition_space, transition_venue,
     update_space, update_venue, upsert_space_layout, upsert_venue_layout,
@@ -59,7 +59,10 @@ class VenueBaseView(APIView):
         return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
 
     def validation_error(self, exc):
-        return Response(getattr(exc, "message_dict", {"detail": exc.messages}), status=status.HTTP_400_BAD_REQUEST)
+        detail = dict(getattr(exc, "message_dict", {"detail": exc.messages}))
+        if isinstance(exc, VenueDependencyValidationError):
+            detail["dependencies"] = exc.dependencies
+        return Response(detail, status=status.HTTP_400_BAD_REQUEST)
 
 
 def _audit_response(entity_type, entity_id, *, limit=100):

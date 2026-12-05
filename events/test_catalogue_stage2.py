@@ -71,7 +71,8 @@ class CatalogueStage2ContractTests(SimpleTestCase):
     def test_lifecycle_forwards_impact_metadata_and_initialization_activity_has_explicit_gate(self):
         lifecycle_source = getsource(CatalogueLifecycleView.post)
         activity_source = getsource(CatalogueActivityView.get)
-        self.assertIn("impact_token", lifecycle_source)
+        self.assertIn("CatalogueMutationSerializer", lifecycle_source)
+        self.assertIn("**metadata", lifecycle_source)
         self.assertIn('entity_type == "EventsCatalogue"', activity_source)
         self.assertIn("LAYOUT_MUTATION_CAPABILITY", activity_source)
 
@@ -79,20 +80,20 @@ class CatalogueStage2ContractTests(SimpleTestCase):
 class CatalogueStage2BSerializerTests(TestCase):
     def test_facility_category_accepts_public_uuid_and_can_be_cleared(self):
         category = FacilityCategory.objects.create(name="Stage2B Technology")
-        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(category.public_id)})
+        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Stage2B Projector", "category": str(category.public_id)})
         self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertEqual(serializer.validated_data["category"], category)
 
-        clear_serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": None})
+        clear_serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Stage2B Projector clear", "category": None})
         self.assertTrue(clear_serializer.is_valid(), clear_serializer.errors)
         self.assertIsNone(clear_serializer.validated_data["category"])
 
     def test_facility_category_rejects_unknown_or_inactive_public_uuid(self):
-        unknown = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(uuid4())})
+        unknown = FacilityDefinitionCatalogueSerializer(data={"name": "Stage2B Projector unknown", "category": str(uuid4())})
         self.assertFalse(unknown.is_valid())
 
         category = FacilityCategory.objects.create(name="Stage2B Inactive", is_active=False)
-        inactive = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "category": str(category.public_id)})
+        inactive = FacilityDefinitionCatalogueSerializer(data={"name": "Stage2B Projector inactive", "category": str(category.public_id)})
         self.assertFalse(inactive.is_valid())
 
     def test_unrelated_patch_preserves_existing_inactive_category(self):
@@ -105,12 +106,12 @@ class CatalogueStage2BSerializerTests(TestCase):
     def test_workflow_metadata_is_not_treated_as_catalogue_fields(self):
         from events.catalogue_views import _split_command_data
 
-        fields, metadata = _split_command_data({"name": "Projector", "impact_token": "token", "confirm": True, "reason": "review"})
-        self.assertEqual(fields, {"name": "Projector"})
+        fields, metadata = _split_command_data({"name": "Stage2B Projector metadata", "impact_token": "token", "confirm": True, "reason": "review"})
+        self.assertEqual(fields, {"name": "Stage2B Projector metadata"})
         self.assertEqual(metadata["impact_token"], "token")
 
     def test_unknown_catalogue_fields_are_rejected(self):
-        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Projector", "unexpected": "value"})
+        serializer = FacilityDefinitionCatalogueSerializer(data={"name": "Stage2B Projector unknown field", "unexpected": "value"})
         self.assertFalse(serializer.is_valid())
 
 
@@ -120,7 +121,7 @@ class CatalogueStage2ServiceTests(TestCase):
 
     def test_category_deactivation_does_not_deactivate_facilities(self):
         category = FacilityCategory.objects.create(name="Stage2 Technology")
-        facility = FacilityDefinition.objects.create(name="Projector", slug="projector-stage2", category=category)
+        facility = FacilityDefinition.objects.create(name="Stage2 Technology Projector", slug="projector-stage2", category=category)
         category.is_active = False
         category.save(update_fields=["is_active", "updated_at"])
         facility.refresh_from_db()
@@ -129,7 +130,7 @@ class CatalogueStage2ServiceTests(TestCase):
 
     def test_bulk_assignment_is_atomic_when_one_item_is_invalid(self):
         venue = Venue.objects.create(name="Hall")
-        active = FacilityDefinition.objects.create(name="Projector", slug="projector-bulk")
+        active = FacilityDefinition.objects.create(name="Stage2 Bulk Projector", slug="projector-bulk")
         inactive = FacilityDefinition.objects.create(name="Closed facility", slug="closed-facility", is_active=False)
 
         with self.assertRaises(ValidationError):
@@ -144,7 +145,7 @@ class CatalogueStage2ServiceTests(TestCase):
 
     def test_bulk_assignment_of_new_facilities_does_not_require_confirmation_reason(self):
         venue = Venue.objects.create(name="Routine assignment venue")
-        facility = FacilityDefinition.objects.create(name="Projector", slug="projector-routine")
+        facility = FacilityDefinition.objects.create(name="Stage2 Routine Projector", slug="projector-routine")
         impact = bulk_facility_impact(owner=venue, facility_ids=[facility.pk])
 
         result = bulk_assign_facilities(

@@ -1,5 +1,5 @@
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -28,6 +28,14 @@ VENUE_OPERATIONAL_FIELDS = {"parking", "accessibility_information", "internal_no
 SPACE_OPERATIONAL_FIELDS = {"arrival_instructions", "accessibility_information", "internal_notes"}
 VENUE_RESTRICTED_FIELDS = {"restricted_arrival_instructions"}
 SPACE_RESTRICTED_FIELDS = {"restricted_arrival_instructions"}
+
+
+class VenueDependencyValidationError(ValidationError):
+    """Lifecycle conflict carrying the safe dependency projection for API views."""
+
+    def __init__(self, message, dependencies):
+        self.dependencies = dependencies
+        super().__init__({"action": message})
 
 
 def _trusted_admin_request(request):
@@ -268,7 +276,7 @@ def transition_venue(*, venue, actor, action, reason, confirm, request=None):
     elif action == "archive":
         deps = location_dependencies(venue=locked)
         if deps["upcoming_event_count"] or deps["active_series_count"]:
-            raise ValidationError({"action": "Venue has unresolved upcoming dependencies.", "dependencies": deps})
+            raise VenueDependencyValidationError("Venue has unresolved upcoming dependencies.", deps)
         locked.lifecycle_state = VenueLifecycleState.ARCHIVED
     elif action == "restore":
         if locked.lifecycle_state != VenueLifecycleState.ARCHIVED:
@@ -303,7 +311,7 @@ def transition_space(*, space, actor, action, reason, confirm, request=None):
     elif action == "archive":
         deps = location_dependencies(space=locked)
         if deps["upcoming_event_count"] or deps["active_series_count"]:
-            raise ValidationError({"action": "Space has unresolved upcoming dependencies.", "dependencies": deps})
+            raise VenueDependencyValidationError("Space has unresolved upcoming dependencies.", deps)
         locked.lifecycle_state = VenueLifecycleState.ARCHIVED
     elif action == "restore":
         if locked.lifecycle_state != VenueLifecycleState.ARCHIVED:
@@ -422,6 +430,11 @@ def _validate_rate(values):
         raise ValidationError({"currency_code": "Currency code must be an ISO 4217 alphabetic code."})
     basis = values.get("charging_basis", VenueHireRate.ChargingBasis.FIXED)
     amount = values.get("amount")
+    if amount is not None:
+        try:
+            amount = Decimal(str(amount))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError({"amount": "Amount must be a valid decimal."}) from exc
     if basis == VenueHireRate.ChargingBasis.QUOTE_REQUIRED and amount is not None:
         raise ValidationError({"amount": "Quotation-required rates must not have an amount."})
     if basis == VenueHireRate.ChargingBasis.FREE and amount != Decimal("0"):

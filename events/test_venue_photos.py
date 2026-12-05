@@ -28,6 +28,23 @@ def image_upload(fmt="PNG", name="venue.png", content_type="image/png", size=(32
 
 
 class VenuePhotoValidationSpecifications(SimpleTestCase):
+    def test_capability_denial_is_logged_without_storage_details(self):
+        from events.photo_views import VenuePhotoBaseView
+
+        request = SimpleNamespace(user=SimpleNamespace(pk=17))
+        with self.assertLogs("events.photo_views", level="WARNING") as captured:
+            response = VenuePhotoBaseView().deny(
+                request,
+                operation="venue_photo_delete_denied",
+                venue_pk=22,
+                photo_id=31,
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("venue_photo_delete_denied", captured.output[0])
+        self.assertNotIn("storage", captured.output[0].lower())
+        self.assertNotIn("filename", captured.output[0].lower())
+
     def test_actual_image_format_is_used_instead_of_client_mime(self):
         uploaded = image_upload(fmt="PNG", content_type="image/jpeg")
         prepared, mime_type, extension, width, height, _ = _prepare_image(uploaded)
@@ -77,14 +94,14 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         cls.space_inactive = VenueSpacePhoto.objects.create(space=cls.space, storage_object_key="private/space-secret.jpg", original_filename="space-secret.jpg", mime_type="image/jpeg", display_order=0, is_active=False)
         VenuePhoto.objects.create(venue=cls.other_venue, storage_object_key="private/other.jpg", mime_type="image/jpeg", display_order=0)
 
-    def client(self):
+    def authenticated_client(self):
         client = APIClient()
         response = client.post("/api/v1/auth/login/", {"email": self.user.email, "password": self.password}, format="json")
         self.assertEqual(response.status_code, 200)
         return client
 
     def test_default_active_filter_and_explicit_filters_are_owner_scoped_and_safe(self):
-        client = self.client()
+        client = self.authenticated_client()
         base = f"/api/v1/venues/{self.venue.pk}/photos/"
         self.assertEqual([row["id"] for row in client.get(base).json()], [self.active.pk])
         self.assertEqual([row["id"] for row in client.get(f"{base}?status=inactive").json()], [self.inactive.pk])
@@ -93,7 +110,7 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         self.assertTrue(all("storage_object_key" not in row and "original_filename" not in row for row in all_rows))
 
     def test_space_filter_and_invalid_filter(self):
-        client = self.client()
+        client = self.authenticated_client()
         base = f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/"
         self.assertEqual([row["id"] for row in client.get(f"{base}?status=inactive").json()], [self.space_inactive.pk])
         response = client.get(f"{base}?status=removed")
@@ -104,7 +121,7 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
     def test_venue_upload_forwards_file_as_uploaded_file(self, create_photo):
         create_photo.return_value = self.active
         upload = image_upload()
-        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload, "is_cover": "true"}, format="multipart")
+        response = self.authenticated_client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload, "is_cover": "true"}, format="multipart")
 
         self.assertEqual(response.status_code, 201)
         forwarded = create_photo.call_args.kwargs["uploaded_file"]
@@ -116,7 +133,7 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
     def test_space_upload_forwards_file_as_uploaded_file(self, create_photo):
         create_photo.return_value = self.space_inactive
         upload = image_upload(name="space.png")
-        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/", {"file": upload}, format="multipart")
+        response = self.authenticated_client().post(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/", {"file": upload}, format="multipart")
 
         self.assertEqual(response.status_code, 201)
         forwarded = create_photo.call_args.kwargs["uploaded_file"]
@@ -124,14 +141,14 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         self.assertEqual(forwarded.size, upload.size)
 
     def test_missing_upload_returns_validation_error_instead_of_server_error(self):
-        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {}, format="multipart")
+        response = self.authenticated_client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {}, format="multipart")
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("file", response.json())
 
     def test_invalid_image_returns_validation_error_instead_of_server_error(self):
         upload = SimpleUploadedFile("not-an-image.jpg", b"not an image", content_type="image/jpeg")
-        response = self.client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload}, format="multipart")
+        response = self.authenticated_client().post(f"/api/v1/venues/{self.venue.pk}/photos/", {"file": upload}, format="multipart")
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("file", response.json())
@@ -140,7 +157,7 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
     def test_venue_replacement_forwards_file_as_uploaded_file(self, update_photo):
         update_photo.return_value = self.active
         upload = image_upload(name="replacement.png")
-        response = self.client().patch(f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/", {"file": upload}, format="multipart")
+        response = self.authenticated_client().patch(f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/", {"file": upload}, format="multipart")
 
         self.assertEqual(response.status_code, 200)
         forwarded = update_photo.call_args.kwargs["uploaded_file"]
@@ -151,7 +168,7 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
     def test_space_replacement_forwards_file_as_uploaded_file(self, update_photo):
         update_photo.return_value = self.space_inactive
         upload = image_upload(name="space-replacement.png")
-        response = self.client().patch(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/{self.space_inactive.pk}/", {"file": upload}, format="multipart")
+        response = self.authenticated_client().patch(f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/{self.space_inactive.pk}/", {"file": upload}, format="multipart")
 
         self.assertEqual(response.status_code, 200)
         forwarded = update_photo.call_args.kwargs["uploaded_file"]
@@ -164,17 +181,24 @@ class VenuePhotoOrderingSpecifications(TransactionTestCase):
 
     password = "venue-photo-ordering-pass"
 
-    @classmethod
-    def setUpTestData(cls):
+    def setUp(self):
         actor = test_actor()
-        cls.user = get_user_model().objects.create_user(
+        self.capability = patch("events.photo_services.user_has_capability", return_value=True)
+        self.capability.start()
+        self.addCleanup(self.capability.stop)
+        for code, name in StaffRole.CANONICAL_ROLES:
+            StaffRole.objects.get_or_create(
+                code=code,
+                defaults={"name": name, "family": StaffRole.CRM_ROLE_FAMILY, "is_active": True},
+            )
+        self.user = get_user_model().objects.create_user(
             email="venue-photo-ordering@example.invalid",
-            password=cls.password,
+            password=self.password,
             person_first_name="Venue",
             person_last_name="Photo Manager",
             person_record_type=Person.RecordType.STAFF,
         )
-        StaffRoleAssignment.objects.assign_role(user=cls.user, role=StaffRole.CRM_MANAGER, assigned_by=actor)
+        StaffRoleAssignment.objects.assign_role(user=self.user, role=StaffRole.CRM_MANAGER, assigned_by=actor)
 
     def _create_gallery(self, *, owner_type, owner):
         return create_photo(

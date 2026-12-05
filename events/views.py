@@ -1,7 +1,7 @@
 import logging
 import re
 
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect
@@ -210,7 +210,14 @@ class EventListCreateView(EventsBaseView, generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_CREATE, request): return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = self.get_serializer(data=request.data, context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(create_event(actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data, status=201)
+        try:
+            event = create_event(actor=request.user, request=request, **serializer.validated_data)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.get_serializer(event, context={"request": request}).data, status=201)
 
 
 class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
@@ -221,7 +228,14 @@ class EventDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request): return Response({"detail": "You do not have the required capability."}, status=403)
         obj = self.get_object(); serializer = self.get_serializer(obj, data=request.data, partial=kwargs.pop("partial", False), context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(update_event(event=obj, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
+        try:
+            event = update_event(event=obj, actor=request.user, request=request, **serializer.validated_data)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.get_serializer(event, context={"request": request}).data)
 
 
 class EventLocationNavigationView(EventsBaseView, APIView):
@@ -552,7 +566,9 @@ class EventMediaDetailView(EventsBaseView, APIView):
         )
         return Response(EventMediaSerializer(media).data)
     def delete(self, request, pk, media_id):
-        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
+        if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event media delete denied: status=403 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
+            return Response({"detail": "You do not have the required capability."}, status=403)
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user); return Response(status=204)
 
 
@@ -667,6 +683,7 @@ class EventSeriesMediaDetailView(EventsBaseView, APIView):
 
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
+            logger.warning("Event Series media delete denied: status=403 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             return Response({"detail": "You do not have the required capability."}, status=403)
         remove_media(media=get_object_or_404(EventMedia, pk=media_id, series_id=pk), actor=request.user)
         return Response(status=204)
@@ -696,7 +713,14 @@ class EventSeriesListCreateView(EventsBaseView, generics.ListCreateAPIView):
         if not permitted(self.request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, self.request): self.permission_denied(self.request)
         self._created_series = create_event_series(actor=self.request.user, request=self.request, **serializer.validated_data)
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data, context={"request": request}); serializer.is_valid(raise_exception=True); self.perform_create(serializer)
+        serializer = self.get_serializer(data=request.data, context={"request": request}); serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
         return Response(self.get_serializer(self._created_series, context={"request": request}).data, status=201)
 
 
@@ -708,7 +732,14 @@ class EventSeriesDetailView(EventsBaseView, generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         if not permitted(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request): return Response({"detail": "You do not have the required capability."}, status=403)
         serializer = self.get_serializer(self.get_object(), data=request.data, partial=kwargs.pop("partial", False), context={"request": request}); serializer.is_valid(raise_exception=True)
-        return Response(self.get_serializer(update_event_series(series=serializer.instance, actor=request.user, request=request, **serializer.validated_data), context={"request": request}).data)
+        try:
+            series = update_event_series(series=serializer.instance, actor=request.user, request=request, **serializer.validated_data)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(self.get_serializer(series, context={"request": request}).data)
 
 
 class EventSeriesFutureUpdateView(EventsBaseView, APIView):

@@ -50,7 +50,7 @@ class FacilityCategoryCatalogueSerializer(StrictInputSerializerMixin, serializer
 
 
 class FacilityDefinitionCatalogueSerializer(StrictInputSerializerMixin, serializers.ModelSerializer):
-    category = FacilityCategoryPublicIdField()
+    category = FacilityCategoryPublicIdField(allow_null=True, required=False)
     category_public_id = serializers.UUIDField(source="category.public_id", read_only=True, allow_null=True)
 
     class Meta:

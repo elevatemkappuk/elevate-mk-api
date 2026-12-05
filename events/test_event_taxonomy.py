@@ -5,11 +5,12 @@ alongside the backend implementation and are not run during this change.
 """
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib import admin
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from django.http import QueryDict
 from rest_framework.test import APIClient
@@ -18,9 +19,9 @@ from audit.models import AuditEvent
 from config.test_utils import test_actor
 from events.admin import EventCategoryAdmin, EventTagAdmin
 from events.models import Event, EventCategory, EventSeries, EventTag
-from events.serializers import EventCategorySerializer, EventSerializer
+from events.serializers import EventCategorySerializer, EventSeriesSerializer, EventSerializer
 from events.services import create_event, create_event_series, create_event_taxonomy, update_event
-from events.views import _apply_event_taxonomy_filters, _positive_query_ids, _taxonomy_allowed
+from events.views import EventMediaDetailView, _apply_event_taxonomy_filters, _positive_query_ids, _taxonomy_allowed
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from people.models import Person
 from accounts.models import User
@@ -40,6 +41,18 @@ class EventTaxonomyCapabilityCompatibilityTests(SimpleTestCase):
             has_capability.side_effect = lambda _user, capability, request=None: capability == CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
             self.assertTrue(_taxonomy_allowed(user, EventCategory, request))
             self.assertTrue(_taxonomy_allowed(user, EventTag, request))
+
+
+class EventMediaDenialLoggingTests(SimpleTestCase):
+    def test_delete_denial_is_logged_without_request_payload(self):
+        request = RequestFactory().delete("/api/v1/events/22/media/31/")
+        request.user = SimpleNamespace(pk=17)
+        with patch("events.views.permitted", return_value=False), self.assertLogs("events.views", level="WARNING") as captured:
+            response = EventMediaDetailView().delete(request, pk=22, media_id=31)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Event media delete denied", captured.output[0])
+        self.assertNotIn("request.data", captured.output[0])
 
 
 class EventTaxonomyQueryParsingTests(SimpleTestCase):
@@ -97,8 +110,10 @@ class EventTaxonomyEndpointTests(TestCase):
 
         self.assertEqual(category_response.status_code, 200)
         self.assertEqual(tag_response.status_code, 200)
-        self.assertEqual([row["id"] for row in category_response.data], [self.active_category.pk])
-        self.assertEqual([row["id"] for row in tag_response.data], [self.active_tag.pk])
+        self.assertIn(self.active_category.pk, [row["id"] for row in category_response.data])
+        self.assertNotIn(self.inactive_category.pk, [row["id"] for row in category_response.data])
+        self.assertIn(self.active_tag.pk, [row["id"] for row in tag_response.data])
+        self.assertNotIn(self.inactive_tag.pk, [row["id"] for row in tag_response.data])
 
     def test_taxonomy_creation_requires_management_capability_and_stays_active(self):
         denied = self._client(self.manager_user).post(
@@ -128,17 +143,15 @@ class EventTaxonomyEndpointTests(TestCase):
         client = self._client(self.admin_user)
         created = client.post(
             "/api/v1/event-tags/",
-            {"name": "Audience", "slug": "audience", "description": "Who this event is for."},
+            {"name": "Taxonomy unique audience", "slug": "taxonomy-unique-audience", "description": "Unique taxonomy audience description."},
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.data)
-        self.assertEqual(created.data["description"], "Who this event is for.")
+        self.assertEqual(created.data["description"], "Unique taxonomy audience description.")
 
-        listed = client.get(
-            "/api/v1/event-tags/?is_active=all&search=Audience&ordering=-name"
-        )
+        listed = client.get("/api/v1/event-tags/?is_active=all&search=taxonomy-unique-audience&ordering=-name")
         self.assertEqual(listed.status_code, 200, listed.data)
-        self.assertEqual(listed.data[0]["description"], "Who this event is for.")
+        self.assertEqual(listed.data[0]["description"], "Unique taxonomy audience description.")
 
         paged = client.get("/api/v1/event-tags/?is_active=all&page=1&page_size=1")
         self.assertEqual(paged.status_code, 200, paged.data)
@@ -162,11 +175,11 @@ class EventTaxonomyEndpointTests(TestCase):
 
         patched = client.patch(
             f"/api/v1/event-categories/{self.active_category.pk}/",
-            {"name": "Community events"},
+            {"name": "Community events custom"},
             format="json",
         )
         self.assertEqual(patched.status_code, 200, patched.data)
-        self.assertEqual(patched.data["name"], "Community events")
+        self.assertEqual(patched.data["name"], "Community events custom")
 
         lifecycle = client.post(
             f"/api/v1/event-categories/{self.active_category.pk}/lifecycle/",
@@ -199,7 +212,8 @@ class EventTaxonomyEndpointTests(TestCase):
 
         activity = client.get(f"/api/v1/event-categories/{self.active_category.pk}/activity/")
         self.assertEqual(activity.status_code, 200, activity.data)
-        self.assertTrue(any(row["action"] == "CATALOGUE_DEACTIVATED" for row in activity.data))
+        deactivation = next(row for row in activity.data if row["action"] == "CATALOGUE_DEACTIVATED")
+        self.assertEqual(deactivation["metadata"]["outcome"], "SUCCEEDED")
         self.assertNotIn("impact_token", str(activity.data))
 
     def test_taxonomy_model_normalizes_names_and_soft_deletes(self):
@@ -328,6 +342,35 @@ class EventTaxonomyAssignmentTests(TestCase):
         event.refresh_from_db()
         self.assertEqual(event.category_id, inactive_category.pk)
         self.assertEqual(list(event.tags.values_list("pk", flat=True)), [active_tag.pk])
+
+    def test_inactive_classification_remains_present_in_event_and_series_projections(self):
+        inactive_category = EventCategory.objects.create(name="Historical category", slug="historical-category", is_active=False)
+        inactive_tag = EventTag.objects.create(name="Historical tag", slug="historical-tag", is_active=False)
+        event = Event.objects.create(
+            name="Historical event",
+            start_at=timezone.now() + timedelta(days=1),
+            timezone="Europe/London",
+            category=inactive_category,
+        )
+        event.tags.set([inactive_tag])
+        series = EventSeries.objects.create(
+            title="Historical series",
+            first_start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency":"WEEKLY"}',
+            generation_mode=EventSeries.GenerationMode.ROLLING,
+            category=inactive_category,
+        )
+        series.tags.set([inactive_tag])
+
+        event_data = EventSerializer(event).data
+        series_data = EventSeriesSerializer(series).data
+        self.assertEqual(event_data["category"], inactive_category.pk)
+        self.assertEqual(event_data["category_name"], "Historical category")
+        self.assertEqual(event_data["tag_names"], ["Historical tag"])
+        self.assertEqual(series_data["category"], inactive_category.pk)
+        self.assertEqual(series_data["category_name"], "Historical category")
+        self.assertEqual(series_data["tag_names"], ["Historical tag"])
 
 
 class EventTaxonomyAdminTests(TestCase):

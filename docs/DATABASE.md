@@ -1,6 +1,6 @@
 # Elevate MK Database
 Status: Living Documentation
-Last Updated: 2026-12-04
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the Elevate-owned database/domain structures currently implemented in the Django API codebase.
@@ -410,8 +410,8 @@ The current Events app contains these models:
 - `VenueHireRate` and `VenueSpaceHireRate`: independently maintained rates with currency, unit, charging basis (`FIXED`, `STARTING_FROM`, `FREE`, or `QUOTE_REQUIRED`), optional amount, conditions, and VAT notes; protected ownership and unique owner/name/unit tuples apply. Currency codes are normalized to uppercase and validated against the application-owned ISO 4217 alphabetic registry in `events/currency.py`, based on the ISO 4217 Maintenance Agency (SIX Group) code list. `GBP` remains the default; the registry requires review when the standard is amended.
 - `FacilityDefinition`, `VenueFacility`, and `VenueSpaceFacility`: reusable facility definitions and independent Venue/Space assignments with protected references and unique owner/facility pairs. Facility definitions retain their existing primary keys and now use an optional protected `FacilityCategory` relationship plus a backend-normalized name key.
 - `VenueContact`, `VenuePhoto`, and `VenueSpacePhoto`: parent-owned contacts and storage-object photo metadata with protected ownership. Venue and Space photos support at most one active cover each. Photo upload/replacement/delivery is documented in the current API contract.
-- `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, server-managed location source/details foundation, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
-- `Event`: retains `location_name`, `venue`, and `venue_snapshot`; adds nullable protected `venue_space`, server-managed `location_source`, and server-managed `location_details`. Compatibility readers add safe space name/source information without exposing protected location details.
+- `EventSeries`: reusable occurrence definition with category/tags/venue, optional protected `venue_space`, controlled `location_source`/`location_details` editor fields, server-managed historical snapshots, recurrence JSON, timezone, finite or rolling generation bounds, format, visibility, and actor/timestamps. Generated Events copy the series location foundation while preserving historical snapshots.
+- `Event`: retains `location_name`, `venue`, and server-managed `venue_snapshot`; adds nullable protected `venue_space`, controlled `location_source`, and validated `location_details`. Compatibility readers and serializers expose only allowlisted general details; restricted arrival instructions remain capability-gated.
 - `EventSeriesExcludedOccurrence`: series-owned excluded occurrence key and optional reason; unique per `(series, occurrence_key)`.
 - `EventMedia`: media owned by exactly one Event or EventSeries, optionally linked to a protected source-media row for occurrence copies. It stores upload or external-video metadata, presentation/access fields, and uploader/timestamps.
 - `EventDeletionEvidence`: durable deletion evidence containing unique Event public ID, name, actor reference, confirmation text, eligibility data, and deletion time; it retains a snapshot rather than a foreign key to the deleted Event.
@@ -532,7 +532,7 @@ The current model declarations are **source-inspected**. Existing records, compa
 
 - Schema changes are additive: they create the new Venue/Space domain tables and add nullable Event/Series location fields, so existing rows remain valid.
 - Existing `Venue.is_active`, Event/Series `venue`, `location_name`, and `venue_snapshot` values are preserved. The data operation only maps the compatibility boolean to the new lifecycle state; it does not archive, delete, refresh, or rewrite snapshots.
-- `location_details` is editable only by server-side code and is intentionally absent from current serializers. Contacts, restricted arrival instructions, internal notes, rates, facilities, and photo metadata are not exposed through ordinary Events responses.
+- `location_source` and `location_details` accept only the controlled editor vocabulary through the existing location service validation. `venue_snapshot` remains server-managed and client writes are rejected. Responses project allowlisted general details; restricted arrival instructions, contacts, internal notes, rates, facilities, and photo metadata are not exposed without their applicable capability.
 - Venue and Space deletion is blocked at model and existing Admin boundaries; related objects use protected foreign keys. Event deletion behavior is unchanged.
 
 ### Prerequisite database impact

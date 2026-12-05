@@ -8,8 +8,8 @@ gaps. No test suite or scanner was executed for this documentation update.
 
 ### Source and implementation review
 
-- API Events implementation baseline: commit `cd7da29`.
-- CRM Events implementation baseline: commit `3882104` (including the earlier
+- Historical API Events implementation baseline: commit `cd7da29`.
+- Historical CRM Events implementation baseline: commit `3882104` (including the earlier
   Events commits `e156bbb` and `b39cb3f`).
 - API source reviewed: `audit/models.py`, `events/models.py`,
   `events/serializers.py`, `events/views.py`, `events/services.py`,
@@ -19,24 +19,39 @@ gaps. No test suite or scanner was executed for this documentation update.
 - CRM source reviewed: `src/app/core/events/`, `src/app/features/events/`,
   `src/app/app.routes.ts`, `src/app/core/auth/staff-access.service.ts`,
   `src/app/core/auth/staff-access.types.ts`, and the CRM shell navigation.
-- The committed references are API `cd7da29` and CRM `3882104`. Both worktrees
-  currently contain uncommitted Events changes. The API working tree modifies
-  models, serializers, services, and routing source. The CRM working tree
-  modifies Event pages, adds the `/event-series` route, and contains untracked
-  series page components. These working-tree changes are source observations
-  only and are not accepted baselines.
+- Current source references are API `47eb1ea` and CRM `fb8a383`. The API current
+  source includes `events.0011_event_taxonomy_foundation`,
+  `staff_access.0016_event_taxonomy_capabilities`, the taxonomy routes/services,
+  and the latest taxonomy parser/validation tests. The CRM current source includes
+  the committed Event, Series, taxonomy, navigation and shell changes through
+  `fb8a383`. These are source-inspected implementation references, not runtime
+  acceptance evidence.
 
 ### Recorded lightweight validation
 
-The previous implementation handoff records the following commands as executed on 30
-November 2026. This documentation review did not rerun them:
+The previous implementation handoff records the following commands as executed on
+30 November 2026. The broader API evidence register also records a 2026-12-03
+1,624-test run. These are historical results; this documentation review did not
+rerun them and both predate the current API/CRM HEADs:
 
 - `.venv\Scripts\python.exe manage.py check` — passed.
 - `.venv\Scripts\python.exe manage.py makemigrations --check --dry-run --verbosity 1` — passed with no model drift.
 - CRM `npm run build` — passed with existing CSS budget warnings.
 
-Full suites, browser UAT, operational migrations, and deployment remain
-outside this documentation pass.
+The supplied API and CRM suites are recorded below. Browser UAT, operational
+migrations, live runtime authorization, and deployment remain unverified.
+
+### H1-H4 evidence reconciliation
+
+The current source implements the reviewed H1-H4 Events/API/CRM changes, including
+taxonomy endpoints and capability compatibility, but the repositories do not
+define an H1-H4 acceptance-to-test matrix. Final supplied evidence reports API
+**1,735/1,735** and CRM **795/795** tests, with TypeScript, Angular build and
+diff validation passing; CSS budget warnings remain. This establishes supplied
+validation for the reviewed source scope. Operational migration application,
+live runtime authorization, browser/UAT, and deployment verification remain
+**Unverified**. The earlier API failure/error and CRM `spawn EPERM`/partial-suite
+results are retained as superseded historical evidence.
 
 ## Test implementation status
 
@@ -85,23 +100,28 @@ Still required before acceptance:
 - CRM route/component rendering, capability-dependent navigation, API error
   recovery, and cross-repository contract checks.
 
-Django and Angular test suites remain unexecuted under the workspace’s deferred
-test policy. No OWASP scanner was run and no runtime/browser or staging UAT was
-performed.
+The final supplied API and CRM suites passed **1,735/1,735** and **795/795**;
+TypeScript, Angular build and diff validation also passed, with CSS budget
+warnings remaining. No OWASP scanner was run, and operational migration,
+runtime authorization, browser/UAT, or staging/deployment verification was
+performed for this documentation update.
 
 ## Review findings and blockers
 
 | Severity | Finding | Status and follow-up |
 | --- | --- | --- |
-| High | Current API working tree changes Events routing | The committed route reference remains `cd7da29`, but current HTTP behavior cannot be accepted or runtime-verified until the API owner reconciles and validates the routing changes |
-| High | Current CRM working tree changes Event pages and adds untracked series components/routes | The committed CRM reference remains `3882104`; current series/detail behavior is unverified and the working tree is not an accepted build baseline |
-| Medium | Capability seed is `staff_access.0013_events_capabilities`; prior documentation named `0008` | Corrected in `EVENTS.md`; no remaining documentation discrepancy |
+| Superseded | Historical API working-tree routing finding | Current API source is committed at `47eb1ea`; current routing still lacks post-commit runtime verification |
+| Superseded | Historical CRM working-tree/series finding | Current CRM source is committed at `fb8a383`; final supplied validation later passed 795/795 with TypeScript, Angular build and diff checks passing; browser/runtime evidence remains outstanding |
+| Superseded | Historical capability-seed reference | `0013` remains the initial Events capability seed; `0016_event_taxonomy_capabilities` adds the independent category/tag capabilities. Migration ordering and compatibility are documented in `EVENTS.md`. |
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
+| Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; final supplied validation later passed 1,735/1,735 |
+| Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; final supplied validation later passed 795/795 with build and diff checks passing |
 
-The remaining Medium findings are not documentation polish; they require
-implementation review and targeted verification before acceptance.
+The remaining findings require targeted verification before acceptance; the
+historical working-tree findings above are retained for traceability and are
+superseded by the current committed source references.
 
 ## Access-control checklist status
 

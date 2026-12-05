@@ -3,7 +3,7 @@ import calendar
 import hashlib
 import json
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from html import escape
 from html.parser import HTMLParser
@@ -21,7 +21,7 @@ from django.utils.text import slugify
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from audit.models import LegalHold
-from events.catalogue_services import _audit, _impact_token, _trusted_admin, _version_matches, require_reason
+from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -104,7 +104,7 @@ def _audit(*, action, event, actor, changes=None):
 
 
 def _location_source(values, current=None):
-    if "location_source" in values:
+    if "location_source" in values and values["location_source"] not in (None, ""):
         return values["location_source"]
     if values.get("format", getattr(current, "format", None)) == Event.Format.ONLINE:
         return LocationSource.ONLINE
@@ -118,7 +118,11 @@ def _location_source(values, current=None):
 
 
 def _validate_location_details(details, *, actor, request=None, source):
-    details = dict(details or {})
+    if details in (None, ""):
+        details = {}
+    if not isinstance(details, dict):
+        raise ValidationError({"location_details": "Location details must be an object."})
+    details = dict(details)
     unknown = set(details) - STRUCTURED_LOCATION_FIELDS
     if unknown:
         raise ValidationError({field: "Unsupported location detail." for field in sorted(unknown)})
@@ -136,12 +140,28 @@ def _validate_location_details(details, *, actor, request=None, source):
             raise ValidationError({"country_code": "Country code must be a two-letter ISO code."})
         details["country_code"] = country
     latitude, longitude = details.get("latitude"), details.get("longitude")
+    for field in ("latitude", "longitude"):
+        if field not in details:
+            continue
+        value = details[field]
+        if value is None or (isinstance(value, str) and not value.strip()):
+            details[field] = None
+    latitude, longitude = details.get("latitude"), details.get("longitude")
     if (latitude is None) != (longitude is None):
         raise ValidationError({"latitude": "Latitude and longitude must be supplied together."})
-    if latitude is not None and not Decimal("-90") <= Decimal(str(latitude)) <= Decimal("90"):
-        raise ValidationError({"latitude": "Latitude must be between -90 and 90."})
-    if longitude is not None and not Decimal("-180") <= Decimal(str(longitude)) <= Decimal("180"):
-        raise ValidationError({"longitude": "Longitude must be between -180 and 180."})
+    for field, lower, upper, label in (
+        ("latitude", Decimal("-90"), Decimal("90"), "Latitude"),
+        ("longitude", Decimal("-180"), Decimal("180"), "Longitude"),
+    ):
+        value = details.get(field)
+        if value is None:
+            continue
+        try:
+            coordinate = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError({field: f"{label} must be a valid decimal."}) from exc
+        if not coordinate.is_finite() or not lower <= coordinate <= upper:
+            raise ValidationError({field: f"{label} must be between {lower} and {upper}."})
     return details
 
 
@@ -191,7 +211,42 @@ def _prepare_location(values, *, current=None, actor, request=None, assignment_c
         raise ValidationError({"location_source": "Physical Events cannot use the ONLINE location source."})
     venue = values.get("venue", getattr(current, "venue", None))
     space = values.get("venue_space", getattr(current, "venue_space", None))
-    details = _validate_location_details(values.get("location_details", getattr(current, "location_details", {})), actor=actor, request=request, source=source)
+    if "location_details" in values:
+        submitted_details = values["location_details"]
+    elif current is not None and source != getattr(current, "location_source", None):
+        # A source transition must not carry structured details from the
+        # previous source into the new source's validation. Omitted details
+        # still mean unchanged when the source itself is unchanged.
+        submitted_details = {}
+    else:
+        submitted_details = getattr(current, "location_details", {})
+    if source == LocationSource.ONLINE and "location_details" not in values:
+        submitted_details = {}
+    preserved_restricted = {}
+    current_details = getattr(current, "location_details", None)
+    if source != LocationSource.ONLINE and isinstance(current_details, dict):
+        submitted_restricted = submitted_details.keys() if isinstance(submitted_details, dict) else ()
+        missing_restricted = RESTRICTED_LOCATION_FIELDS.difference(submitted_restricted)
+        if missing_restricted and any(field in current_details for field in missing_restricted) and not user_has_capability(
+            actor,
+            CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
+            request=request,
+        ):
+            preserved_restricted = {
+                field: current_details[field]
+                for field in missing_restricted
+                if field in current_details
+            }
+            if isinstance(submitted_details, dict):
+                submitted_details = {
+                    field: value
+                    for field, value in submitted_details.items()
+                    if field not in preserved_restricted
+                }
+            elif submitted_details in (None, ""):
+                submitted_details = {}
+    details = _validate_location_details(submitted_details, actor=actor, request=request, source=source)
+    details.update(preserved_restricted)
     if source == LocationSource.ONLINE:
         if venue or space or details:
             raise ValidationError({"location_source": "Online locations cannot include a Venue, Space, or physical location details."})
@@ -199,8 +254,9 @@ def _prepare_location(values, *, current=None, actor, request=None, assignment_c
     elif source == LocationSource.REUSABLE_VENUE:
         if venue is None:
             raise ValidationError({"venue": "Reusable venue locations require a Venue."})
-        venue = _require_active_venue(venue)
-        space = _validate_venue_space(venue, space, require_active=True)
+        same_existing_venue = current is not None and getattr(current, "venue_id", None) == getattr(venue, "pk", None)
+        venue = _require_active_venue(venue) if assignment_changed or not same_existing_venue else Venue.objects.select_for_update().get(pk=venue.pk)
+        space = _validate_venue_space(venue, space, require_active=assignment_changed)
     elif source == LocationSource.ONE_OFF_STRUCTURED:
         if venue or space:
             raise ValidationError({"venue": "Structured one-off locations cannot reference a reusable Venue or Space."})
@@ -288,8 +344,9 @@ def create_event(*, actor, request=None, **values):
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if "venue_snapshot" in values:
-        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    managed_fields = SERVER_MANAGED_LOCATION_FIELDS.intersection(values)
+    if managed_fields:
+        raise ValidationError({field: "This field is server-managed." for field in sorted(managed_fields)})
     values = _prepare_location(values, actor=actor, request=request, assignment_changed=True)
     if not values.get("slug"):
         base_slug = slugify(values["name"]) or "event"
@@ -317,8 +374,9 @@ def update_event(*, event, actor, request=None, **values):
             values["category"] = resolved_category
     if "description_html" in values:
         values["description_html"] = sanitize_description_html(values["description_html"])
-    if "venue_snapshot" in values:
-        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    managed_fields = SERVER_MANAGED_LOCATION_FIELDS.intersection(values)
+    if managed_fields:
+        raise ValidationError({field: "This field is server-managed." for field in sorted(managed_fields)})
     location_keys = {"location_source", "location_details", "venue", "venue_space", "location_name", "format"}
     if location_keys.intersection(values):
         values = _prepare_location(values, current=event, actor=actor, request=request, assignment_changed=_location_assignment_changed(values, event))
@@ -375,8 +433,9 @@ def create_event_series(*, actor, request=None, **values):
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
     values.setdefault("created_by", actor)
     values.setdefault("updated_by", actor)
-    if "venue_snapshot" in values:
-        raise ValidationError({"venue_snapshot": "This field is server-managed."})
+    managed_fields = SERVER_MANAGED_LOCATION_FIELDS.intersection(values)
+    if managed_fields:
+        raise ValidationError({field: "This field is server-managed." for field in sorted(managed_fields)})
     values = _prepare_location(values, actor=actor, request=request, assignment_changed=True)
     series = EventSeries(**values)
     series.full_clean()
@@ -703,7 +762,7 @@ def update_event_taxonomy(
         if lifecycle_change
         else AuditEvent.Action.CATALOGUE_UPDATED
     )
-    _audit(
+    catalogue_audit(
         actor=actor,
         action=action,
         entity_type=instance.__class__.__name__,

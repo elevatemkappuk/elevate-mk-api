@@ -1,3 +1,5 @@
+import logging
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404
@@ -18,6 +20,9 @@ from events.serializers import VenuePhotoReorderSerializer, VenuePhotoSerializer
 from staff_access.permissions import HasCrmOperationalAccess
 
 
+logger = logging.getLogger(__name__)
+
+
 class VenuePhotoBaseView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [permissions.IsAuthenticated, HasCrmOperationalAccess]
@@ -34,7 +39,16 @@ class VenuePhotoBaseView(APIView):
     def owner_field(self):
         return "venue_id" if self.owner_type == "venue" else "space_id"
 
-    def deny(self):
+    def deny(self, request=None, *, operation="venue_photo_denied", venue_pk=None, space_pk=None, photo_id=None):
+        logger.warning(
+            "Venue photo request denied: operation=%s status=403 owner_type=%s venue_id=%s space_id=%s photo_id=%s actor_id=%s",
+            operation,
+            self.owner_type,
+            venue_pk,
+            space_pk,
+            photo_id,
+            getattr(getattr(request, "user", None), "pk", None),
+        )
         return Response({"detail": "You do not have the required capability."}, status=status.HTTP_403_FORBIDDEN)
 
     def get_photo(self, owner, photo_id, active_only=False):
@@ -65,7 +79,7 @@ class VenuePhotoListCreateView(VenuePhotoBaseView):
 
     def post(self, request, venue_pk, space_pk=None):
         if not self._manage(request):
-            return self.deny()
+            return self.deny(request, operation="venue_photo_upload_denied", venue_pk=venue_pk, space_pk=space_pk)
         serializer = VenuePhotoUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = dict(serializer.validated_data)
@@ -96,7 +110,7 @@ class VenueSpacePhotoListCreateView(VenuePhotoListCreateView):
 class VenuePhotoDetailView(VenuePhotoListCreateView):
     def patch(self, request, venue_pk, photo_id, space_pk=None):
         if not self._manage(request):
-            return self.deny()
+            return self.deny(request, operation="venue_photo_update_denied", venue_pk=venue_pk, space_pk=space_pk, photo_id=photo_id)
         serializer = VenuePhotoUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         values = dict(serializer.validated_data)
@@ -121,7 +135,7 @@ class VenuePhotoDetailView(VenuePhotoListCreateView):
 
     def delete(self, request, venue_pk, photo_id, space_pk=None):
         if not self._manage(request):
-            return self.deny()
+            return self.deny(request, operation="venue_photo_delete_denied", venue_pk=venue_pk, space_pk=space_pk, photo_id=photo_id)
         try:
             photo = remove_photo(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), photo_id=photo_id, actor=request.user, request=request)
         except (Venue.DoesNotExist, VenueSpace.DoesNotExist):
@@ -145,7 +159,7 @@ class VenueSpacePhotoDetailView(VenuePhotoDetailView):
 class VenuePhotoReorderView(VenuePhotoListCreateView):
     def post(self, request, venue_pk, space_pk=None):
         if not self._manage(request):
-            return self.deny()
+            return self.deny(request, operation="venue_photo_reorder_denied", venue_pk=venue_pk, space_pk=space_pk)
         serializer = VenuePhotoReorderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         ordered = reorder_photos(owner_type=self.owner_type, owner=self.owner({"venue_pk": venue_pk, "space_pk": space_pk}), actor=request.user, request=request, **serializer.validated_data)

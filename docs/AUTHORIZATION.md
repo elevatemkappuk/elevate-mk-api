@@ -1,6 +1,6 @@
 # Elevate MK Authorization
 Status: Living Documentation
-Last Updated: 2026-11-27
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the currently implemented staff authorization foundation for the Elevate MK Django API.

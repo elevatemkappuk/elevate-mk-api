@@ -1,7 +1,8 @@
 from importlib import import_module
+from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from events.models import (
@@ -12,6 +13,7 @@ from events.models import (
     VenueFacility,
     VenueLayoutCapacity,
 )
+from events.venue_services import upsert_venue_layout
 
 
 class CatalogueFoundationTests(TestCase):
@@ -32,28 +34,28 @@ class CatalogueFoundationTests(TestCase):
         )
 
     def test_normalized_names_prevent_active_and_inactive_duplicates(self):
-        first = FacilityDefinition.objects.create(name="Custom Wi-Fi", slug="wifi-custom")
+        first = FacilityDefinition.objects.create(name="Custom projector", slug="projector-custom")
         first.is_active = False
         first.save(update_fields=["is_active", "updated_at"])
 
-        with self.assertRaises(IntegrityError):
-            FacilityDefinition.objects.create(name="wifi", slug="wifi-another")
+        with self.assertRaises(ValidationError):
+            FacilityDefinition.objects.create(name="custom projector", slug="projector-another")
 
     def test_renaming_preserves_immutable_identifier_and_optional_category(self):
         category = FacilityCategory.objects.create(name="Custom category")
-        definition = FacilityDefinition.objects.create(name="Display", slug="display-custom", category=category)
+        definition = FacilityDefinition.objects.create(name="Display custom", slug="display-custom", category=category)
         public_id = category.public_id
         definition_id = definition.pk
 
         category.name = "Renamed category"
         category.save()
-        definition.name = "Display screen"
+        definition.name = "Display screen custom"
         definition.save()
 
         self.assertEqual(category.public_id, public_id)
         self.assertEqual(definition.pk, definition_id)
         self.assertEqual(definition.category_id, category.pk)
-        self.assertEqual(definition.normalized_name, "displayscreen")
+        self.assertEqual(definition.normalized_name, "displayscreencustom")
 
     def test_layout_icon_identifier_is_allowlisted(self):
         layout = LayoutType(name="Custom layout", slug="custom-layout", icon_identifier="not-supported")
@@ -65,14 +67,27 @@ class CatalogueFoundationTests(TestCase):
         layout_type = LayoutType.objects.get(slug="theatre")
         assignment = VenueLayoutCapacity.objects.create(venue=venue, layout_type=layout_type, capacity=100)
 
-        with self.assertRaises(IntegrityError):
-            VenueLayoutCapacity.all_objects.create(venue=venue, layout_type=layout_type, capacity=80)
+        with transaction.atomic():
+            with self.assertRaises(IntegrityError):
+                VenueLayoutCapacity.all_objects.create(venue=venue, layout_type=layout_type, capacity=80)
 
         assignment.delete()
         assignment.refresh_from_db()
         self.assertFalse(assignment.is_active)
         self.assertTrue(VenueLayoutCapacity.all_objects.filter(pk=assignment.pk).exists())
         self.assertFalse(VenueLayoutCapacity.objects.filter(pk=assignment.pk).exists())
+
+        with patch("events.venue_services.user_has_capability", return_value=True):
+            restored = upsert_venue_layout(
+                venue=venue,
+                actor=None,
+                layout_code="theatre",
+                capacity=90,
+                reactivate=True,
+            )
+        self.assertEqual(restored.pk, assignment.pk)
+        self.assertTrue(restored.is_active)
+        self.assertEqual(VenueLayoutCapacity.all_objects.filter(venue=venue, layout_type=layout_type).count(), 1)
 
     def test_inactive_layout_does_not_fail_current_capacity_validation(self):
         venue = Venue.objects.create(name="Hall", maximum_capacity=50)

@@ -1,9 +1,9 @@
-"""Compatibility-safe location vocabulary for the Events foundation.
+"""Compatibility-safe location vocabulary for the Events location contract.
 
-Persistence for these sources is deferred to the Stage 2 location schema.
-Stage 1 uses this module only to keep the server-owned contract explicit and
-to prevent clients from treating the legacy free-text field as a structured
-location source.
+The source and controlled details are persisted on Event and EventSeries by
+the existing nullable JSON fields. Venue snapshots remain server-owned
+historical projections; this module keeps their input and output boundaries
+explicit while preserving legacy free-text compatibility.
 """
 
 
@@ -26,7 +26,7 @@ STRUCTURED_LOCATION_FIELDS = frozenset({
 RESTRICTED_LOCATION_FIELDS = frozenset({"restricted_arrival_instructions"})
 
 
-SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot", "location_source", "location_details"})
+SERVER_MANAGED_LOCATION_FIELDS = frozenset({"venue_snapshot"})
 LOCATION_AUDIT_REDACTED_FIELDS = frozenset({
     "venue_snapshot",
     "address_line_1",
@@ -49,7 +49,16 @@ LOCATION_GENERAL_FIELDS = frozenset({
 })
 # Future protected operational/contact/restricted fields are not persisted by
 # Stage 1 and therefore have no current field names to classify here.
-LOCATION_RESTRICTED_FIELDS = frozenset()
+LOCATION_RESTRICTED_FIELDS = RESTRICTED_LOCATION_FIELDS
+
+# `location_details` is a controlled structured editor payload, not an
+# arbitrary JSON extension point. Keep the response allowlist explicit and
+# capability-gate only the restricted operational field.
+LOCATION_DETAILS_GENERAL_FIELDS = (
+    "display_name", "address_line_1", "address_line_2", "town", "region",
+    "postcode", "country_code", "latitude", "longitude", "directions",
+    "parking", "accessibility_information", "arrival_instructions",
+)
 
 # This is the complete Stage 1 Venue/snapshot response contract. Keeping the
 # projection explicit prevents future model fields or arbitrary legacy JSON
@@ -78,6 +87,16 @@ def project_legacy_snapshot(value):
         for key in LEGACY_SNAPSHOT_RESPONSE_FIELDS
         if key in value
     }
+
+
+def project_location_details(value, *, restricted_allowed=False):
+    """Project controlled location details without exposing arbitrary JSON."""
+    if not isinstance(value, dict):
+        return {}
+    fields = LOCATION_DETAILS_GENERAL_FIELDS
+    if restricted_allowed:
+        fields += tuple(sorted(LOCATION_RESTRICTED_FIELDS))
+    return {key: value[key] for key in fields if key in value}
 
 
 def project_location_snapshot(value, *, restricted_allowed=False):

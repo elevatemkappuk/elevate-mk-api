@@ -313,6 +313,8 @@ class Venue(models.Model):
             self.is_active = False
         else:
             self.is_active = True
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"lifecycle_state", "is_active"}
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -365,6 +367,8 @@ class VenueSpace(models.Model):
             self.is_active = False
         else:
             self.is_active = True
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"lifecycle_state", "is_active"}
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

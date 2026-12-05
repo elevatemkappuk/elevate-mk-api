@@ -5,7 +5,7 @@ checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
 CRM projections.
 Status: Living Documentation
-Last Updated: 2026-12-03
+Last Updated: 2026-12-05
 
 ## Scope
 This document describes the HTTP API currently implemented in the Django server repository.
@@ -3490,4 +3490,4 @@ GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/access/
 GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/
 ```
 
-Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries location assignment and snapshots remain server-managed; raw snapshot writes are not part of this contract.
+Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries accept the controlled `location_source` and `location_details` editor fields through service validation; `venue_snapshot` remains server-managed and raw snapshot writes are rejected. Location details are allowlisted in responses, with restricted arrival instructions capability-gated.

@@ -179,7 +179,18 @@ remain subject to their separate approvals.
 
 ## Current hardening evidence
 
-**CI regression remediation — 2026-12-03:** The migration catalogue assertion
+### Final current-source validation reconciliation
+
+The final supplied API validation passed **1,735/1,735 tests**. TypeScript,
+build, and diff validation also passed for the reviewed changes. This establishes
+successful supplied validation for the recorded source scope; it does not verify
+operational migration application, live runtime authorization, browser behavior,
+or deployment.
+
+The earlier 1,721-test result with 1 failure and 4 errors is retained in the
+Events evidence record as superseded historical evidence.
+
+**Historical CI regression remediation — 2026-12-03:** The migration catalogue assertion
 now scopes its seven-row check to the historical GDPR capability subset
 (six foundation capabilities plus `LEGAL_HOLD_ADMIN`), rather than counting
 the current shared catalogue after Events capability migration `0013`. A fresh
@@ -203,6 +214,12 @@ parallel traceback serialization path was not exercised by a failure-free
 suite; Django's worker traceback-pickling error can obscure a worker's original
 failure when `tblib` is unavailable. `tblib` is not declared or installed, and
 no dependency was added.
+
+The **1,624/1,624** result is historical and predates the current API commits
+`738c374` and `47eb1ea`; it is not a current H1-H4 acceptance count. The current
+taxonomy/parser tests are present in source but have not been executed, and no
+post-commit full-suite, Django check, migration-drift check, or OpenAPI validation
+result is recorded.
 
 Historical cross-repository acceptance snapshot (the API count is superseded
 by the 1,624-test run above): the API discovered 1,560 tests and passed

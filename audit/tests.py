@@ -305,18 +305,11 @@ class AuthenticationAuditIntegrationTests(TestCase):
         self.assertNotIn("audit", response.data)
 
     def test_csrf_endpoint_remains_unchanged_by_audit(self):
+        audit_count_before = AuditEvent.objects.count()
         response = self.client.get(self.csrf_url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            AuditEvent.objects.exclude(
-                action__in=[
-                    AuditEvent.Action.CAPABILITY_POLICY_BASELINED,
-                    AuditEvent.Action.CAPABILITY_CATALOG_EXTENDED,
-                ]
-            ).count(),
-            0,
-        )
+        self.assertEqual(AuditEvent.objects.count(), audit_count_before)
 
 
 @override_settings(ROOT_URLCONF="config.urls")

@@ -13,8 +13,9 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.test import RequestFactory
 from django.utils import timezone
 from rest_framework.test import APIClient
+from config.test_utils import test_actor
 
-from events.models import Event, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
@@ -24,8 +25,8 @@ from audit.models import AuditEvent
 from memberships.models import Membership
 from people.models import Person
 from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction, StaffRole, StaffRoleAssignment
-from events.location_contract import LocationSource, redact_location_audit_payload
-from events.venue_services import location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
+from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIELDS, redact_location_audit_payload
+from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
 
 
@@ -44,9 +45,22 @@ class VenueSnapshotFoundationTests(TestCase):
 
     def test_event_location_foundation_fields_remain_server_managed(self):
         event = Event(name="Event", start_at=self.starts_at, timezone="Europe/London")
-        serializer = EventSerializer(instance=event, data={"location_source": LocationSource.ONLINE, "location_details": {"secret": "value"}}, partial=True)
-        self.assertFalse(serializer.is_valid())
-        self.assertTrue("location_source" in serializer.errors or "location_details" in serializer.errors)
+        series = EventSeries(title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}')
+        for serializer in (
+            EventSerializer(instance=event, data={"location_source": LocationSource.ONE_OFF_STRUCTURED, "location_details": {"town": "Milton Keynes"}}, partial=True),
+            EventSeriesSerializer(instance=series, data={"location_source": LocationSource.ONE_OFF_STRUCTURED, "location_details": {"town": "Milton Keynes"}}, partial=True),
+        ):
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        for serializer in (
+            EventSerializer(instance=event, data={"venue_snapshot": {"name": "forged"}}, partial=True),
+            EventSeriesSerializer(instance=series, data={"venue_snapshot": {"name": "forged"}}, partial=True),
+        ):
+            self.assertFalse(serializer.is_valid())
+            self.assertIn("venue_snapshot", serializer.errors)
+
+        self.assertFalse(EventSerializer(instance=event, data={"arbitrary_snapshot": {"secret": "value"}}, partial=True).is_valid())
+        self.assertFalse(EventSeriesSerializer(instance=series, data={"arbitrary_snapshot": {"secret": "value"}}, partial=True).is_valid())
 
     def test_event_unrelated_and_unchanged_venue_updates_preserve_snapshot(self):
         event = create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
@@ -62,7 +76,7 @@ class VenueSnapshotFoundationTests(TestCase):
         event = create_event(actor=None, name="Event", start_at=self.starts_at, timezone="Europe/London", venue=self.venue)
         update_event(event=event, actor=None, venue=self.other_venue)
         event.refresh_from_db()
-        self.assertEqual(event.venue_snapshot["name"], self.other_venue.name)
+        self.assertEqual(event.venue_snapshot["venue"]["name"], self.other_venue.name)
         latest = AuditEvent.objects.filter(entity_type="Event", entity_id=event.pk, action=AuditEvent.Action.EVENT_UPDATED).latest("id")
         self.assertNotIn("venue_snapshot", latest.changes)
 
@@ -80,7 +94,7 @@ class VenueSnapshotFoundationTests(TestCase):
         series = create_event_series(actor=None, title="Series", timezone="Europe/London", first_start_at=self.starts_at, recurrence_rule='{"frequency":"WEEKLY"}', generation_mode=EventSeries.GenerationMode.ROLLING, venue=self.venue)
         update_event_series(series=series, actor=None, venue=self.other_venue)
         series.refresh_from_db()
-        self.assertEqual(series.venue_snapshot["name"], self.other_venue.name)
+        self.assertEqual(series.venue_snapshot["venue"]["name"], self.other_venue.name)
 
     def test_legacy_location_name_remains_available(self):
         event = Event.objects.create(name="Legacy location", start_at=self.starts_at, timezone="Europe/London", location_name="One-off room")
@@ -91,7 +105,7 @@ class VenueSnapshotFoundationTests(TestCase):
         venue_data = VenueSerializer(self.venue).data
         self.assertEqual(
             set(venue_data),
-            {"id", "name", "address_line_1", "address_line_2", "town", "postcode", "country_code", "directions", "accessibility_information", "is_active"},
+            {"id", *VENUE_GENERAL_RESPONSE_FIELDS},
         )
         event = Event.objects.create(
             name="Projected snapshot",
@@ -102,6 +116,32 @@ class VenueSnapshotFoundationTests(TestCase):
         )
         serialized = EventSerializer(event).data
         self.assertEqual(serialized["venue_snapshot"], {"name": "Civic Hall"})
+
+    def test_location_details_projection_is_allowlisted_and_restricted(self):
+        event = Event.objects.create(
+            name="Projected details",
+            start_at=self.starts_at,
+            timezone="Europe/London",
+            location_source=LocationSource.ONE_OFF_STRUCTURED,
+            location_details={
+                "display_name": "Side room",
+                "town": "Milton Keynes",
+                "arrival_instructions": "Use the side entrance",
+                "restricted_arrival_instructions": "Security desk only",
+                "unknown_secret": "must not escape",
+            },
+        )
+        self.assertEqual(
+            EventSerializer(event).data["location_details"],
+            {"display_name": "Side room", "town": "Milton Keynes", "arrival_instructions": "Use the side entrance"},
+        )
+
+        request = RequestFactory().get("/api/v1/events/")
+        request.user = type("User", (), {"is_authenticated": True})()
+        with patch("staff_access.permissions.user_has_capability", return_value=True):
+            projected = EventSerializer(event, context={"request": request}).data
+        self.assertEqual(projected["location_details"]["restricted_arrival_instructions"], "Security desk only")
+
 
     def test_nested_location_audit_payloads_use_change_markers(self):
         projected = redact_location_audit_payload({
@@ -159,6 +199,633 @@ class VenueSnapshotFoundationTests(TestCase):
             venue_admin.delete_model(request, self.venue)
         with self.assertRaises(PermissionDenied):
             venue_admin.delete_queryset(request, Venue.objects.filter(pk=self.venue.pk))
+
+
+class EventLocationContractEndpointTests(TestCase):
+    password = "event-location-contract-pass"
+
+    def setUp(self):
+        self.actor = test_actor()
+        self.manager = self._staff("event-location-manager@example.invalid")
+        self.viewer = self._staff("event-location-viewer@example.invalid")
+        StaffRoleAssignment.objects.assign_role(user=self.manager, role=StaffRole.CRM_MANAGER, assigned_by=self.actor)
+        StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.CRM_VIEWER, assigned_by=self.actor)
+        self.venue = Venue.objects.create(
+            name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes",
+            postcode="MK1 1AA", country_code="GB",
+        )
+        self.space = VenueSpace.objects.create(venue=self.venue, name="Room One")
+
+    def _staff(self, email):
+        return get_user_model().objects.create_user(
+            email=email,
+            password=self.password,
+            person_first_name="Location",
+            person_last_name="Tester",
+            person_record_type=Person.RecordType.STAFF,
+        )
+
+    def _client(self, user):
+        client = APIClient()
+        response = client.post("/api/v1/auth/login/", {"email": user.email, "password": self.password}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        return client
+
+    def _restricted_editor(self):
+        user = self._staff("event-location-restricted-editor@example.invalid")
+        StaffRoleAssignment.objects.assign_role(user=user, role=StaffRole.CRM_MANAGER, assigned_by=self.actor)
+        for code in (
+            CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
+            CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
+        ):
+            StaffCapabilityRestriction.objects.create(
+                user=user,
+                capability=CapabilityDefinition.objects.get(code=code),
+                restricted_by=self.actor,
+            )
+        return user
+
+    def test_event_create_update_and_privacy_projection(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "One-off event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Community room",
+                    "town": "Milton Keynes",
+                    "country_code": "GB",
+                    "restricted_arrival_instructions": "Use the staff entrance",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        event_id = created.data["id"]
+        self.assertEqual(created.data["location_source"], LocationSource.ONE_OFF_STRUCTURED)
+        self.assertEqual(created.data["location_details"]["display_name"], "Community room")
+        self.assertEqual(created.data["location_details"]["restricted_arrival_instructions"], "Use the staff entrance")
+
+        updated = manager.patch(
+            f"/api/v1/events/{event_id}/",
+            {
+                "location_source": LocationSource.REUSABLE_VENUE,
+                "venue": self.venue.pk,
+                "venue_space": self.space.pk,
+                "location_details": {"display_name": "Room One", "arrival_instructions": "Enter through reception"},
+            },
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data["location_source"], LocationSource.REUSABLE_VENUE)
+        self.assertEqual(updated.data["venue"], self.venue.pk)
+        self.assertEqual(updated.data["venue_space"], self.space.pk)
+        self.assertEqual(updated.data["location_details"]["arrival_instructions"], "Enter through reception")
+        self.assertIn("schema_version", updated.data["venue_snapshot"])
+
+        viewer = self._client(self.viewer)
+        projected = viewer.get(f"/api/v1/events/{event_id}/")
+        self.assertEqual(projected.status_code, 200, projected.data)
+        self.assertEqual(projected.data["location_details"]["display_name"], "Room One")
+        self.assertNotIn("restricted_arrival_instructions", projected.data["location_details"])
+
+    def test_category_only_event_patch_accepts_crm_empty_coordinates(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Category location regression",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Community room", "town": "Milton Keynes", "country_code": "GB"},
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        category = EventCategory.objects.create(name="Category regression", slug="category-regression")
+
+        # This is the complete event-write request shape emitted when the CRM
+        # changes only classification but submits its location editor state.
+        response = manager.patch(
+            f"/api/v1/events/{created.data['id']}/",
+            {
+                "location_name": "",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Community room",
+                    "town": "Milton Keynes",
+                    "country_code": "GB",
+                    "latitude": "",
+                    "longitude": "",
+                },
+                "venue": None,
+                "venue_space": None,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["category"], category.pk)
+        self.assertIsNone(response.data["location_details"]["latitude"])
+        self.assertIsNone(response.data["location_details"]["longitude"])
+
+    def test_location_source_transition_does_not_reuse_old_structured_details(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Location transition regression",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Temporary room", "town": "Milton Keynes", "country_code": "GB"},
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+
+        transitioned = manager.patch(
+            f"/api/v1/events/{created.data['id']}/",
+            {
+                "format": "IN_PERSON",
+                "location_source": LocationSource.REUSABLE_VENUE,
+                "venue": self.venue.pk,
+                "venue_space": self.space.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(transitioned.status_code, 200, transitioned.data)
+        self.assertEqual(transitioned.data["location_source"], LocationSource.REUSABLE_VENUE)
+        self.assertEqual(transitioned.data["venue"], self.venue.pk)
+        self.assertEqual(transitioned.data["venue_space"], self.space.pk)
+
+    def test_category_only_series_patch_accepts_crm_empty_coordinates(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/event-series/",
+            {
+                "title": "Category series location regression",
+                "first_start_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                "timezone": "Europe/London",
+                "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+                "generation_mode": "ROLLING",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Training room", "town": "Milton Keynes", "country_code": "GB"},
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        category = EventCategory.objects.create(name="Series category regression", slug="series-category-regression")
+
+        response = manager.patch(
+            f"/api/v1/event-series/{created.data['id']}/",
+            {
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Training room",
+                    "town": "Milton Keynes",
+                    "country_code": "GB",
+                    "latitude": "",
+                    "longitude": "",
+                },
+                "venue": None,
+                "venue_space": None,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["category"], category.pk)
+        self.assertIsNone(response.data["location_details"]["latitude"])
+        self.assertIsNone(response.data["location_details"]["longitude"])
+
+        online_response = manager.patch(
+            f"/api/v1/event-series/{created.data['id']}/",
+            {
+                "format": "ONLINE",
+                "location_source": LocationSource.ONLINE,
+                "location_details": {},
+                "venue": None,
+                "venue_space": None,
+                "online_platform": "Teams",
+                "online_join_url": "https://meet.example.invalid/category-series-online",
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(online_response.status_code, 200, online_response.data)
+        self.assertEqual(online_response.data["category"], category.pk)
+        self.assertEqual(online_response.data["location_source"], LocationSource.ONLINE)
+        self.assertEqual(online_response.data["location_details"], {})
+
+    def test_category_only_patch_rejects_invalid_coordinates_atomically_for_event_and_series(self):
+        manager = self._client(self.manager)
+        category = EventCategory.objects.create(name="Invalid coordinate regression", slug="invalid-coordinate-regression")
+        event = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Invalid coordinate event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Room", "town": "Milton Keynes", "country_code": "GB", "latitude": "1.5", "longitude": "-2.5"},
+            },
+            format="json",
+        )
+        self.assertEqual(event.status_code, 201, event.data)
+        series = manager.post(
+            "/api/v1/event-series/",
+            {
+                "title": "Invalid coordinate series",
+                "first_start_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                "timezone": "Europe/London",
+                "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+                "generation_mode": "ROLLING",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Series room", "town": "Milton Keynes", "country_code": "GB", "latitude": "1.5", "longitude": "-2.5"},
+            },
+            format="json",
+        )
+        self.assertEqual(series.status_code, 201, series.data)
+
+        event_response = manager.patch(
+            f"/api/v1/events/{event.data['id']}/",
+            {
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Changed", "town": "Milton Keynes", "country_code": "GB", "latitude": "not-a-coordinate", "longitude": "2"},
+                "venue": None,
+                "venue_space": None,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(event_response.status_code, 400, event_response.data)
+        self.assertIn("latitude", event_response.data)
+        event_record = Event.objects.get(pk=event.data["id"])
+        self.assertIsNone(event_record.category_id)
+        self.assertEqual(event_record.location_details["display_name"], "Room")
+
+        series_response = manager.patch(
+            f"/api/v1/event-series/{series.data['id']}/",
+            {
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Changed", "town": "Milton Keynes", "country_code": "GB", "latitude": "not-a-coordinate", "longitude": "2"},
+                "venue": None,
+                "venue_space": None,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(series_response.status_code, 400, series_response.data)
+        self.assertIn("latitude", series_response.data)
+        series_record = EventSeries.objects.get(pk=series.data["id"])
+        self.assertIsNone(series_record.category_id)
+        self.assertEqual(series_record.location_details["display_name"], "Series room")
+
+    def test_category_only_event_patch_preserves_reusable_online_and_legacy_locations(self):
+        manager = self._client(self.manager)
+        category = EventCategory.objects.create(name="Location variants regression", slug="location-variants-regression")
+
+        reusable = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Reusable category event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.REUSABLE_VENUE,
+                "location_details": {"display_name": "Room One"},
+                "venue": self.venue.pk,
+                "venue_space": self.space.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(reusable.status_code, 201, reusable.data)
+        reusable_update = manager.patch(
+            f"/api/v1/events/{reusable.data['id']}/",
+            {
+                "format": "IN_PERSON",
+                "location_source": LocationSource.REUSABLE_VENUE,
+                "location_details": {"display_name": "Room One"},
+                "venue": self.venue.pk,
+                "venue_space": self.space.pk,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(reusable_update.status_code, 200, reusable_update.data)
+        self.assertEqual(reusable_update.data["category"], category.pk)
+        self.assertEqual(reusable_update.data["location_source"], LocationSource.REUSABLE_VENUE)
+
+        online = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Online category event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "ONLINE",
+                "location_source": LocationSource.ONLINE,
+                "online_platform": "Teams",
+                "online_join_url": "https://meet.example.invalid/category-online",
+            },
+            format="json",
+        )
+        self.assertEqual(online.status_code, 201, online.data)
+        online_update = manager.patch(
+            f"/api/v1/events/{online.data['id']}/",
+            {
+                "format": "ONLINE",
+                "location_source": LocationSource.ONLINE,
+                "location_details": {},
+                "venue": None,
+                "venue_space": None,
+                "online_platform": "Teams",
+                "online_join_url": "https://meet.example.invalid/category-online",
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(online_update.status_code, 200, online_update.data)
+        self.assertEqual(online_update.data["category"], category.pk)
+        self.assertEqual(online_update.data["location_source"], LocationSource.ONLINE)
+        self.assertEqual(online_update.data["location_details"], {})
+
+        legacy = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Legacy category event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_name": "Legacy hall",
+            },
+            format="json",
+        )
+        self.assertEqual(legacy.status_code, 201, legacy.data)
+        legacy_update = manager.patch(
+            f"/api/v1/events/{legacy.data['id']}/",
+            {
+                "location_name": "Legacy hall",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.LEGACY_UNSTRUCTURED,
+                "location_details": {},
+                "venue": None,
+                "venue_space": None,
+                "category": category.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(legacy_update.status_code, 200, legacy_update.data)
+        self.assertEqual(legacy_update.data["category"], category.pk)
+        self.assertEqual(legacy_update.data["location_source"], LocationSource.LEGACY_UNSTRUCTURED)
+
+    def test_series_create_update_and_online_transition(self):
+        client = self._client(self.manager)
+        created = client.post(
+            "/api/v1/event-series/",
+            {
+                "title": "Location series",
+                "first_start_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                "timezone": "Europe/London",
+                "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+                "generation_mode": "ROLLING",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {"display_name": "Training room", "town": "Milton Keynes", "country_code": "GB"},
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        series_id = created.data["id"]
+        self.assertEqual(created.data["location_details"]["display_name"], "Training room")
+
+        updated = client.patch(
+            f"/api/v1/event-series/{series_id}/",
+            {
+                "format": "ONLINE",
+                "location_source": LocationSource.ONLINE,
+                "venue": None,
+                "venue_space": None,
+                "location_details": {},
+                "online_platform": "Teams",
+                "online_join_url": "https://meet.example.invalid/location-series",
+            },
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data["location_source"], LocationSource.ONLINE)
+        self.assertEqual(updated.data["location_details"], {})
+
+    def test_restricted_editor_preserves_omitted_restricted_details_for_one_off_and_reusable(self):
+        manager = self._client(self.manager)
+        one_off = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Restricted one-off",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Private room",
+                    "town": "Milton Keynes",
+                    "restricted_arrival_instructions": "Use the private entrance",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(one_off.status_code, 201, one_off.data)
+
+        reusable = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Restricted reusable",
+                "start_at": (timezone.now() + timedelta(days=3)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.REUSABLE_VENUE,
+                "venue": self.venue.pk,
+                "venue_space": self.space.pk,
+                "location_details": {
+                    "display_name": "Room One",
+                    "restricted_arrival_instructions": "Call the duty manager",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(reusable.status_code, 201, reusable.data)
+
+        restricted = self._client(self._restricted_editor())
+        one_off_update = restricted.patch(
+            f"/api/v1/events/{one_off.data['id']}/",
+            {"location_details": {"display_name": "Updated private room", "town": "Milton Keynes"}},
+            format="json",
+        )
+        self.assertEqual(one_off_update.status_code, 200, one_off_update.data)
+        self.assertEqual(one_off_update.data["location_details"]["display_name"], "Updated private room")
+        self.assertNotIn("restricted_arrival_instructions", one_off_update.data["location_details"])
+        self.assertEqual(
+            Event.objects.get(pk=one_off.data["id"]).location_details["restricted_arrival_instructions"],
+            "Use the private entrance",
+        )
+
+        reusable_update = restricted.patch(
+            f"/api/v1/events/{reusable.data['id']}/",
+            {"location_details": {"display_name": "Updated Room One"}},
+            format="json",
+        )
+        self.assertEqual(reusable_update.status_code, 200, reusable_update.data)
+        self.assertEqual(reusable_update.data["location_details"]["display_name"], "Updated Room One")
+        self.assertNotIn("restricted_arrival_instructions", reusable_update.data["location_details"])
+        self.assertEqual(
+            Event.objects.get(pk=reusable.data["id"]).location_details["restricted_arrival_instructions"],
+            "Call the duty manager",
+        )
+
+    def test_restricted_manager_can_explicitly_clear_restricted_details(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Clearable restricted event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Clearable room",
+                    "town": "Milton Keynes",
+                    "restricted_arrival_instructions": "Temporary instruction",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+
+        cleared = manager.patch(
+            f"/api/v1/events/{created.data['id']}/",
+            {"location_details": {"display_name": "Clearable room", "town": "Milton Keynes", "restricted_arrival_instructions": ""}},
+            format="json",
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.data)
+        self.assertEqual(cleared.data["location_details"]["restricted_arrival_instructions"], "")
+        self.assertEqual(Event.objects.get(pk=created.data["id"]).location_details["restricted_arrival_instructions"], "")
+
+    def test_restricted_editor_online_transition_clears_physical_details(self):
+        manager = self._client(self.manager)
+        created = manager.post(
+            "/api/v1/events/",
+            {
+                "name": "Online transition event",
+                "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+                "timezone": "Europe/London",
+                "format": "IN_PERSON",
+                "location_source": LocationSource.ONE_OFF_STRUCTURED,
+                "location_details": {
+                    "display_name": "Physical room",
+                    "town": "Milton Keynes",
+                    "restricted_arrival_instructions": "Do not publish entrance",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+
+        restricted = self._client(self._restricted_editor())
+        online = restricted.patch(
+            f"/api/v1/events/{created.data['id']}/",
+            {
+                "format": "ONLINE",
+                "location_source": LocationSource.ONLINE,
+                "online_platform": "Teams",
+                "online_join_url": "https://meet.example.invalid/online-transition",
+            },
+            format="json",
+        )
+        self.assertEqual(online.status_code, 200, online.data)
+        self.assertEqual(online.data["location_source"], LocationSource.ONLINE)
+        self.assertEqual(online.data["location_details"], {})
+        event = Event.objects.get(pk=created.data["id"])
+        self.assertEqual(event.location_details, {})
+        self.assertIsNone(event.venue_id)
+
+    def test_invalid_location_fields_and_client_snapshot_are_rejected_as_bad_requests(self):
+        client = self._client(self.manager)
+        base = {
+            "name": "Invalid location event",
+            "start_at": (timezone.now() + timedelta(days=2)).isoformat(),
+            "timezone": "Europe/London",
+            "format": "IN_PERSON",
+            "location_source": LocationSource.ONE_OFF_STRUCTURED,
+        }
+        unknown_detail = client.post(
+            "/api/v1/events/",
+            {**base, "location_details": {"not_an_editor_field": "secret"}},
+            format="json",
+        )
+        self.assertEqual(unknown_detail.status_code, 400, unknown_detail.data)
+        self.assertIn("not_an_editor_field", unknown_detail.data)
+
+        non_object_detail = client.post(
+            "/api/v1/events/",
+            {**base, "location_details": ["not", "an", "object"]},
+            format="json",
+        )
+        self.assertEqual(non_object_detail.status_code, 400, non_object_detail.data)
+        self.assertIn("location_details", non_object_detail.data)
+
+        forged_snapshot = client.post(
+            "/api/v1/events/",
+            {**base, "location_details": {"town": "Milton Keynes"}, "venue_snapshot": {"name": "forged"}},
+            format="json",
+        )
+        self.assertEqual(forged_snapshot.status_code, 400, forged_snapshot.data)
+        self.assertIn("venue_snapshot", forged_snapshot.data)
+
+    def test_historical_snapshot_is_preserved_and_projected(self):
+        event = Event.objects.create(
+            name="Historical snapshot event",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            venue=self.venue,
+            location_source=LocationSource.REUSABLE_VENUE,
+            location_details={"display_name": "Historical room", "restricted_arrival_instructions": "Private route"},
+            venue_snapshot={
+                "schema_version": 1,
+                "display_name": "Historical room",
+                "town": "Milton Keynes",
+                "restricted_arrival_instructions": "Private route",
+                "future_secret": "omit",
+            },
+        )
+        manager = self._client(self.manager)
+        response = manager.patch(f"/api/v1/events/{event.pk}/", {"short_description": "Unrelated edit"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["venue_snapshot"]["display_name"], "Historical room")
+        self.assertNotIn("future_secret", response.data["venue_snapshot"])
+        self.assertEqual(response.data["location_details"]["restricted_arrival_instructions"], "Private route")
+        stored = Event.objects.get(pk=event.pk)
+        self.assertEqual(stored.venue_snapshot["future_secret"], "omit")
+
+        viewer = self._client(self.viewer)
+        projected = viewer.get(f"/api/v1/events/{event.pk}/")
+        self.assertEqual(projected.status_code, 200, projected.data)
+        self.assertNotIn("restricted_arrival_instructions", projected.data["location_details"])
+        self.assertNotIn("restricted_arrival_instructions", projected.data["venue_snapshot"])
 
 
 class EventsDomainTests(TestCase):
@@ -260,11 +927,20 @@ class EventOperationsTests(TestCase):
             is_staff=True,
             is_superuser=True,
         )
+        venue = Venue.objects.create(
+            name="Completed event venue",
+            address_line_1="1 Events Way",
+            town="Milton Keynes",
+            postcode="MK1 1AA",
+            country_code="GB",
+        )
         event = Event.objects.create(
             name="Completed event",
             start_at=timezone.now(),
             timezone="Europe/London",
             status=Event.Status.COMPLETED,
+            venue=venue,
+            venue_snapshot=venue.snapshot(),
         )
 
         transition_event(
@@ -804,7 +1480,7 @@ class Stage2VenueLocationFoundationTests(TestCase):
     def test_capacity_and_contact_constraints_are_source_defined(self):
         venue = Venue.objects.create(name="Hall", maximum_capacity=100)
         VenueLayoutCapacity.objects.create(venue=venue, layout_type=LayoutType.objects.get(slug="theatre"), capacity=80)
-        FacilityDefinition.objects.create(name="WiFi", slug="wifi")
+        FacilityDefinition.objects.create(name="Stage2 WiFi", slug="stage2-wifi")
         VenueContact.objects.create(venue=venue, name="A", email="a@example.com", is_primary=True)
         with self.assertRaises(IntegrityError):
             VenueContact.objects.create(venue=venue, name="B", email="b@example.com", is_primary=True)
@@ -820,11 +1496,16 @@ class Stage2VenueLocationFoundationTests(TestCase):
     def test_location_details_are_not_exposed_by_compatibility_readers(self):
         venue = Venue.objects.create(name="Hall")
         space = VenueSpace.objects.create(venue=venue, name="Room")
-        event = Event(name="Event", start_at=timezone.now(), timezone="Europe/London", venue=venue, venue_space=space, location_details={"secret": "value"})
-        data = EventSerializer(event).data
-        self.assertEqual(data["venue_space_name"], "Room")
-        self.assertNotIn("location_details", data)
-        self.assertIn("location_name", data)
+        details = {"display_name": "Room", "arrival_instructions": "Use reception", "secret": "value"}
+        event = Event(name="Event", start_at=timezone.now(), timezone="Europe/London", venue=venue, venue_space=space, location_details=details)
+        series = EventSeries(title="Series", timezone="Europe/London", first_start_at=timezone.now(), recurrence_rule='{"frequency":"WEEKLY"}', venue=venue, venue_space=space, location_details=details)
+        event_data = EventSerializer(event).data
+        series_data = EventSeriesSerializer(series).data
+        self.assertEqual(event_data["venue_space_name"], "Room")
+        self.assertEqual(event_data["location_details"], {"display_name": "Room", "arrival_instructions": "Use reception"})
+        self.assertIn("location_name", event_data)
+        self.assertEqual(series_data["venue_space_name"], "Room")
+        self.assertEqual(series_data["location_details"], {"display_name": "Room", "arrival_instructions": "Use reception"})
 
     def test_inactive_space_cannot_be_newly_assigned(self):
         venue = Venue.objects.create(name="Hall")
@@ -842,8 +1523,9 @@ class Stage3VenueOperationalFoundationTests(TestCase):
     def test_archive_is_blocked_by_upcoming_event_dependency(self):
         venue = Venue.objects.create(name="Hall")
         Event.objects.create(name="Upcoming", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", venue=venue)
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(VenueDependencyValidationError) as context:
             transition_venue(venue=venue, actor=None, action="archive", reason="Closed", confirm=True)
+        self.assertEqual(context.exception.dependencies["upcoming_event_count"], 1)
         self.assertGreater(location_dependencies(venue=venue)["upcoming_event_count"], 0)
 
     def test_restore_returns_archived_venue_to_inactive(self):
@@ -940,9 +1622,11 @@ class Stage3VenueOperationalFoundationTests(TestCase):
 
     def test_lifecycle_mapping_precedes_venue_consistency_constraint(self):
         migration = importlib.import_module("events.migrations.0005_venue_location_domain")
-        operation_names = [getattr(operation, "name", "") for operation in migration.Migration.operations]
         mapping_index = next(index for index, operation in enumerate(migration.Migration.operations) if getattr(operation, "code", None) == migration.map_venue_lifecycle)
-        constraint_index = operation_names.index("venue_lifecycle_active_consistent")
+        constraint_index = next(
+            index for index, operation in enumerate(migration.Migration.operations)
+            if getattr(getattr(operation, "constraint", None), "name", None) == "venue_lifecycle_active_consistent"
+        )
         self.assertLess(mapping_index, constraint_index)
 
     def test_reusable_location_snapshot_is_schema_versioned_and_not_refreshed_by_unrelated_edit(self):
