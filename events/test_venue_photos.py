@@ -146,6 +146,19 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         self.assertEqual(response.status_code, 404)
         self.assert_private_photo_headers(response)
 
+    @patch("events.media_access.default_storage")
+    def test_photo_access_keeps_native_preview_revocation_aware_in_s3_mode(self, storage):
+        storage.exists.return_value = True
+        with override_settings(USE_S3_STORAGE=True):
+            response = self.authenticated_client().get(
+                f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/access/"
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["delivery"], "api-stream")
+        self.assertIsNone(response.json()["expires_in"])
+        self.assertTrue(response.json()["url"].endswith("/preview/"))
+        self.assert_private_photo_headers(response)
+
     @patch("events.photo_views.photo_access", side_effect=MediaAccessUnavailable())
     def test_photo_access_signing_failure_is_non_cacheable(self, _photo_access):
         response = self.authenticated_client().get(

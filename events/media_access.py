@@ -58,6 +58,20 @@ def private_storage_payload(*, storage_key, preview_url):
     return {"delivery": "signed-url", "url": url, "expires_in": ttl}
 
 
+def api_stream_payload(*, storage_key, preview_url):
+    """Return a revocation-aware API stream descriptor for native media consumers."""
+    if not storage_key:
+        raise Http404("Media file is unavailable.")
+    try:
+        if not default_storage.exists(storage_key):
+            raise Http404("Media file is unavailable.")
+    except (FileNotFoundError, OSError):
+        raise Http404("Media file is unavailable.") from None
+    except (BotoCoreError, ClientError):
+        raise MediaAccessUnavailable() from None
+    return {"delivery": "api-stream", "url": preview_url, "expires_in": None}
+
+
 def media_access_payload(*, media, preview_url):
     require_uploaded_media(media)
     return private_storage_payload(storage_key=media.storage_object_key, preview_url=preview_url)

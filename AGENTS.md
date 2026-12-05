@@ -5,6 +5,12 @@ adds API-specific testing and performance requirements; it does not change
 authorization, security, execution-approval, repository-ownership, migration,
 or deployment boundaries.
 
+For media endpoints and storage behavior, the canonical cross-repository
+standard is [docs/MEDIA_DELIVERY.md](docs/MEDIA_DELIVERY.md). Keep API
+authorization authoritative and preserve the distinction between native
+protected image/video preview and the protected binary contract used by PDF.js
+and document downloads.
+
 ## Testing and performance
 
 The authoritative testing, performance, fixture, isolation, troubleshooting,
