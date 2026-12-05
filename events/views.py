@@ -80,8 +80,13 @@ def _positive_query_ids(params, *names):
         named_values.extend((name, raw) for raw in params.getlist(name))
     result = []
     for name, raw in named_values:
-        for value in str(raw).split(","):
+        raw_value = str(raw).strip()
+        if not raw_value:
+            continue
+        for value in raw_value.split(","):
             value = value.strip()
+            if not value:
+                raise serializers.ValidationError({name: "Use one or more positive integer IDs."})
             try:
                 identifier = int(value)
             except (TypeError, ValueError):

@@ -20,7 +20,8 @@ from events.admin import EventCategoryAdmin, EventTagAdmin
 from events.models import Event, EventCategory, EventSeries, EventTag
 from events.serializers import EventCategorySerializer, EventSerializer
 from events.services import create_event, create_event_series, create_event_taxonomy, update_event
-from events.views import _apply_event_taxonomy_filters, _taxonomy_allowed
+from events.views import _apply_event_taxonomy_filters, _positive_query_ids, _taxonomy_allowed
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from people.models import Person
 from accounts.models import User
 from staff_access.models import StaffRole, StaffRoleAssignment
@@ -39,6 +40,21 @@ class EventTaxonomyCapabilityCompatibilityTests(SimpleTestCase):
             has_capability.side_effect = lambda _user, capability, request=None: capability == CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
             self.assertTrue(_taxonomy_allowed(user, EventCategory, request))
             self.assertTrue(_taxonomy_allowed(user, EventTag, request))
+
+
+class EventTaxonomyQueryParsingTests(SimpleTestCase):
+    def test_omitted_and_empty_classification_filters_mean_no_filter(self):
+        self.assertEqual(_positive_query_ids(QueryDict(""), "categories", "tags"), [])
+        empty = QueryDict("categories=&tags=")
+        self.assertEqual(_positive_query_ids(empty, "categories", "tags"), [])
+
+    def test_classification_filters_accept_comma_lists_and_reject_malformed_ids(self):
+        params = QueryDict("categories=2,5&categories=5&tags=7")
+        self.assertEqual(_positive_query_ids(params, "categories"), [2, 5])
+        with self.assertRaises(DRFValidationError):
+            _positive_query_ids(QueryDict("categories=2,,5"), "categories")
+        with self.assertRaises(DRFValidationError):
+            _positive_query_ids(QueryDict("tags=not-an-id"), "tags")
 
 
 @override_settings(ROOT_URLCONF="config.urls")
