@@ -117,6 +117,43 @@ class VenuePhotoLifecycleFilterSpecifications(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("status", response.json())
 
+    def assert_private_photo_headers(self, response):
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+
+    def test_photo_access_and_preview_errors_are_non_cacheable(self):
+        venue_access = f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/access/"
+        space_access = f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/{self.space_inactive.pk}/access/"
+
+        denied = APIClient().get(venue_access)
+        self.assertEqual(denied.status_code, 401)
+        self.assert_private_photo_headers(denied)
+
+        client = self.authenticated_client()
+        for url in (
+            f"/api/v1/venues/{self.venue.pk}/photos/999999/access/",
+            f"/api/v1/venues/{self.venue.pk}/photos/999999/preview/",
+            f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/999999/access/",
+            f"/api/v1/venues/{self.venue.pk}/spaces/{self.space.pk}/photos/999999/preview/",
+        ):
+            with self.subTest(url=url):
+                response = client.get(url)
+                self.assertEqual(response.status_code, 404)
+                self.assert_private_photo_headers(response)
+
+        # An inactive photo is unavailable even though the caller is authorized.
+        response = client.get(space_access)
+        self.assertEqual(response.status_code, 404)
+        self.assert_private_photo_headers(response)
+
+    @patch("events.photo_views.photo_access", side_effect=MediaAccessUnavailable())
+    def test_photo_access_signing_failure_is_non_cacheable(self, _photo_access):
+        response = self.authenticated_client().get(
+            f"/api/v1/venues/{self.venue.pk}/photos/{self.active.pk}/access/"
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assert_private_photo_headers(response)
+
     @patch("events.photo_views.create_photo")
     def test_venue_upload_forwards_file_as_uploaded_file(self, create_photo):
         create_photo.return_value = self.active

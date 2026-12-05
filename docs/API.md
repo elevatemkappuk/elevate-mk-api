@@ -3443,7 +3443,7 @@ authenticated exact target ownership.
 
 ## Venue photograph API
 
-Implemented in source, not runtime-verified: parent-scoped Venue and nested Space photo list/create, detail patch/soft removal, reorder, protected access, and preview routes. Multipart uploads accept `file`, `title`, `caption`, `alt_text`, and `is_cover`. Responses are explicit metadata projections and never expose storage keys, original filenames, uploader identities, or provider URLs. Writes are capability- and parent-scoped, cover replacement is atomic, and no CRM, Mobile, or Community contract was changed.
+Implemented in source, not runtime-verified: parent-scoped Venue and nested Space photo list/create, detail patch/soft removal, reorder, protected access, and preview routes. Multipart uploads accept `file`, `title`, `caption`, `alt_text`, and `is_cover`. Responses are explicit metadata projections and never expose storage keys, original filenames, uploader identities, or provider URLs. Writes are capability- and parent-scoped, cover replacement is atomic, and no CRM, Mobile, or Community contract was changed. Protected `access` and `preview` responses—including handled authentication, permission, unavailable-media, and storage errors—use `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
 
 ## Angular CRM Venue Management contract
 

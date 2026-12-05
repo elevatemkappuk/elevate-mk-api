@@ -169,7 +169,18 @@ class VenuePhotoReorderView(VenuePhotoListCreateView):
 class VenueSpacePhotoReorderView(VenuePhotoReorderView):
     owner_type = "space"
 
-class VenuePhotoAccessView(VenuePhotoBaseView):
+
+class ProtectedVenuePhotoReadView(VenuePhotoBaseView):
+    """Apply private-response headers to successful and handled error responses."""
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+
+class VenuePhotoAccessView(ProtectedVenuePhotoReadView):
     access_route = "venue-photo-preview"
 
     def get(self, request, venue_pk, photo_id, space_pk=None):
@@ -184,8 +195,6 @@ class VenuePhotoAccessView(VenuePhotoBaseView):
         if space_pk is not None:
             route_kwargs["space_pk"] = space_pk
         response = Response(photo_access(photo=photo, preview_url=reverse(self.access_route, kwargs=route_kwargs)))
-        response["Cache-Control"] = "private, no-store"
-        response["Referrer-Policy"] = "no-referrer"
         return response
 
     def _read(self, request):
@@ -202,7 +211,7 @@ class VenueSpacePhotoAccessView(VenuePhotoAccessView):
         return super().get(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
 
 
-class VenuePhotoPreviewView(VenuePhotoBaseView):
+class VenuePhotoPreviewView(ProtectedVenuePhotoReadView):
     preview_route = "venue-photo-preview"
 
     def get(self, request, venue_pk, photo_id, space_pk=None):
@@ -215,9 +224,7 @@ class VenuePhotoPreviewView(VenuePhotoBaseView):
         except (Venue.DoesNotExist, VenueSpace.DoesNotExist, VenuePhoto.DoesNotExist, VenueSpacePhoto.DoesNotExist, FileNotFoundError, OSError):
             raise Http404
         response = FileResponse(handle, content_type=photo.mime_type)
-        response["Cache-Control"] = "private, no-store"
         response["Content-Disposition"] = "inline"
-        response["Referrer-Policy"] = "no-referrer"
         return response
 
     def _read(self, request):
