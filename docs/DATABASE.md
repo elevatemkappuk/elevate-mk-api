@@ -1835,3 +1835,14 @@ without provider data or protected location values.
 ## Events V1 photograph database impact
 
 The unexecuted additive photograph migration adds opaque per-Venue and per-Space photo namespaces; photo caption, file size, width, height, and updated-by metadata; and active-gallery ordering constraints for `VenuePhoto` and `VenueSpacePhoto`. Existing namespace values are generated per row before the fields become non-null and unique. Existing IDs, parent relationships, timestamps, snapshots, and provenance are preserved. Active non-cover gallery rows are deterministically normalized by owner. Reverse migration is schema-only for the added fields and constraints; it does not restore pre-normalization order or remove storage objects. No operational database was accessed and no migration was executed.
+
+## Events V1 Speaker foundation
+
+The additive `events.0012_speaker_foundation` migration defines the independent
+Events-owned `Speaker` record and `SpeakerSkill` through model. Speaker stores
+required name fields, optional professional profile fields, protected Industry
+and Skill catalogue relations, archive/privacy state, responsible staff
+references, timestamps, and a monotonic revision. It has no Person identity,
+Membership, or ProfessionalProfile relation; User relations are limited to
+nullable staff attribution fields. The migration has not been
+applied; no operational database was accessed.

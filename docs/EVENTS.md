@@ -19,6 +19,34 @@ capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
 
+## Speaker Management V1 Phase 1 foundation
+
+**Implemented / source-inspected; tests and migration application are deferred to
+final Events Foundation hardening.** This phase adds an Events-owned `Speaker`
+record and independent `SpeakerSkill` through model. Speaker records are not
+linked to `Person`, `User`, `Membership`, or `ProfessionalProfile`; the only
+catalogue relation is the protected `professional_profiles.Industry` foreign
+key, and expertise uses `skills.Skill` through `SpeakerSkill`.
+
+The domain service supports validated profile creation/update, archive/restore,
+monotonic `revision` checks, and direct `privacy_restricted` state. Mutations
+lock the Speaker row, revalidate current lifecycle and catalogue state, and
+write audit events in the same transaction. Archived profiles cannot be edited
+until restored, and restoration does not remove privacy restriction. Privacy
+changes require the narrowly scoped `SPEAKER_PRIVACY_MANAGE` capability and a
+non-empty normalized justification; the privacy-domain audit stores the
+readable justification in protected metadata plus a digest, with the existing
+`PRIVACY_AUDIT` retention class. Ordinary operational activity does not expose
+this field. The capability is registered without a role default and is not
+activated for any role by this phase. All existing-record mutations require a
+matching revision and recheck capability after locking; no-op updates do not
+increment revision or create profile-update audit events.
+
+No Speaker REST endpoints, serializers, Event/EventSeries assignment, media,
+duplicate workflow, CRM changes, or public/mobile/community exposure are part
+of this phase. The two deferred media findings remain tracked as
+`EVENTS-MEDIA-001` and `EVENTS-MEDIA-002` and are not remediated here.
+
 ## Venue and location foundation
 
 **Implemented in the current working tree; runtime and migration verification

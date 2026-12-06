@@ -799,3 +799,19 @@ not bypassed by those forms. No Django superuser issue is changed here.
 ## Events V1 photograph authorization
 
 CRM Venue and Space photograph reads and protected delivery require both `EVENTS_READ` and `EVENTS_VENUE_OPERATIONS_READ`. CRM upload, metadata update, cover replacement, reorder, and soft removal require both `EVENTS_VENUE_MANAGE` and `EVENTS_VENUE_OPERATIONS_MANAGE`. Backend lookups bind every CRM operation to the requested parent and photo ID. Django Admin remains a trusted administrative and technical interface governed by standard Django Admin authentication and model permissions; it is not subject to these CRM capability gates. This does not alter ordinary CRM API authorization. Runtime authorization and regression execution remain unverified.
+
+## Events V1 Speaker foundation authorization
+
+Speaker domain services reuse backend Events create/edit/archive/restore
+capabilities for staff-wide management and perform request-time capability
+evaluation. Privacy restriction changes use the narrowly scoped
+`SPEAKER_PRIVACY_MANAGE` capability, registered by `staff_access.0017` without
+role defaults; no role is silently activated by this phase. Privacy operations
+require a mandatory normalized justification, lock the Speaker row, recheck
+capability and lifecycle state, check the required expected revision, and write
+a privacy-domain audit event atomically. Denials are safely audited and fail
+closed. No Speaker endpoint or response projection exists in this phase, so
+endpoint exposure, CRM compatibility, revocation execution, and runtime
+authorization remain **Unverified** pending final hardening. Future API views,
+serializers, background jobs, and assignment services must use the Speaker
+service boundary rather than direct model writes.

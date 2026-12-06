@@ -125,6 +125,27 @@ The remaining findings require targeted verification before acceptance; the
 historical working-tree findings above are retained for traceability and are
 superseded by the current committed source references.
 
+## Speaker Management V1 Phase 1 implementation status
+
+The API source now contains the approved independent Speaker foundation:
+`events.Speaker`, `events.SpeakerSkill`, transactional domain services, the
+`SPEAKER_PRIVACY_MANAGE` capability definition/migration, and focused backend
+regression tests in `events/test_speakers.py`. Tests were added but not
+executed, and `events.0012_speaker_foundation` / `staff_access.0017` were not
+applied. The migration records the model's HTTP/HTTPS URL validators. No
+Speaker REST endpoint, serializer, Event/EventSeries assignment, media, CRM,
+or public/mobile/community change is included.
+
+Source-level access-control status is: least privilege and backend authority
+**Implemented**; deny-by-default, lifecycle revalidation, stale-revision
+protection, privacy justification, atomic audit, and denial logging
+**Implemented in the service path**; runtime authorization, revocation,
+horizontal/vertical escalation, migration application, and executed regression
+coverage **Unverified**. Protected justifications are retained only in
+privacy-domain audit metadata under `PRIVACY_AUDIT`; a dedicated Speaker audit
+projection remains Phase 2. No role default is granted for
+`SPEAKER_PRIVACY_MANAGE`.
+
 ## Deferred media hardening findings
 
 The following two Medium-severity findings were registered from the read-only
