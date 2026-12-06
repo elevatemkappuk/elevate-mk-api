@@ -88,6 +88,51 @@ No Event/Event Series assignment, photograph, public/mobile/community, or CRM
 frontend functionality is implemented in Phase 2. The two deferred media findings remain tracked as
 `EVENTS-MEDIA-001` and `EVENTS-MEDIA-002` and are not remediated here.
 
+## Speaker Management V1 Phase 3 assignments
+
+**Implemented / source-inspected; automated tests and migration application remain
+deferred to final Events Foundation hardening.** Phase 3 adds independent
+`EventSpeaker` and `EventSeriesSpeaker` assignment models. Each assignment has
+one backend-authoritative `SpeakerAssignmentRole`, a monotonic assignment
+revision, creation/update attribution, and soft-removal metadata. Database
+uniqueness is enforced for each parent/Speaker pair regardless of removal state;
+reinstatement reuses the original row.
+
+Assignment writes are service-owned and use the lock order parent resource,
+Speaker, then assignment. Event assignment management reuses `EVENTS_EDIT`;
+Event Series assignment management reuses `EVENTS_SERIES_MANAGE`; reads require
+`EVENTS_READ`. New assignments and reinstatements reject archived or
+privacy-restricted Speakers. Role changes, removal, and reinstatement require
+the assignment revision. No-op role changes do not increment revision or write
+an audit event.
+
+The shared role order is Keynote Speaker, Host, MC, Guest Speaker, Speaker,
+Moderator, Panellist, Workshop Leader, Facilitator, Interviewer, and
+Interviewee. Within a role, API line-ups order by case-insensitive surname,
+case-insensitive first name, and stable Speaker/assignment identifiers.
+Event and Event Series assignments do not inherit or propagate to one another.
+
+The assignment APIs are:
+
+- `GET`/`POST` `/api/v1/events/{id}/speakers/`
+- `GET`/`PATCH`/`DELETE` `/api/v1/events/{id}/speakers/{assignment_id}/`
+- `POST` `/api/v1/events/{id}/speakers/{assignment_id}/reinstate/`
+- equivalent `/api/v1/event-series/{id}/speakers/` routes
+- `GET` `/api/v1/speakers/{id}/assignments/`
+
+POST accepts an existing `speaker_id` or an inline reusable Speaker profile.
+Inline creation reuses signed duplicate-review confirmation and runs Speaker
+creation, assignment creation, and mandatory audit writes in one transaction.
+Assignment history and parent/Speaker activity projections use explicit safe
+allowlists. The Speaker directory supports `event` and `event_series` filters
+and active assignment counts without duplicate rows.
+
+Speaker archive responses include safe warnings for active assignments on
+upcoming Events and active Event Series. Archiving never removes assignments,
+unpublishes parents, or changes privacy state. Photograph management,
+frontend/public/mobile/community integration, programme/session models,
+invitations, bookings, and attendance remain outside Phase 3.
+
 ## Venue and location foundation
 
 **Implemented in the current working tree; runtime and migration verification

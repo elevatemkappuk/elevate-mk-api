@@ -2,7 +2,7 @@ import hashlib
 import logging
 
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import Http404
 from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, status
@@ -24,6 +24,7 @@ from events.speaker_services import (
     archive_speaker, create_speaker, duplicate_candidate_summary, find_duplicate_candidates,
     remove_speaker_privacy_restriction, restrict_speaker, restore_speaker, update_speaker,
 )
+from events.assignment_services import upcoming_speaker_assignment_warnings
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import CRM_OPERATIONAL_ROLE_CODES, user_has_any_active_staff_role, user_has_capability
 
@@ -94,7 +95,10 @@ class SpeakerPagination(PageNumberPagination):
 
 
 def _speaker_queryset():
-    return Speaker.objects.select_related("industry").prefetch_related("areas_of_expertise")
+    return Speaker.objects.select_related("industry").prefetch_related("areas_of_expertise").annotate(
+        event_assignment_count=Count("event_assignments", filter=Q(event_assignments__removed_at__isnull=True), distinct=True),
+        event_series_assignment_count=Count("series_assignments", filter=Q(series_assignments__removed_at__isnull=True), distinct=True),
+    )
 
 
 class SpeakerDirectoryView(SpeakerBaseView):
@@ -118,6 +122,10 @@ class SpeakerDirectoryView(SpeakerBaseView):
             queryset = queryset.filter(industry_id=params["industry"])
         if params.get("skill"):
             queryset = queryset.filter(areas_of_expertise__id=params["skill"]).distinct()
+        if params.get("event"):
+            queryset = queryset.filter(event_assignments__event_id=params["event"], event_assignments__removed_at__isnull=True).distinct()
+        if params.get("event_series"):
+            queryset = queryset.filter(series_assignments__series_id=params["event_series"], series_assignments__removed_at__isnull=True).distinct()
         if params.get("q"):
             q = params["q"].strip()
             queryset = queryset.filter(
@@ -203,10 +211,12 @@ class SpeakerLifecycleView(SpeakerBaseView):
         except Speaker.DoesNotExist:
             raise Http404
         values = serializer.validated_data
+        assignment_warnings = []
         try:
             if values["action"] == "archive":
                 if not self.allowed(request, CapabilityDefinition.EVENTS_ARCHIVE):
                     return self.deny()
+                assignment_warnings = upcoming_speaker_assignment_warnings(speaker)
                 speaker = archive_speaker(speaker=speaker, actor=request.user, request=request, expected_revision=values["expected_revision"])
             else:
                 if not self.allowed(request, CapabilityDefinition.EVENTS_RESTORE):
@@ -216,7 +226,10 @@ class SpeakerLifecycleView(SpeakerBaseView):
             return self.deny()
         except DjangoValidationError as exc:
             return self.validation_error(exc)
-        return Response(SpeakerRepresentationSerializer(speaker).data)
+        response_data = SpeakerRepresentationSerializer(speaker, context={"request": request}).data
+        if values["action"] == "archive":
+            response_data["assignment_warnings"] = assignment_warnings
+        return Response(response_data)
 
 
 class SpeakerPrivacyView(SpeakerBaseView):
@@ -246,7 +259,10 @@ class SpeakerPrivacyView(SpeakerBaseView):
 
 
 def _ordinary_speaker_activity_queryset(pk):
-    return AuditEvent.objects.operational().filter(entity_type="Speaker", entity_id=str(pk)).select_related("actor_user").order_by("-occurred_at", "-id")
+    return AuditEvent.objects.operational().filter(
+        Q(entity_type="Speaker", entity_id=str(pk))
+        | Q(entity_type__in=("EventSpeaker", "EventSeriesSpeaker"), metadata__speaker_id=pk)
+    ).select_related("actor_user").order_by("-occurred_at", "-id")
 
 
 class SpeakerActivityView(SpeakerBaseView):

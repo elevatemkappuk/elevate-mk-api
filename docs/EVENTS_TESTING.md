@@ -171,6 +171,26 @@ denials are not persisted while authenticated admission and capability denials
 are audited without request metadata leakage.
 Tests remain **Implemented / Unexecuted**.
 
+## Speaker Management V1 Phase 3 assignment coverage
+
+Phase 3 adds 12 targeted assignment tests in `events/test_speaker_assignments.py`
+while preserving the existing 31 Speaker tests, for 43 Speaker-focused tests in
+total. Coverage includes model uniqueness and default roles, independent Event
+and Event Series assignments, deterministic role ordering, revision-protected
+role changes, no-op changes, soft removal and reinstatement, archived/restricted
+Speaker rejection, archive preservation, atomic inline creation rollback,
+nested parent-scoped APIs, assignment history, capability denial, and safe
+response projection. Tests are **Implemented / Unexecuted** in accordance with
+the Phase 3 execution restriction.
+
+Phase 3 source evidence is in `events/models.py`,
+`events/assignment_services.py`, `events/assignment_views.py`, and
+`events/speaker_views.py`. Migration `events.0013_eventseriesspeaker_eventspeaker`
+defines the two explicit assignment tables, parent/Speaker uniqueness, lifecycle
+indexes, role choices, attribution fields, and assignment revisions. Runtime
+authorization, migration application, concurrency execution, API response
+verification, and complete schema acceptance remain unverified.
+
 ## Deferred media hardening findings
 
 The following two Medium-severity findings were registered from the read-only

@@ -5,10 +5,23 @@ from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionV
 from events.catalogue_views import CatalogueActivityView, CatalogueImpactView, CatalogueLifecycleView, FacilityBulkAssignmentView, FacilityBulkImpactView, FacilityCategoryCatalogueDetailView, FacilityCategoryCatalogueView, FacilityCategoryReorderView, FacilityDefinitionCatalogueDetailView, FacilityDefinitionCatalogueView, LayoutTypeCatalogueDetailView, LayoutTypeCatalogueView, LayoutTypeReorderView, SpaceFacilityBulkAssignmentView, SpaceFacilityBulkImpactView
 from events.photo_views import VenuePhotoAccessView, VenuePhotoDetailView, VenuePhotoListCreateView, VenuePhotoPreviewView, VenuePhotoReorderView, VenueSpacePhotoAccessView, VenueSpacePhotoDetailView, VenueSpacePhotoListCreateView, VenueSpacePhotoPreviewView, VenueSpacePhotoReorderView
 from events.speaker_views import SpeakerActivityView, SpeakerDetailView, SpeakerDirectoryView, SpeakerLifecycleView, SpeakerPrivacyActivityView, SpeakerPrivacyView
+from events.assignment_views import (
+    EventSeriesSpeakerAssignmentDetailView, EventSeriesSpeakerAssignmentListView,
+    EventSeriesSpeakerAssignmentReinstateView, EventSpeakerAssignmentDetailView,
+    EventSpeakerAssignmentListView, EventSpeakerAssignmentReinstateView,
+    SpeakerAssignmentHistoryView,
+)
 
 urlpatterns = [
+    path("events/<int:parent_id>/speakers/", EventSpeakerAssignmentListView.as_view(), name="event-speaker-assignment-list"),
+    path("events/<int:parent_id>/speakers/<int:assignment_id>/reinstate/", EventSpeakerAssignmentReinstateView.as_view(), name="event-speaker-assignment-reinstate"),
+    path("events/<int:parent_id>/speakers/<int:assignment_id>/", EventSpeakerAssignmentDetailView.as_view(), name="event-speaker-assignment-detail"),
+    path("event-series/<int:parent_id>/speakers/", EventSeriesSpeakerAssignmentListView.as_view(), name="event-series-speaker-assignment-list"),
+    path("event-series/<int:parent_id>/speakers/<int:assignment_id>/reinstate/", EventSeriesSpeakerAssignmentReinstateView.as_view(), name="event-series-speaker-assignment-reinstate"),
+    path("event-series/<int:parent_id>/speakers/<int:assignment_id>/", EventSeriesSpeakerAssignmentDetailView.as_view(), name="event-series-speaker-assignment-detail"),
     path("speakers/", SpeakerDirectoryView.as_view(), name="speaker-list-create"),
     path("speakers/<int:pk>/", SpeakerDetailView.as_view(), name="speaker-detail"),
+    path("speakers/<int:pk>/assignments/", SpeakerAssignmentHistoryView.as_view(), name="speaker-assignment-history"),
     path("speakers/<int:pk>/lifecycle/", SpeakerLifecycleView.as_view(), name="speaker-lifecycle"),
     path("speakers/<int:pk>/privacy/activity/", SpeakerPrivacyActivityView.as_view(), name="speaker-privacy-activity"),
     path("speakers/<int:pk>/privacy/<str:action>/", SpeakerPrivacyView.as_view(), name="speaker-privacy"),

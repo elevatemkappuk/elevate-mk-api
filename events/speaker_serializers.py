@@ -21,6 +21,8 @@ class SpeakerSkillSerializer(serializers.Serializer):
 class SpeakerRepresentationSerializer(serializers.ModelSerializer):
     industry = serializers.SerializerMethodField()
     areas_of_expertise = serializers.SerializerMethodField()
+    event_assignment_count = serializers.SerializerMethodField()
+    event_series_assignment_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Speaker
@@ -28,7 +30,8 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
             "id", "first_name", "last_name", "professional_headline", "job_title",
             "company_or_organisation", "industry", "areas_of_expertise", "biography",
             "linkedin_url", "website_url", "is_archived", "privacy_restricted",
-            "revision", "created_at", "updated_at",
+            "revision", "created_at", "updated_at", "event_assignment_count",
+            "event_series_assignment_count",
         ]
         read_only_fields = fields
 
@@ -37,6 +40,12 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
 
     def get_areas_of_expertise(self, instance):
         return [{"id": skill.pk, "name": skill.name} for skill in instance.areas_of_expertise.all()]
+
+    def get_event_assignment_count(self, instance):
+        return getattr(instance, "event_assignment_count", instance.event_assignments.filter(removed_at__isnull=True).count())
+
+    def get_event_series_assignment_count(self, instance):
+        return getattr(instance, "event_series_assignment_count", instance.series_assignments.filter(removed_at__isnull=True).count())
 
 
 class SpeakerWriteSerializer(serializers.Serializer):
@@ -89,6 +98,8 @@ class SpeakerDirectoryQuerySerializer(serializers.Serializer):
     privacy = serializers.ChoiceField(choices=["restricted", "unrestricted", "all"], default="all")
     industry = serializers.IntegerField(min_value=1, required=False)
     skill = serializers.IntegerField(min_value=1, required=False)
+    event = serializers.IntegerField(min_value=1, required=False)
+    event_series = serializers.IntegerField(min_value=1, required=False)
     ordering = serializers.ChoiceField(choices=["name", "-name", "created", "-created"], default="name")
     page = serializers.IntegerField(min_value=1, required=False)
     page_size = serializers.IntegerField(min_value=1, max_value=100, required=False, default=25)

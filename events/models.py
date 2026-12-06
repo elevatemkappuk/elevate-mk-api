@@ -995,3 +995,63 @@ class SpeakerSkill(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["speaker", "skill"], name="speaker_skill_unique"),
         ]
+
+
+class SpeakerAssignmentRole(models.TextChoices):
+    SPEAKER = "SPEAKER", "Speaker"
+    KEYNOTE_SPEAKER = "KEYNOTE_SPEAKER", "Keynote Speaker"
+    GUEST_SPEAKER = "GUEST_SPEAKER", "Guest Speaker"
+    PANELLIST = "PANELLIST", "Panellist"
+    MODERATOR = "MODERATOR", "Moderator"
+    HOST = "HOST", "Host"
+    MC = "MC", "MC"
+    FACILITATOR = "FACILITATOR", "Facilitator"
+    WORKSHOP_LEADER = "WORKSHOP_LEADER", "Workshop Leader"
+    INTERVIEWER = "INTERVIEWER", "Interviewer"
+    INTERVIEWEE = "INTERVIEWEE", "Interviewee"
+
+
+class EventSpeaker(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="speaker_assignments")
+    speaker = models.ForeignKey(Speaker, on_delete=models.PROTECT, related_name="event_assignments")
+    primary_role = models.CharField(max_length=24, choices=SpeakerAssignmentRole.choices, default=SpeakerAssignmentRole.SPEAKER)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_removed")
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["primary_role", "speaker__last_name", "speaker__first_name", "speaker_id", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["event", "speaker"], name="event_speaker_event_speaker_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["event", "removed_at", "primary_role", "speaker"], name="event_speaker_active_idx"),
+            models.Index(fields=["speaker", "removed_at", "event"], name="event_speaker_history_idx"),
+        ]
+
+
+class EventSeriesSpeaker(models.Model):
+    series = models.ForeignKey(EventSeries, on_delete=models.PROTECT, related_name="speaker_assignments")
+    speaker = models.ForeignKey(Speaker, on_delete=models.PROTECT, related_name="series_assignments")
+    primary_role = models.CharField(max_length=24, choices=SpeakerAssignmentRole.choices, default=SpeakerAssignmentRole.SPEAKER)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_removed")
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["primary_role", "speaker__last_name", "speaker__first_name", "speaker_id", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["series", "speaker"], name="event_series_speaker_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["series", "removed_at", "primary_role", "speaker"], name="series_speaker_active_idx"),
+            models.Index(fields=["speaker", "removed_at", "series"], name="series_speaker_history_idx"),
+        ]
