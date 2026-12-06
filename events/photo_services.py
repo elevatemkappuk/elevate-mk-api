@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
-from events.media_access import private_storage_payload
+from events.media_access import api_stream_payload
 from events.models import Venue, VenuePhoto, VenueSpace, VenueSpacePhoto, VenueLifecycleState
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
@@ -297,7 +297,7 @@ def reorder_photos(*, owner_type, owner, photo_ids, actor, request=None):
 
 
 def photo_access(*, photo, preview_url):
-    return private_storage_payload(storage_key=photo.storage_object_key, preview_url=preview_url)
+    return api_stream_payload(storage_key=photo.storage_object_key, preview_url=preview_url)
 
 
 def photo_response(photo):

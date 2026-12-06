@@ -167,9 +167,10 @@ uses CRM session authentication with capability checks on every request.
   hourly, daily, session, event, and other, while charging basis supports
   fixed, starting-from, free, and quote-required states with database and
   service validation. Currency codes use the application ISO 4217 registry.
-  Cover flags are unique among
-  active Venue and Space photos; photo upload/replacement and signed delivery
-  remain outside this implementation.
+  Cover flags are unique among active Venue and Space photos. Venue and Space
+  photo upload, replacement, and protected preview routes are implemented; the
+  CRM's approved native image preview uses the authenticated `/preview/`
+  endpoint directly. The photo preview does not use a storage signed URL.
 - Event and EventSeries location assignment paths lock the selected Venue and
   Space during validation and continue to preserve historical snapshots. No
   structured Event/Series write, refresh, or recovery workflow is added here.
@@ -537,6 +538,48 @@ and Event Series return exactly three fields:
 | `url` | Storage-generated signed HTTPS URL | Relative, authorized API `/preview/` URL for the same parent and media |
 | `expires_in` | Positive integer seconds, at most `300` | `null` |
 
+#### Protected media delivery matrix
+
+| Media use | Browser request | Local storage | S3 storage | Storage-origin allowlist |
+| --- | --- | --- | --- | --- |
+| Venue photograph preview | Native `<img crossorigin="use-credentials">` requests `GET /api/v1/venues/{venue_id}/photos/{photo_id}/preview/` with the API session cookie; browser rendering requires exact-origin API CORS permission and `Access-Control-Allow-Credentials: true` | API streams the file with `FileResponse` | API preview route serves the file through Django storage; it does not redirect the browser to S3 | API `CORS_ALLOWED_ORIGINS` exact CRM origin; no S3 or CRM storage-origin allowlist |
+| Space photograph preview | Native `<img crossorigin="use-credentials">` requests `GET /api/v1/venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/` with the API session cookie; browser rendering requires exact-origin API CORS permission and `Access-Control-Allow-Credentials: true` | API streams the file with `FileResponse` | API preview route serves the file through Django storage; it does not redirect the browser to S3 | API `CORS_ALLOWED_ORIGINS` exact CRM origin; no S3 or CRM storage-origin allowlist |
+| Event/Event Series binary media (including PDF.js) | CRM obtains an `/access/` grant and JavaScript fetches the full binary | Authenticated API `/preview/` stream | Short-lived signed URL fetched by JavaScript | Required for exact HTTPS storage origins used by signed binary retrieval |
+
+Venue and Space `/access/` routes retain the legacy response shape for
+compatibility but now return an API-stream descriptor in both storage modes.
+Native photograph consumers therefore revalidate the API session and
+capabilities on every preview request; they do not receive a storage bearer URL.
+
+**Venue/Space image performance trade-off — source/architecture note:** with
+S3-backed storage, the preview view opens the stored object and returns it via
+Django `FileResponse`; image bytes therefore pass through the API tier, which
+handles the response bandwidth and streaming. The view does not provide Range
+request support. This trade-off applies only to Venue/Space image previews.
+
+**API source behavior — Verified by source inspection:** Venue and Space
+preview routes use the CRM session authenticator and operational admission;
+the read check requires `EVENTS_READ` and
+`EVENTS_VENUE_OPERATIONS_READ`. The response, including handled errors, sets
+`Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. The
+CRM image element uses `crossorigin="use-credentials"`. Existing API
+`CORS_ALLOWED_ORIGINS` configuration must allow the exact CRM origin and
+credentialed CORS must return `Access-Control-Allow-Credentials: true` for the
+browser to expose/render the image. This uses existing API CORS configuration;
+it adds no API contract and does not change S3 bucket CORS. An unlisted-origin
+image request may still be sent, but the browser blocks access to its response
+and the image does not render. The preview view scopes the active photo lookup
+to the requested Venue or Space.
+It does not reject a photo because its parent Venue or Space is archived: an
+active photo remains previewable when ownership and the read capabilities
+pass. **Browser behavior — Verified only for the supplied isolated synthetic
+Chrome check:** a credentialed native image request across localhost ports
+carried the HttpOnly session cookie from the exact allowlisted CRM origin and
+rendered; from an unlisted synthetic origin, Chrome reported `naturalWidth` 0
+and did not render the image. The request may still be sent from that origin.
+Authenticated deployment and staging behavior remain **Unverified**; see the
+staging acceptance gate in [Deployment](DEPLOYMENT.md#venue-space-credentialed-image-cors).
+
 The signer honors the shorter of 300 seconds, `AWS_QUERYSTRING_EXPIRE`, and the
 storage instance expiry. It does not change the shared storage configuration.
 Unsigned storage configuration, an unsigned custom domain, invalid expiry, or
@@ -795,7 +838,14 @@ operational validation step.
 
 ## Events V1 venue and space photographs
 
-The source implementation is present in the API working tree and remains unapplied and unexecuted. Venue and VenueSpace photographs are independently owned, soft-removed, and stored under opaque per-owner namespaces. Uploads are server-decoded with Pillow, limited to JPEG, PNG, or WebP, bounded by size and dimensions, EXIF-transposed, and re-encoded without source metadata. API projections exclude storage keys, original filenames, uploader identities, and provider details.
+The source implementation is present and the delivery behavior is verified by
+source inspection and focused regression coverage; deployed migration and
+staging-browser verification remain separate acceptance gates. Venue and
+VenueSpace photographs are independently owned, soft-removed, and stored under
+opaque per-owner namespaces. Uploads are server-decoded with Pillow, limited to
+JPEG, PNG, or WebP, bounded by size and dimensions, EXIF-transposed, and
+re-encoded without source metadata. API projections exclude storage keys,
+original filenames, uploader identities, and provider details.
 
 Parent-scoped routes cover list/create, detail update/soft removal, protected access, local preview, and gallery reorder for both Venues and nested Spaces. CRM reads require `EVENTS_READ` plus `EVENTS_VENUE_OPERATIONS_READ`; CRM writes require `EVENTS_VENUE_MANAGE` plus `EVENTS_VENUE_OPERATIONS_MANAGE`. Venue, Space, capacity, rate, facility, contact, and photo Admin registrations use the existing domain services and data-integrity validation. Django Admin remains trusted and uses standard Admin authentication and model permissions; CRM capability gates do not apply to Admin. Permanent deletion remains disabled. The additive photo-security migration backfills opaque namespaces per row, normalizes gallery order, and adds ordering constraints; it has not been executed. Dedicated Admin workflows for freshness, snapshot refresh, bulk refresh, recurrence recovery, and publication recovery remain deferred.
 
