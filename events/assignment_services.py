@@ -252,12 +252,28 @@ def _update_role(*, parent_model, parent_id, assignment_id, role, expected_revis
         return assignment
 
 
-def update_event_speaker_role(**kwargs):
-    return _run("EVENT_SPEAKER_ROLE_UPDATE", lambda: _update_role(parent_model=Event, capability=CapabilityDefinition.EVENTS_EDIT, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def update_event_speaker_role(*, event_id, assignment_id, primary_role, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SPEAKER_ROLE_UPDATE",
+        lambda: _update_role(
+            parent_model=Event, parent_id=event_id, assignment_id=assignment_id,
+            role=primary_role, expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_EDIT, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
-def update_event_series_speaker_role(**kwargs):
-    return _run("EVENT_SERIES_SPEAKER_ROLE_UPDATE", lambda: _update_role(parent_model=EventSeries, capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def update_event_series_speaker_role(*, series_id, assignment_id, primary_role, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SERIES_SPEAKER_ROLE_UPDATE",
+        lambda: _update_role(
+            parent_model=EventSeries, parent_id=series_id, assignment_id=assignment_id,
+            role=primary_role, expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
 def _change_removal(*, parent_model, parent_id, assignment_id, expected_revision, actor, capability, reinstate, request=None):

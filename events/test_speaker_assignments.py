@@ -151,6 +151,10 @@ class SpeakerAssignmentApiTests(TestCase):
         self.actor = User.objects.create_user(email="assignment-api@example.com", password="testpass123")
         self.client.force_authenticate(user=self.actor)
         self.event = Event.objects.create(name="API Forum", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London")
+        self.series = EventSeries.objects.create(
+            title="API Series", timezone="Europe/London", first_start_at=timezone.now() + timedelta(days=2),
+            recurrence_rule='{"frequency":"MONTHLY"}', generation_mode=EventSeries.GenerationMode.ROLLING,
+        )
         self.speaker = Speaker.objects.create(first_name="Ada", last_name="Lovelace")
 
     @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
@@ -168,6 +172,42 @@ class SpeakerAssignmentApiTests(TestCase):
         history = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
         self.assertEqual(history.status_code, 200)
         self.assertEqual(len(history.data), 1)
+
+    @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
+    @patch("events.speaker_views.user_has_capability", return_value=True)
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_role_update_api_accepts_event_and_series_parent_identifiers(self, _assignment_allowed, _view_allowed, _admitted):
+        event_create = self.client.post(
+            f"/api/v1/events/{self.event.pk}/speakers/",
+            {"speaker_id": self.speaker.pk},
+            format="json",
+        )
+        self.assertEqual(event_create.status_code, 201)
+        event_assignment_id = event_create.data["id"]
+
+        event_update = self.client.patch(
+            f"/api/v1/events/{self.event.pk}/speakers/{event_assignment_id}/",
+            {"primary_role": SpeakerAssignmentRole.HOST, "expected_revision": 1},
+            format="json",
+        )
+        self.assertEqual(event_update.status_code, 200)
+        self.assertEqual(event_update.data["primary_role"], SpeakerAssignmentRole.HOST)
+
+        series_create = self.client.post(
+            f"/api/v1/event-series/{self.series.pk}/speakers/",
+            {"speaker_id": self.speaker.pk},
+            format="json",
+        )
+        self.assertEqual(series_create.status_code, 201)
+        series_assignment_id = series_create.data["id"]
+
+        series_update = self.client.patch(
+            f"/api/v1/event-series/{self.series.pk}/speakers/{series_assignment_id}/",
+            {"primary_role": SpeakerAssignmentRole.KEYNOTE_SPEAKER, "expected_revision": 1},
+            format="json",
+        )
+        self.assertEqual(series_update.status_code, 200)
+        self.assertEqual(series_update.data["primary_role"], SpeakerAssignmentRole.KEYNOTE_SPEAKER)
 
     @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
     @patch("events.speaker_views.user_has_capability", return_value=False)
