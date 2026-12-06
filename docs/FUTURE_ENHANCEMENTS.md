@@ -13,6 +13,7 @@ An enhancement recorded here does not constitute authorization to implement it. 
 | FE-001 | Unified Physical Identity & Account Linking | Deferred | Post V1 |
 | FE-002 | Exceptional Account Recovery                | Deferred | Post V1 |
 | FE-003 | Django Admin Password Security Hardening    | Deferred | Post V1 |
+| EVENTS-AUDIT-001 | Protected denial-audit durability during audit persistence failure | Deferred | Final Events Foundation hardening |
 
 ## FE-001 — Unified Physical Identity & Account Linking
 
@@ -213,6 +214,58 @@ final security review.
 
 Deferral does not constitute security remediation or acceptance of residual
 risk for production release.
+
+---
+
+## EVENTS-AUDIT-001 — Protected denial-audit durability during audit persistence failure
+
+### Status
+
+Deferred — remediation pending.
+
+### Severity and target
+
+- Severity: Medium.
+- Target: Final Events Foundation hardening.
+- Separate implementation authorization is required before remediation.
+
+### Finding and verified source evidence
+
+The original OWASP finding is that denial-audit evidence may not remain durable
+when audit persistence fails. The Phase 2 source review verified the following:
+
+- `elevate-mk-api/events/speaker_services.py:107-126` re-raises
+  `PermissionDenied` after attempting the denial audit.
+- `elevate-mk-api/events/speaker_views.py:34-54` uses the corresponding safe
+  helper for API admission and capability denials.
+- Unauthorized operations remain denied, no protected mutation is committed,
+  and no protected data is returned by the denial path.
+- Privacy-safe operational diagnostics are emitted without request bodies,
+  credentials, justifications, or unnecessary personal data.
+- Successful protected privacy mutations remain transactionally dependent on
+  their privacy audit write; the write and state change are handled together at
+  `elevate-mk-api/events/speaker_services.py:326-341`.
+
+The authorization decision is fail-closed, but durable denial-audit evidence is
+not guaranteed when the shared audit store is unavailable. Runtime exploitability
+has not been verified and the finding has not been remediated.
+
+### Deferral conditions
+
+- The finding was identified through read-only OWASP source inspection.
+- The user approved deferral until final Events Foundation hardening.
+- Deferral is not permanent risk acceptance.
+- The finding must be revisited before final Events Foundation acceptance.
+- Future remediation must assess the shared audit infrastructure rather than
+  introduce a Speaker-specific queue, retry system, or fallback store.
+- Future work must define durable denial handling, privacy-safe diagnostics,
+  outage behavior, and targeted denial-audit failure and successful-mutation
+  rollback tests.
+
+The corrected behavior is consistent with `docs/AUTHORIZATION.md`: anonymous
+admission denials remain denied without persistent audit records, while
+authenticated admission and capability denials remain audited. Audit failure
+does not permit the protected action.
 
 ---
 

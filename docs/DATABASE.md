@@ -1846,3 +1846,10 @@ references, timestamps, and a monotonic revision. It has no Person identity,
 Membership, or ProfessionalProfile relation; User relations are limited to
 nullable staff attribution fields. The migration has not been
 applied; no operational database was accessed.
+
+Phase 2 adds no model or migration changes. The API uses the existing Speaker
+indexes and `SpeakerSkill` relation, applies `distinct()` for skill-filtered
+directory queries, and keeps duplicate review as a signed service-level
+confirmation rather than a uniqueness constraint. Operational migration,
+database locking behavior, and endpoint runtime evidence remain deferred to
+final hardening.

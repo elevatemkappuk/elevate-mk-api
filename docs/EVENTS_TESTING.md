@@ -125,16 +125,20 @@ The remaining findings require targeted verification before acceptance; the
 historical working-tree findings above are retained for traceability and are
 superseded by the current committed source references.
 
-## Speaker Management V1 Phase 1 implementation status
+## Speaker Management V1 Phase 2 implementation status
 
 The API source now contains the approved independent Speaker foundation:
 `events.Speaker`, `events.SpeakerSkill`, transactional domain services, the
-`SPEAKER_PRIVACY_MANAGE` capability definition/migration, and focused backend
-regression tests in `events/test_speakers.py`. Tests were added but not
-executed, and `events.0012_speaker_foundation` / `staff_access.0017` were not
-applied. The migration records the model's HTTP/HTTPS URL validators. No
-Speaker REST endpoint, serializer, Event/EventSeries assignment, media, CRM,
-or public/mobile/community change is included.
+`SPEAKER_PRIVACY_MANAGE` capability definition/migration, focused backend
+regression tests in `events/test_speakers.py`, and the Phase 2 staff API in
+`events/speaker_views.py` / `events/speaker_serializers.py`. Tests were added
+but not executed, and `events.0012_speaker_foundation` /
+`staff_access.0017` were not applied. The migration records the model's
+HTTP/HTTPS URL validators. Phase 2 routes cover directory/detail, profile
+creation/update, duplicate review/confirmation, lifecycle, privacy actions,
+ordinary activity, and protected privacy activity. No Event/EventSeries
+assignment, photograph, frontend, public, mobile, or community change is
+included.
 
 Source-level access-control status is: least privilege and backend authority
 **Implemented**; deny-by-default, lifecycle revalidation, stale-revision
@@ -143,8 +147,29 @@ protection, privacy justification, atomic audit, and denial logging
 horizontal/vertical escalation, migration application, and executed regression
 coverage **Unverified**. Protected justifications are retained only in
 privacy-domain audit metadata under `PRIVACY_AUDIT`; a dedicated Speaker audit
-projection remains Phase 2. No role default is granted for
-`SPEAKER_PRIVACY_MANAGE`.
+projection is now exposed only through the dedicated protected Phase 2 route.
+No role default is granted for `SPEAKER_PRIVACY_MANAGE`.
+
+## Phase 2 test coverage closeout
+
+The Speaker suite now contains 15 Phase 1 service tests and 16 Phase 2 API
+tests (31 total). The added API coverage includes unauthenticated access,
+active-only directory behavior, server-side search and pagination, duplicate
+review confirmation, expired and stale confirmation evidence, protected-field
+rejection, service delegation, ordinary activity redaction, authorized and
+unauthorized protected privacy-audit access, and fail-closed capability denial
+when denial-audit persistence fails.
+
+Covered by the combined suite are mandatory revisions, lifecycle/privacy
+authorization, lock-time capability revalidation, successful protected audit
+rollback, privacy justification handling, duplicate confirmation, and service
+mutation behavior. Material remaining gaps are runtime execution, full
+directory filter/sort matrix, concurrent matching creation, generic audit API
+leakage verification outside the Speaker activity route, and durable audit-store
+outage behavior. Speaker admission policy coverage now verifies that anonymous
+denials are not persisted while authenticated admission and capability denials
+are audited without request metadata leakage.
+Tests remain **Implemented / Unexecuted**.
 
 ## Deferred media hardening findings
 

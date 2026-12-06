@@ -811,7 +811,13 @@ require a mandatory normalized justification, lock the Speaker row, recheck
 capability and lifecycle state, check the required expected revision, and write
 a privacy-domain audit event atomically. Denials are safely audited and fail
 closed. No Speaker endpoint or response projection exists in this phase, so
-endpoint exposure, CRM compatibility, revocation execution, and runtime
-authorization remain **Unverified** pending final hardening. Future API views,
-serializers, background jobs, and assignment services must use the Speaker
-service boundary rather than direct model writes.
+The Phase 2 staff API maps directory/detail reads to `EVENTS_READ`, creation to
+`EVENTS_CREATE`, profile updates to `EVENTS_EDIT`, lifecycle actions to
+`EVENTS_ARCHIVE`/`EVENTS_RESTORE`, privacy actions to
+`SPEAKER_PRIVACY_MANAGE`, and protected privacy history to
+`PRIVACY_AUDIT_READ`. Speaker serializers expose explicit allowlists and all
+API writes delegate to domain services. Ordinary activity is operational-only;
+protected history uses the privacy queryset and hashed authorization target
+scope. Runtime authorization and executed regression coverage remain
+**Unverified** until final hardening. Assignment services, photographs, and
+consumer APIs remain out of scope.

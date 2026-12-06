@@ -3497,3 +3497,45 @@ GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/
 ```
 
 Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries accept the controlled `location_source` and `location_details` editor fields through service validation; `venue_snapshot` remains server-managed and raw snapshot writes are rejected. Location details are allowlisted in responses, with restricted arrival instructions capability-gated.
+# Speaker Management V1 Phase 2
+
+Staff CRM Speaker routes use CRM session authentication and active operational
+staff admission. Capability checks are backend-authoritative:
+`EVENTS_READ` for directory/detail/activity reads, `EVENTS_CREATE` for create,
+`EVENTS_EDIT` for profile PATCH, `EVENTS_ARCHIVE`/`EVENTS_RESTORE` for lifecycle,
+`SPEAKER_PRIVACY_MANAGE` for privacy actions, and `PRIVACY_AUDIT_READ` for
+protected privacy activity.
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| GET/POST | `/api/v1/speakers/` | Paginated allowlisted directory; POST accepts profile fields and may return `409 DUPLICATE_REVIEW_REQUIRED`. |
+| GET/PATCH | `/api/v1/speakers/{id}/` | Detail or revision-protected allowlisted profile update. PATCH requires `expected_revision`. |
+| POST | `/api/v1/speakers/{id}/lifecycle/` | `{action: archive\|restore, expected_revision}`. |
+| POST | `/api/v1/speakers/{id}/privacy/restrict/` | `{justification, expected_revision}`. |
+| POST | `/api/v1/speakers/{id}/privacy/restore/` | `{justification, expected_revision}`. |
+| GET | `/api/v1/speakers/{id}/activity/` | Operational audit projection with protected metadata removed. |
+| GET | `/api/v1/speakers/{id}/privacy/activity/` | Protected privacy-audit projection, including readable justification only for authorized auditors. |
+
+Directory query parameters are `q`, `lifecycle=active|archived|all`,
+`privacy=restricted|unrestricted|all`, `industry`, `skill`,
+`ordering=name|-name|created|-created`, `page`, and `page_size` (maximum 100).
+The default lifecycle is active and ordering is deterministic. Skill joins are
+deduplicated before pagination.
+
+Create and update serializers use explicit field allowlists. System-managed
+archive/privacy state, revision, attribution, and timestamps are not writable.
+Duplicate review compares normalized case-insensitive first/last names and
+normalized exact LinkedIn URLs across active and archived Speakers. A review
+response contains safe candidate summaries and a short-lived signed token;
+`confirm_distinct=true` plus that token is revalidated inside the creation
+transaction. There is no automatic merge or People-domain matching.
+
+Errors use the existing DRF envelopes: `400` validation/revision errors, `401`
+unauthenticated, `403` capability denial, `404` missing Speaker, `409` duplicate
+review, and `404` for unsupported action routes. All mutations delegate to
+`events.speaker_services`; direct serializer/model writes are not part of the
+API path.
+
+Phase 2 does not expose assignment counts, Event/Event Series relationships,
+photographs, public/mobile/community endpoints, or frontend changes. Automated
+Phase 2 tests are added but remain unexecuted pending final hardening.

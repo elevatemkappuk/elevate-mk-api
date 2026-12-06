@@ -24,9 +24,10 @@ see its [Events frontend documentation](../../elevate-mk-crm/docs/events-fronten
 **Implemented / source-inspected; tests and migration application are deferred to
 final Events Foundation hardening.** This phase adds an Events-owned `Speaker`
 record and independent `SpeakerSkill` through model. Speaker records are not
-linked to `Person`, `User`, `Membership`, or `ProfessionalProfile`; the only
-catalogue relation is the protected `professional_profiles.Industry` foreign
-key, and expertise uses `skills.Skill` through `SpeakerSkill`.
+linked to `Person`, `Membership`, or `ProfessionalProfile`; nullable `User`
+relations are limited to staff attribution. The only catalogue relation is the
+protected `professional_profiles.Industry` foreign key, and expertise uses
+`skills.Skill` through `SpeakerSkill`.
 
 The domain service supports validated profile creation/update, archive/restore,
 monotonic `revision` checks, and direct `privacy_restricted` state. Mutations
@@ -42,9 +43,49 @@ activated for any role by this phase. All existing-record mutations require a
 matching revision and recheck capability after locking; no-op updates do not
 increment revision or create profile-update audit events.
 
-No Speaker REST endpoints, serializers, Event/EventSeries assignment, media,
-duplicate workflow, CRM changes, or public/mobile/community exposure are part
-of this phase. The two deferred media findings remain tracked as
+## Speaker Management V1 Phase 2 API
+
+**Implemented / source-inspected; API tests remain unexecuted.** Staff CRM
+Speaker APIs are available under `/api/v1/speakers/` and use CRM session
+authentication plus active operational staff access. Reads require
+`EVENTS_READ`; creation uses `EVENTS_CREATE`; profile updates use `EVENTS_EDIT`;
+archive and restore use `EVENTS_ARCHIVE` and `EVENTS_RESTORE`; privacy actions
+use `SPEAKER_PRIVACY_MANAGE`; protected privacy history uses
+`PRIVACY_AUDIT_READ`.
+
+The implemented routes are:
+
+- `GET`/`POST` `/api/v1/speakers/`
+- `GET`/`PATCH` `/api/v1/speakers/{id}/`
+- `POST` `/api/v1/speakers/{id}/lifecycle/` with `archive` or `restore`
+- `POST` `/api/v1/speakers/{id}/privacy/restrict/`
+- `POST` `/api/v1/speakers/{id}/privacy/restore/`
+- `GET` `/api/v1/speakers/{id}/activity/`
+- `GET` `/api/v1/speakers/{id}/privacy/activity/`
+
+The directory defaults to active records and supports `q`, `lifecycle`,
+`privacy`, `industry`, `skill`, `ordering`, `page`, and `page_size`. Ordering is
+deterministic and skill joins are distinct before pagination. Responses are
+explicit allowlists and exclude protected justifications, digests, storage
+keys, photographs, assignments, and internal authorization metadata.
+
+Creation performs backend-authoritative exact normalized name and exact
+normalized LinkedIn duplicate review across active and archived Speakers. A
+possible duplicate returns `409 DUPLICATE_REVIEW_REQUIRED` with safe candidate
+summaries and a short-lived signed confirmation token. Explicit confirmation is
+revalidated inside the service transaction and audited; no merge or People
+record is created.
+
+All writes delegate to `events.speaker_services`; serializers reject unknown or
+protected fields. Revision checks, lock-time authorization, privacy
+justification requirements, transactional audit behavior, and no-op update
+behavior remain service-owned. Ordinary activity is operational-only and
+redacted. Protected privacy history is filtered by the Phase 1B privacy-audit
+policy and scoped to the requested Speaker, including the protected readable
+justification only for users with `PRIVACY_AUDIT_READ`.
+
+No Event/Event Series assignment, photograph, public/mobile/community, or CRM
+frontend functionality is implemented in Phase 2. The two deferred media findings remain tracked as
 `EVENTS-MEDIA-001` and `EVENTS-MEDIA-002` and are not remediated here.
 
 ## Venue and location foundation
