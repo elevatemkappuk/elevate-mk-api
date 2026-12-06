@@ -93,13 +93,14 @@ def sanitize_description_html(value):
     return "".join(parser.output)
 
 
-def _audit(*, action, event, actor, changes=None):
+def _audit(*, action, event, actor, changes=None, metadata=None):
     record_audit_event(
         action=action,
         actor_user=actor,
         entity_type="Event",
         entity_id=event.pk,
         changes=redact_location_audit_payload(changes or {}),
+        metadata=metadata or {},
     )
 
 
@@ -366,6 +367,9 @@ def create_event(*, actor, request=None, **values):
 
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.status == Event.Status.POSTPONED and {"start_at", "end_at", "timezone"}.intersection(values):
+        raise ValidationError({"event": "Postponed events must be rescheduled through the reschedule workflow."})
     tags = values.pop("tags", None)
     if "category" in values or tags is not None:
         category = values.get("category") if "category" in values else None
@@ -904,8 +908,8 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
             raise ValidationError({"event": "Events cannot be published while their venue is inactive."})
         if space and not space.is_active:
             raise ValidationError({"event": "Events cannot be published while their venue space is inactive."})
-        if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}):
-            raise ValidationError({"event": "Archived, cancelled, or completed events cannot be published."})
+        if not administrative_override and (event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED, Event.Status.POSTPONED}):
+            raise ValidationError({"event": "Archived, cancelled, completed, or postponed events cannot be published."})
         event.publication_status = Event.PublicationStatus.PUBLISHED
         event.publication_at = None
         event.first_published_at = event.first_published_at or timezone.now()
@@ -921,6 +925,12 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
         event.cancellation_reason = reason.strip()
         action = AuditEvent.Action.EVENT_CANCELLED
     elif transition == "postpone":
+        if event.status != Event.Status.SCHEDULED:
+            raise ValidationError({"event": "Only scheduled events can be postponed."})
+        if not reason.strip():
+            raise ValidationError({"reason": "A postponement reason is required."})
+        if len(reason.strip()) > 4000:
+            raise ValidationError({"reason": "The postponement reason must be 4,000 characters or fewer."})
         event.status = Event.Status.POSTPONED
         action = AuditEvent.Action.EVENT_POSTPONED
     elif transition == "archive":
@@ -947,7 +957,69 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
                 "publication_at": event.publication_at.isoformat() if event.publication_at else None,
             },
         })
-    _audit(action=action, event=event, actor=actor, changes=changes)
+    metadata = {"operation": "POSTPONED", "reason": reason.strip()} if transition == "postpone" else None
+    if transition == "postpone":
+        for schedule in EventPublicationSchedule.objects.select_for_update().filter(
+            event_id=event.pk,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            status=EventPublicationSchedule.Status.PENDING,
+        ):
+            schedule.status = EventPublicationSchedule.Status.CANCELLED
+            schedule.save(update_fields=["status", "updated_at"])
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_PUBLICATION_CANCELLED,
+                actor_user=actor,
+                entity_type="EventPublicationSchedule",
+                entity_id=schedule.pk,
+                metadata={"event_id": event.pk, "operation": "POSTPONEMENT_AUTO_CANCEL"},
+            )
+    _audit(action=action, event=event, actor=actor, changes=changes, metadata=metadata)
+    return event
+
+
+@transaction.atomic
+def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason=""):
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    reason = reason.strip()
+    if event.status != Event.Status.POSTPONED:
+        raise ValidationError({"event": "Only postponed events can be rescheduled."})
+    if not reason:
+        raise ValidationError({"reason": "A rescheduling reason is required."})
+    if len(reason) > 4000:
+        raise ValidationError({"reason": "The rescheduling reason must be 4,000 characters or fewer."})
+    if timezone.is_naive(start_at) or (end_at is not None and timezone.is_naive(end_at)):
+        raise ValidationError({"start_at": "Timezone-aware datetimes are required."})
+    if start_at <= timezone.now():
+        raise ValidationError({"start_at": "The replacement start must be in the future."})
+    if start_at == event.start_at:
+        raise ValidationError({"start_at": "The replacement start must differ from the original schedule."})
+    if end_at is not None and end_at <= start_at:
+        raise ValidationError({"end_at": "The replacement end must be after the replacement start."})
+    timezone_name = (timezone_name or event.timezone).strip()
+    try:
+        ZoneInfo(timezone_name)
+    except (KeyError, TypeError, ValueError):
+        raise ValidationError({"timezone": "Enter a valid IANA timezone."})
+    venue, space = _lock_event_location(event)
+    if venue and not venue.is_active:
+        raise ValidationError({"venue": "Only active venues may be assigned."})
+    if space and not space.is_active:
+        raise ValidationError({"venue_space": "Only active venue spaces may be assigned."})
+    old_schedule = {"start_at": _audit_value(event.start_at), "end_at": _audit_value(event.end_at), "timezone": event.timezone}
+    event.start_at = start_at
+    event.end_at = end_at
+    event.timezone = timezone_name
+    event.status = Event.Status.SCHEDULED
+    event.updated_by = actor
+    event.full_clean()
+    event.save(update_fields=["start_at", "end_at", "timezone", "status", "updated_by", "updated_at"])
+    _audit(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        event=event,
+        actor=actor,
+        changes={"start_at": {"from": old_schedule["start_at"], "to": _audit_value(start_at)}, "end_at": {"from": old_schedule["end_at"], "to": _audit_value(end_at)}, "timezone": {"from": old_schedule["timezone"], "to": timezone_name}, "status": {"from": Event.Status.POSTPONED, "to": Event.Status.SCHEDULED}},
+        metadata={"operation": "RESCHEDULED", "reason": reason},
+    )
     return event
 
 
@@ -966,7 +1038,7 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
         raise ValidationError({"event": "Events cannot be scheduled for publication while their venue space is inactive."})
     if action == EventPublicationSchedule.Action.PUBLISH:
         _require_publishable_location(event)
-    if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED}:
+    if event.is_archived or event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED} or (action == EventPublicationSchedule.Action.PUBLISH and event.status == Event.Status.POSTPONED):
         raise ValidationError({"event": "Archived, cancelled, or completed events cannot be scheduled."})
     schedule, created = EventPublicationSchedule.objects.get_or_create(
         idempotency_key=idempotency_key,
@@ -1185,15 +1257,22 @@ def process_due_publication_schedules(*, now=None, limit=50):
     now = now or timezone.now()
     stale_before = now - timedelta(minutes=15)
     EventPublicationSchedule.objects.filter(status=EventPublicationSchedule.Status.PROCESSING, updated_at__lt=stale_before).update(status=EventPublicationSchedule.Status.PENDING)
-    schedules = list(EventPublicationSchedule.objects.select_for_update().filter(status=EventPublicationSchedule.Status.PENDING, execute_at__lte=now).order_by("execute_at", "id")[:limit])
+    schedule_ids = list(EventPublicationSchedule.objects.filter(status=EventPublicationSchedule.Status.PENDING, execute_at__lte=now).order_by("execute_at", "id").values_list("pk", flat=True)[:limit])
     processed = []
-    for schedule in schedules:
+    for schedule_id in schedule_ids:
+        event_id = EventPublicationSchedule.objects.filter(pk=schedule_id).values_list("event_id", flat=True).first()
+        if not event_id:
+            continue
+        locked_event = Event.objects.select_for_update().get(pk=event_id)
+        schedule = EventPublicationSchedule.objects.select_for_update().get(pk=schedule_id)
+        if schedule.status != EventPublicationSchedule.Status.PENDING or schedule.execute_at > now:
+            continue
         schedule.status = EventPublicationSchedule.Status.PROCESSING
         schedule.attempts += 1
         schedule.save(update_fields=["status", "attempts", "updated_at"])
         try:
             transition = "publish" if schedule.action == EventPublicationSchedule.Action.PUBLISH else "unpublish"
-            transition_event(event=schedule.event, actor=None, transition=transition)
+            transition_event(event=locked_event, actor=None, transition=transition)
             schedule.status = EventPublicationSchedule.Status.COMPLETED
             schedule.processed_at = now
             schedule.last_error_code = ""

@@ -180,6 +180,10 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             if not user_has_capability(request.user, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, request=request):
                 raise serializers.ValidationError("Online joining information requires the Events online-access capability.")
         errors = {}
+        start_at = attrs.get("start_at", self.instance.start_at if self.instance else None)
+        end_at = attrs.get("end_at", self.instance.end_at if self.instance else None)
+        if start_at is not None and end_at is not None and end_at <= start_at:
+            errors["end_at"] = "The end date and time must be later than the start date and time."
         if attrs.get("category") is not None and not attrs["category"].is_active:
             errors["category"] = "Only active categories may be assigned."
         tags = attrs.get("tags")
@@ -315,6 +319,7 @@ class EventActivityEntrySerializer(serializers.Serializer):
     operation = serializers.CharField(allow_null=True)
     media = EventActivityMediaSummarySerializer(allow_null=True)
     previous_media = EventActivityMediaSummarySerializer(allow_null=True)
+    reason = serializers.CharField(allow_blank=True, allow_null=True, required=False)
 
 
 class EventMediaSerializer(serializers.ModelSerializer):
@@ -333,6 +338,20 @@ class EventPublicationScheduleRequestSerializer(serializers.Serializer):
         if value.tzinfo is None:
             raise serializers.ValidationError("A timezone-aware datetime is required.")
         return value
+
+
+class EventRescheduleSerializer(serializers.Serializer):
+    start_at = serializers.DateTimeField()
+    end_at = serializers.DateTimeField(required=False, allow_null=True)
+    timezone = serializers.CharField(max_length=64, required=False, allow_blank=False, trim_whitespace=True)
+    reason = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)
+
+    def validate(self, attrs):
+        if attrs["start_at"].tzinfo is None or (attrs.get("end_at") is not None and attrs["end_at"].tzinfo is None):
+            raise serializers.ValidationError({"start_at": "Timezone-aware datetimes are required."})
+        if attrs.get("end_at") is not None and attrs["end_at"] <= attrs["start_at"]:
+            raise serializers.ValidationError({"end_at": "The end date and time must be later than the start date and time."})
+        return attrs
 
 
 class EventMediaCreateSerializer(serializers.Serializer):

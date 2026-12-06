@@ -81,4 +81,7 @@ class SpeakerAssignmentHistorySerializer(serializers.Serializer):
     active = serializers.BooleanField()
     removed_at = serializers.DateTimeField(allow_null=True)
     start_at = serializers.DateTimeField(allow_null=True)
+    end_at = serializers.DateTimeField(allow_null=True)
+    timezone = serializers.CharField(allow_null=True)
     status = serializers.CharField(allow_null=True)
+    publication_status = serializers.CharField(allow_null=True)

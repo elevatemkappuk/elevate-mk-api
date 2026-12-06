@@ -121,6 +121,12 @@ The assignment APIs are:
 - equivalent `/api/v1/event-series/{id}/speakers/` routes
 - `GET` `/api/v1/speakers/{id}/assignments/`
 
+Speaker assignment history preserves the existing safe assignment fields and
+additively includes Event `end_at`, `timezone`, and `publication_status` values
+alongside the existing `start_at` and lifecycle `status`. Event Series rows
+retain their lifecycle status and timezone but expose `end_at` and
+`publication_status` as null; Series status is not derived from Event dates.
+
 POST accepts an existing `speaker_id` or an inline reusable Speaker profile.
 Inline creation reuses signed duplicate-review confirmation and runs Speaker
 creation, assignment creation, and mandatory audit writes in one transaction.
@@ -1014,3 +1020,26 @@ controlled preview/apply refresh, atomic bulk refresh, future-series updates,
 recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
 never client-writable; response projection remains capability-aware and legacy
 free-text records remain readable through compatibility readers.
+
+## Postponement and rescheduling
+
+`POST /api/v1/events/{id}/postpone/` is an authenticated `EVENTS_CANCEL`
+operation from `SCHEDULED` only and requires a non-empty staff reason. It
+preserves the Event record, schedule, publication state, assignments and
+content. Pending automatic `PUBLISH` schedules are cancelled atomically;
+pending `UNPUBLISH` schedules are preserved. The reason and automatic schedule
+actions are recorded in the staff-only Event activity projection.
+
+`POST /api/v1/events/{id}/reschedule/` requires both `EVENTS_EDIT` and
+`EVENTS_CANCEL`, accepts a future replacement `start_at`, optional `end_at`,
+an IANA `timezone`, and a mandatory reason, and is valid from `POSTPONED` only.
+It returns the Event to `SCHEDULED`, preserves publication state and does not
+reinstate cancelled publication schedules. Venue and Space activity and
+location validation are rechecked inside the transaction.
+
+Ordinary Event updates reject scheduling-field changes while an Event is
+postponed; callers must use the reschedule workflow. Event revision tokens and
+stale-form conflict responses remain deferred to final Events Foundation
+hardening, so row locking and state revalidation are the current concurrency
+controls. Date-based venue/space availability and booking conflict management
+remain Future Enhancements.

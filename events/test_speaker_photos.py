@@ -6,10 +6,13 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
 from events.models import Speaker, SpeakerPhoto
 from events.speaker_photo_services import remove_speaker_photo, save_speaker_photo
+from accounts.models import User
 
 
 JPEG = (
@@ -69,4 +72,22 @@ class SpeakerPhotoServiceTests(TestCase):
             save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
         self.assertFalse(SpeakerPhoto.objects.filter(speaker=self.speaker).exists())
         self.assertEqual(Speaker.objects.get(pk=self.speaker.pk).revision, 1)
+
+
+class SpeakerPhotoEndpointTests(TestCase):
+    def setUp(self):
+        self.speaker = Speaker.objects.create(first_name="Ada", last_name="Lovelace")
+        self.user = User.objects.create_user(username="speaker-photo-user", password="password")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    @patch("events.speaker_photo_views.user_has_capability", return_value=True)
+    @patch("events.speaker_photo_views.save_speaker_photo")
+    def test_upload_endpoint_forwards_file_as_uploaded_file(self, save_photo, _allowed):
+        saved = SpeakerPhoto(speaker=self.speaker, storage_object_key="speakers/test.jpg", mime_type="image/jpeg", file_size=1, width=1, height=1, revision=1, updated_at=timezone.now())
+        save_photo.return_value = saved
+        response = self.client.post(f"/api/v1/speakers/{self.speaker.pk}/photo/", {"file": upload(), "expected_revision": "1"}, format="multipart")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(save_photo.call_args.kwargs["expected_revision"], 1)
+        self.assertEqual(save_photo.call_args.kwargs["uploaded_file"].name, "speaker.jpg")
 

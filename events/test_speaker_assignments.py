@@ -172,6 +172,27 @@ class SpeakerAssignmentApiTests(TestCase):
         history = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
         self.assertEqual(history.status_code, 200)
         self.assertEqual(len(history.data), 1)
+        self.assertEqual(history.data[0]["assignment_type"], "EVENT")
+        self.assertTrue(history.data[0]["start_at"].endswith("Z"))
+        self.assertIsNone(history.data[0]["end_at"])
+        self.assertEqual(history.data[0]["timezone"], "Europe/London")
+        self.assertEqual(history.data[0]["status"], Event.Status.SCHEDULED)
+        self.assertEqual(history.data[0]["publication_status"], Event.PublicationStatus.UNPUBLISHED)
+
+        series_assignment = self.client.post(
+            f"/api/v1/event-series/{self.series.pk}/speakers/",
+            {"speaker_id": self.speaker.pk, "primary_role": SpeakerAssignmentRole.SPEAKER},
+            format="json",
+        )
+        self.assertEqual(series_assignment.status_code, 201)
+        history = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
+        self.assertEqual(history.status_code, 200)
+        event_row = next(row for row in history.data if row["assignment_type"] == "EVENT")
+        series_row = next(row for row in history.data if row["assignment_type"] == "EVENT_SERIES")
+        self.assertEqual(event_row["publication_status"], Event.PublicationStatus.UNPUBLISHED)
+        self.assertEqual(series_row["timezone"], "Europe/London")
+        self.assertIsNone(series_row["end_at"])
+        self.assertIsNone(series_row["publication_status"])
 
     @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
     @patch("events.speaker_views.user_has_capability", return_value=True)
@@ -214,3 +235,19 @@ class SpeakerAssignmentApiTests(TestCase):
     def test_assignment_read_requires_events_read_capability(self, _allowed, _admitted):
         response = self.client.get(f"/api/v1/events/{self.event.pk}/speakers/")
         self.assertEqual(response.status_code, 403)
+
+    @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
+    @patch("events.speaker_views.user_has_capability", return_value=False)
+    def test_assignment_history_requires_events_read_capability(self, _allowed, _admitted):
+        response = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
+        self.assertEqual(response.status_code, 403)
+
+    @patch("events.speaker_views.user_has_any_active_staff_role", return_value=True)
+    @patch("events.speaker_views.user_has_capability", return_value=True)
+    def test_assignment_history_uses_parent_select_related_queries(self, _admitted, _allowed):
+        EventSpeaker.objects.create(event=self.event, speaker=self.speaker, primary_role=SpeakerAssignmentRole.SPEAKER)
+        EventSeriesSpeaker.objects.create(series=self.series, speaker=self.speaker, primary_role=SpeakerAssignmentRole.SPEAKER)
+        with self.assertNumQueries(3):
+            response = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({row["assignment_type"] for row in response.data}, {"EVENT", "EVENT_SERIES"})

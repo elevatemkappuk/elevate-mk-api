@@ -51,7 +51,7 @@ class SpeakerPhotoView(SpeakerPhotoBaseView):
         serializer = SpeakerPhotoUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            photo = save_speaker_photo(speaker=self.get_speaker(pk), actor=request.user, request=request, **serializer.validated_data)
+            photo = save_speaker_photo(speaker=self.get_speaker(pk), actor=request.user, request=request, uploaded_file=serializer.validated_data["file"], expected_revision=serializer.validated_data["expected_revision"])
         except DjangoValidationError as exc:
             detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
             raise ValidationError(detail) from exc

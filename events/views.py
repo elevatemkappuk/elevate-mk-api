@@ -21,9 +21,9 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
-    event_taxonomy_impact, recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
+    event_taxonomy_impact, recurrence_preview, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 
@@ -449,6 +449,7 @@ def _activity_response(*, owner_type, owner_id):
             "operation": operation or None,
             "media": snapshot,
             "previous_media": previous,
+            "reason": metadata.get("reason") if item.entity_type == "Event" and isinstance(metadata.get("reason"), str) else None,
         })
     return result
 
@@ -491,7 +492,25 @@ class EventTransitionView(EventsBaseView, APIView):
     def post(self, request, pk, transition):
         caps = {"publish": CapabilityDefinition.EVENTS_PUBLISH, "unpublish": CapabilityDefinition.EVENTS_PUBLISH, "cancel": CapabilityDefinition.EVENTS_CANCEL, "postpone": CapabilityDefinition.EVENTS_CANCEL, "archive": CapabilityDefinition.EVENTS_ARCHIVE, "restore": CapabilityDefinition.EVENTS_RESTORE}
         if transition not in caps or not permitted(request.user, caps[transition], request): return Response({"detail": "You do not have the required capability."}, status=403)
-        event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
+        try:
+            event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(EventSerializer(event, context={"request": request}).data)
+
+
+class EventRescheduleView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request) or not permitted(request.user, CapabilityDefinition.EVENTS_CANCEL, request):
+            return Response({"detail": "You do not have the required capabilities."}, status=403)
+        serializer = EventRescheduleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
         return Response(EventSerializer(event, context={"request": request}).data)
 
 

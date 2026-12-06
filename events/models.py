@@ -107,6 +107,8 @@ class Event(models.Model):
         ]
 
     def clean(self):
+        if self.end_at is not None and self.start_at is not None and self.end_at <= self.start_at:
+            raise ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, TypeError):

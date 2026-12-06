@@ -204,10 +204,10 @@ class SpeakerAssignmentHistoryView(SpeakerBaseView):
         event_rows = EventSpeaker.objects.filter(speaker_id=pk).select_related("event")
         series_rows = EventSeriesSpeaker.objects.filter(speaker_id=pk).select_related("series")
         rows = [
-            {"id": row.pk, "assignment_type": "EVENT", "parent_id": row.event_id, "parent_name": row.event.name, "primary_role": row.primary_role, "revision": row.revision, "active": row.removed_at is None, "removed_at": row.removed_at, "start_at": row.event.start_at, "status": row.event.status}
+            {"id": row.pk, "assignment_type": "EVENT", "parent_id": row.event_id, "parent_name": row.event.name, "primary_role": row.primary_role, "revision": row.revision, "active": row.removed_at is None, "removed_at": row.removed_at, "start_at": row.event.start_at, "end_at": row.event.end_at, "timezone": row.event.timezone, "status": row.event.status, "publication_status": row.event.publication_status}
             for row in event_rows
         ] + [
-            {"id": row.pk, "assignment_type": "EVENT_SERIES", "parent_id": row.series_id, "parent_name": row.series.title, "primary_role": row.primary_role, "revision": row.revision, "active": row.removed_at is None, "removed_at": row.removed_at, "start_at": row.series.first_start_at, "status": "ACTIVE" if row.series.is_active else "INACTIVE"}
+            {"id": row.pk, "assignment_type": "EVENT_SERIES", "parent_id": row.series_id, "parent_name": row.series.title, "primary_role": row.primary_role, "revision": row.revision, "active": row.removed_at is None, "removed_at": row.removed_at, "start_at": row.series.first_start_at, "end_at": None, "timezone": row.series.timezone, "status": "ACTIVE" if row.series.is_active else "INACTIVE", "publication_status": None}
             for row in series_rows
         ]
         rows.sort(key=lambda row: (row["start_at"] is None, row["start_at"], row["id"]))
