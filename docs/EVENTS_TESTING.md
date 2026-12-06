@@ -116,8 +116,9 @@ performed for this documentation update.
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
-| Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — remediation pending.** Read-only OWASP source inspection found that upload validation relies on client-declared MIME values. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
-| Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — remediation pending.** Read-only OWASP source inspection found that ordinary media updates/removals lack consistent revision protection and transactional locking. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
+| Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed client-declared MIME reliance with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
+| Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed missing uniform media-row locking and stale-revision protection with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
+| Medium | EVENTS-MEDIA-003 — Audience-based media authorization | **Deferred — stakeholder-approved open risk; not remediated.** `access_mode` remains descriptive metadata; the future audience matrix requires separate approval and H8 risk review. |
 | Medium | EVENTS-REVISION-001 -- General Event optimistic revision protection | **Deferred -- stakeholder-approved scope amendment.** H2A remains an accepted architecture investigation, but Event revision fields, expected-revision contracts, 409 conflicts, CRM rollout and general Event Series revision protection are excluded from this hardening scope. Current row locking and lifecycle validation remain active controls, but they do not provide general stale-form detection. Revisit only under separate implementation authorization; deferral is not permanent risk acceptance. |
 | Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; final supplied validation later passed 1,735/1,735 |
 | Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; final supplied validation later passed 795/795 with build and diff checks passing |
@@ -199,6 +200,58 @@ No automated tests, scanners, migrations, database-record changes, commits or
 deployments were performed. Runtime authorization, PostgreSQL deadlock
 verification, worker recovery under process failure and external side-effect
 behavior remain unverified.
+
+## H2E Speaker assignment and relationship integrity
+
+### Source-verified behavior
+
+Event and Event Series Speaker assignments use database uniqueness constraints
+(`events/models.py:1040-1083`) that include removed rows, preserving one
+historical assignment identity per parent/Speaker pair. Reinstatement updates
+the existing row. Event and Event Series assignment models remain independent.
+
+Assignment mutations in `events/assignment_services.py:108-306` acquire locks in
+parent, Speaker, assignment order, revalidate parent and Speaker eligibility
+after locking, and perform role/removal/reinstatement revision checks after
+locking. Archived and privacy-restricted Speakers cannot be newly assigned or
+reinstated. Existing assignments remain preserved when a Speaker is archived
+or privacy restricted.
+
+Inline creation remains atomic with assignment. It requires the parent
+assignment capability plus `EVENTS_CREATE`, rechecks duplicate candidates and
+signed confirmation inside the transaction, and rolls back Speaker creation
+when assignment or required audit persistence fails. Parent-scoped API views
+delegate to these same backend services; frontend visibility is not an
+authorization boundary.
+
+Successful assignment, role, removal, reinstatement and inline Speaker
+creation audit writes are transactionally coupled to their mutations.
+Ordinary assignment projections expose only the approved operational metadata;
+privacy-restricted Speaker information remains outside ordinary assignment
+metadata.
+
+No inverse assignment lock order or confirmed assignment-integrity defect was
+found in source review. Concurrent assignment attempts for the same parent and
+Speaker serialize on the locked parent and remain protected by the database
+constraint. General Event revision protection remains excluded under
+`EVENTS-REVISION-001`.
+
+### Regression coverage added
+
+Implemented but not executed:
+
+- Stale removal and reinstatement requests leave assignment state and revision
+  unchanged.
+- Role-change and removal audit failures roll back mutation and revision.
+- Inline duplicate confirmation is revalidated after candidate evidence
+  changes.
+- PostgreSQL-only concurrent duplicate assignment attempts leave one row and
+  one successful operation.
+
+Existing coverage continues to verify assignment uniqueness after removal,
+Event/Event Series independence, archived and privacy-restricted eligibility,
+role revision protection, atomic inline creation and parent-scoped API
+authorization.
 
 ## Speaker Management V1 Phase 2 implementation status
 
@@ -283,60 +336,147 @@ not verified in this phase.
 
 ## Deferred media hardening findings
 
-The following two Medium-severity findings were registered from the read-only
-Speaker Management V1 OWASP source inspection. Both are **Deferred — remediation
-pending**, targeted for **final Events Foundation hardening**. Runtime
-exploitability has not been verified, neither finding has been remediated, and
-deferral does not constitute permanent risk acceptance. Each requires separate
-implementation authorization before remediation begins.
+The independent H3A OWASP audit retained both findings as open Medium risks.
+The stakeholder has explicitly deferred implementation until H8. Neither finding
+is remediated, and deferral does not constitute permanent risk acceptance or
+remove the independent auditor's release-blocker assessment. Separate
+implementation authorization is required.
 
-### EVENTS-MEDIA-001 — Server-side media content validation
+### EVENTS-MEDIA-003 — Audience-based media authorization
 
-**Status:** Deferred — remediation pending.
+**Status:** Deferred — stakeholder-approved open risk; not remediated.
 
-**Source evidence:**
+**Current implementation, severity and confidence:** Severity remains to be
+assigned during the explicit H8 risk review. `EventMedia.access_mode` is
+descriptive metadata. Protected media access is currently controlled by the
+existing backend authentication, capability and parent-resource checks; no
+audience-specific authorization based on `access_mode` is enforced. Confidence
+in the future policy is unverified because the supported audience matrix has
+not yet been approved.
 
-- `events/services.py:1282-1294` validates the upload using the client-declared
-  `uploaded_file.content_type` and derives format/size decisions from it.
-- `events/views.py:162-166` serves the stored object using the persisted
-  `media.mime_type`.
+**Future requirements:** Approve and implement a backend-authoritative matrix
+for staff, members and public audiences, including parent-resource visibility,
+publication and lifecycle interaction, protected delivery, signed URL
+behavior, cache and permission invalidation, and permission-aware API
+projections. Add authorization regression coverage for each audience and
+unauthorized cross-audience access. Do not infer a complete policy from the
+current enum values.
 
-**Required remediation:**
+**Mitigations and reassessment:** Existing protected delivery authorization,
+private/no-store responses and exact-origin handling remain in force. This
+finding must be reassessed earlier if UI wording implies that `access_mode`
+already enforces audience restrictions or if public/member media delivery is
+introduced. No migration is required for the deferred documentation entry;
+future persistence or API projection changes may require separate migration
+review.
 
-- Validate file contents server-side and make the resulting media type
-  authoritative.
-- Reject malformed files, unsupported formats, and content/type mismatches.
-- Preserve existing size and supported-format restrictions and compatibility
-  with legitimate uploads.
-- Review all applicable media upload services for consistent enforcement.
-- Add targeted security and regression tests during the authorized hardening
-  stage.
+### EVENTS-MEDIA-001 — Server-authoritative media content validation
 
-### EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection
+**Status:** Deferred — stakeholder-approved open Medium risk; remediation
+pending.
 
-**Status:** Deferred — remediation pending.
+**Confidence:** High; confirmed by independent H3A OWASP source inspection.
 
-**Source evidence:**
+**OWASP evidence and current behaviour:**
 
-- `events/services.py:1400-1448` implements ordinary media updates inside a
-  transaction but does not establish a consistent expected-revision contract or
-  initial lock for the target media row before applying changes.
+- `events/services.py:1364-1376` validates Event/Event Series uploads using the
+  client/parser-declared `uploaded_file.content_type` for allowlist, media-kind
+  and size decisions.
+- `events/services.py:1449-1452` persists that value as `media.mime_type`.
+- `events/views.py:663-670` uses the persisted type for protected preview
+  responses.
+- Runtime exploitability, deployed browser interpretation and storage behaviour
+  were not verified.
 
-**Required remediation:**
+**Existing mitigating controls:**
 
-- Review affected media update, replacement, removal, restoration, and storage
-  cleanup services.
-- Apply appropriate transactional protection and row locking.
-- Add stale-revision detection and controlled conflict responses using existing
-  API conventions.
-- Protect replacement/removal from unintended concurrent mutations and keep
-  storage cleanup consistent with database transaction outcomes.
-- Add targeted concurrency and regression tests during the authorized
-  hardening stage.
+- Declared MIME allowlists, supported media-kind checks and file-size limits.
+- Parent ownership, active-media and capability checks on protected delivery.
+- Private/no-store and no-referrer protected responses.
+- Existing Pillow-based JPEG, PNG and WebP validation/re-encoding for Speaker
+  photographs and Venue/Space images, which remains preserved and is not
+  deferred.
+
+These controls do not independently prove that Event/Event Series bytes match
+their declared type. Remaining risks include malformed-file acceptance, content
+confusion, unsafe downstream handling, incorrect browser interpretation and
+resource-consumption exposure.
+
+**Stakeholder-approved future requirements:**
+
+- Server-authoritative file content validation and verified content-type
+  persistence.
+- JPEG, PNG and WebP validation using the existing image infrastructure.
+- MP4 and PDF content validation.
+- Malformed-file, unsupported-format and MIME-mismatch rejection.
+- Preservation of file-size, dimension, decompression and other
+  resource-consumption safeguards.
+- Compatibility with legitimate existing uploads and consistent enforcement
+  across applicable media services.
+
+**Verification and dependencies:** H8 requires targeted valid, malformed,
+spoofed-content, MIME-mismatch, MP4/PDF, size-boundary, resource-limit,
+detected-type-persistence and protected-delivery tests. No migration is expected
+unless existing metadata proves insufficient; any storage metadata, backfill or
+contract change must be assessed separately. Reassess earlier after a media
+incident, new upload format, storage/preview change or any move to public/member
+media delivery.
+
+### EVENTS-MEDIA-002 — Media concurrency and stale revision protection
+
+**Status:** Deferred — stakeholder-approved open Medium risk; remediation
+pending.
+
+**Confidence:** High; confirmed by independent H3A OWASP source inspection.
+
+**OWASP evidence and current behaviour:**
+
+- `events/services.py:1482-1511` updates a passed media row without an
+  expected-revision contract or initial target-row lock.
+- `events/services.py:1580-1590` removes media without target-row locking or
+  stale-state protection.
+- `events/views.py:581-590` obtains the target through an ordinary read before
+  mutation.
+- Owner/sibling locking exists for selected cover and reorder operations, but
+  there is no uniform target-media revision contract.
+- PostgreSQL concurrency and storage-race behaviour were not executed.
+
+**Existing mitigating controls:**
+
+- Transactional media creation and selected owner/cover/reorder locking.
+- Active-cover database constraints and parent-scoped API lookups.
+- Transactionally coupled audit writes and existing cleanup safeguards.
+- Existing Speaker photograph and Venue/Space image revision, locking,
+  validation and cleanup safeguards remain unchanged.
+
+Remaining risks include stale metadata overwrites, unintended concurrent
+removal/restoration, cover inconsistencies and database/storage divergence.
+
+**Stakeholder-approved future requirements:**
+
+- Consistent media-row locking for update, replacement, removal, restoration
+  and cleanup paths.
+- Standardized lock acquisition order.
+- Independent media revision protection and stale-mutation rejection.
+- Controlled conflict responses using existing API conventions.
+- Cover image consistency under concurrent operations.
+- Transaction-aware storage cleanup and audit rollback.
+- PostgreSQL concurrency verification.
+
+Independent media revisions may require a database migration, an
+`expected_revision` API contract, CRM compatibility work and a controlled
+rollout. These dependencies require separate design and authorization; no
+migration or contract change is included in this deferral.
+
+**Verification and earlier reassessment:** H8 requires PostgreSQL tests for
+concurrent update, replacement, removal, restoration, cover replacement and
+reorder; stale-revision conflicts; cleanup failures; audit rollback; and
+database/storage consistency. Reassess earlier after any stale mutation,
+unintended removal, cover inconsistency, cleanup incident or related integrity
+defect.
 
 Neither finding changes the requirement that new Speaker operations satisfy the
-approved authorization, privacy, transaction, audit, and concurrency controls
-when Speaker implementation is separately authorized.
+approved authorization, privacy, transaction, audit and concurrency controls.
 
 ## Access-control checklist status
 

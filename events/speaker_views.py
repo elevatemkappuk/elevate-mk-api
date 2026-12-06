@@ -77,6 +77,9 @@ class SpeakerBaseView(APIView):
     def allowed(self, request, capability):
         return user_has_capability(request.user, capability, request=request)
 
+    def allowed_all(self, request, *capabilities):
+        return all(self.allowed(request, capability) for capability in capabilities)
+
     def deny(self):
         request = getattr(self, "request", None)
         if request is not None and not getattr(request, "_speaker_denial_audited", False):
@@ -149,7 +152,7 @@ class SpeakerDirectoryView(SpeakerBaseView):
 
     @extend_schema(request=SpeakerCreateSerializer, responses=SpeakerRepresentationSerializer)
     def post(self, request):
-        if not self.allowed(request, CapabilityDefinition.EVENTS_CREATE):
+        if not self.allowed_all(request, CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_CREATE):
             return self.deny()
         serializer = SpeakerCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

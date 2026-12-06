@@ -46,11 +46,13 @@ class _AssignmentParentView(SpeakerBaseView):
         return self.assignment_model.objects.filter(**filters).select_related("speaker", self.parent_field).order_by(*assignment_ordering())
 
     def _create(self, request, parent_id):
-        if not self.allowed(request, self.capability):
+        if not self.allowed_all(request, CapabilityDefinition.EVENTS_READ, self.capability):
             return self.deny()
         serializer = SpeakerAssignmentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
+        if values.get("speaker") is not None and not self.allowed(request, CapabilityDefinition.EVENTS_CREATE):
+            return self.deny()
         try:
             if self.parent_model is Event:
                 assignment = assign_event_speaker_inline(

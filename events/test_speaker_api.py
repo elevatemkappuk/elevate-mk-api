@@ -8,6 +8,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from events.models import Speaker
+from staff_access.models import CapabilityDefinition
 from audit.models import AuditEvent
 from people.models import Person
 from staff_access.models import StaffRole, StaffRoleAssignment
@@ -102,6 +103,30 @@ class SpeakerApiTests(TestCase):
             format="json",
         )
         self.assertEqual(confirmed.status_code, 201)
+
+    def test_creation_requires_read_and_create_before_duplicate_review(self):
+        Speaker.objects.create(first_name="Ada", last_name="Lovelace")
+
+        def allowed(_user, capability, request=None):
+            return capability == CapabilityDefinition.EVENTS_CREATE
+
+        with patch("events.speaker_views.user_has_capability", side_effect=allowed):
+            response = self.client.post(
+                "/api/v1/speakers/", {"first_name": "ada", "last_name": "lovelace"}, format="json"
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("candidates", response.data)
+
+    def test_creation_requires_create_when_read_is_available(self):
+        def allowed(_user, capability, request=None):
+            return capability == CapabilityDefinition.EVENTS_READ
+
+        with patch("events.speaker_views.user_has_capability", side_effect=allowed):
+            response = self.client.post(
+                "/api/v1/speakers/", {"first_name": "Ada", "last_name": "Lovelace"}, format="json"
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Speaker.objects.exists())
 
     @patch("events.speaker_views.user_has_capability", return_value=True)
     @patch("events.speaker_services.user_has_capability", return_value=True)

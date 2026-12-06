@@ -1,9 +1,11 @@
 from datetime import timedelta
+from threading import Barrier, Thread
 from unittest.mock import patch
+from unittest import skipUnless
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError
-from django.test import TestCase
+from django.db import IntegrityError, close_old_connections, connection
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -16,6 +18,7 @@ from events.assignment_services import (
 )
 from events.models import Event, EventSeries, EventSeriesSpeaker, EventSpeaker, Speaker, SpeakerAssignmentRole
 from events.speaker_services import archive_speaker
+from staff_access.models import CapabilityDefinition
 
 
 class SpeakerAssignmentServiceTests(TestCase):
@@ -97,6 +100,71 @@ class SpeakerAssignmentServiceTests(TestCase):
         self.assertEqual(restored.pk, assignment.pk)
         self.assertIsNone(restored.removed_at)
         self.assertEqual(restored.revision, 3)
+
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_stale_removal_and_reinstatement_do_not_change_assignment(self, _allowed):
+        assignment = assign_event_speaker(event_id=self.event.pk, speaker_id=self.speaker.pk, actor=self.actor)
+        with self.assertRaises(ValidationError):
+            remove_event_speaker(event_id=self.event.pk, assignment_id=assignment.pk, expected_revision=2, actor=self.actor)
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.revision, 1)
+        remove_event_speaker(event_id=self.event.pk, assignment_id=assignment.pk, expected_revision=1, actor=self.actor)
+        with self.assertRaises(ValidationError):
+            reinstate_event_speaker(event_id=self.event.pk, assignment_id=assignment.pk, expected_revision=1, actor=self.actor)
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.revision, 2)
+
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_role_and_removal_audit_failures_roll_back_assignment_revision(self, _allowed):
+        assignment = assign_event_speaker(event_id=self.event.pk, speaker_id=self.speaker.pk, actor=self.actor)
+        with patch("events.assignment_services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                update_event_speaker_role(
+                    event_id=self.event.pk, assignment_id=assignment.pk,
+                    primary_role=SpeakerAssignmentRole.HOST, expected_revision=1, actor=self.actor,
+                )
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.primary_role, SpeakerAssignmentRole.SPEAKER)
+        self.assertEqual(assignment.revision, 1)
+        with patch("events.assignment_services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                remove_event_speaker(event_id=self.event.pk, assignment_id=assignment.pk, expected_revision=1, actor=self.actor)
+        assignment.refresh_from_db()
+        self.assertIsNone(assignment.removed_at)
+        self.assertEqual(assignment.revision, 1)
+
+    @patch("events.speaker_services.user_has_capability", return_value=True)
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_inline_duplicate_confirmation_is_revalidated_inside_atomic_create(self, _assignment_allowed, _speaker_allowed):
+        existing = Speaker.objects.create(first_name="Grace", last_name="Hopper")
+        from events.speaker_services import find_duplicate_candidates
+        candidates, token = find_duplicate_candidates(first_name="Grace", last_name="Hopper")
+        self.assertEqual([candidate["id"] for candidate in candidates], [existing.pk])
+        existing.last_name = "Murray"
+        existing.save(update_fields=["last_name"])
+
+        with self.assertRaises(ValidationError):
+            assign_event_speaker_inline(
+                event_id=self.event.pk, actor=self.actor,
+                speaker_values={
+                    "first_name": "Grace", "last_name": "Hopper",
+                    "confirm_distinct": True, "duplicate_confirmation": token,
+                },
+            )
+        self.assertFalse(EventSpeaker.objects.filter(event=self.event, speaker__first_name="Grace", speaker__last_name="Hopper").exists())
+
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_inline_creation_rechecks_read_capability_inside_creation_transaction(self, _assignment_allowed):
+        def speaker_allowed(_user, capability, request=None):
+            return capability == CapabilityDefinition.EVENTS_CREATE
+
+        with patch("events.speaker_services.user_has_capability", side_effect=speaker_allowed):
+            with self.assertRaises(PermissionDenied):
+                assign_event_speaker_inline(
+                    event_id=self.event.pk, actor=self.actor,
+                    speaker_values={"first_name": "Grace", "last_name": "Hopper"},
+                )
+        self.assertFalse(Speaker.objects.filter(first_name="Grace", last_name="Hopper").exists())
 
     @patch("events.assignment_services.user_has_capability", return_value=True)
     def test_archived_and_privacy_restricted_speakers_cannot_be_assigned(self, _allowed):
@@ -251,3 +319,42 @@ class SpeakerAssignmentApiTests(TestCase):
             response = self.client.get(f"/api/v1/speakers/{self.speaker.pk}/assignments/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual({row["assignment_type"] for row in response.data}, {"EVENT", "EVENT_SERIES"})
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row-level locking semantics.")
+class SpeakerAssignmentConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.event = Event.objects.create(
+            name="Concurrent assignment event",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+        )
+        self.speaker = Speaker.objects.create(first_name="Concurrent", last_name="Speaker")
+
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    def test_concurrent_duplicate_assignments_leave_one_assignment(self, _allowed):
+        barrier = Barrier(2)
+        successes = []
+        errors = []
+
+        def assign():
+            close_old_connections()
+            try:
+                barrier.wait()
+                successes.append(assign_event_speaker(event_id=self.event.pk, speaker_id=self.speaker.pk, actor=None))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        threads = [Thread(target=assign), Thread(target=assign)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        close_old_connections()
+        assignments = list(EventSpeaker.objects.filter(event=self.event, speaker=self.speaker))
+        self.assertEqual(len(successes), 1, f"successes={successes!r} errors={errors!r}")
+        self.assertEqual(len(errors), 1, f"successes={successes!r} errors={errors!r}")
+        self.assertEqual(len(assignments), 1)

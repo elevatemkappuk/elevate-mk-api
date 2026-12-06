@@ -216,6 +216,7 @@ def _verify_duplicate_confirmation(*, token, payload, candidates):
 
 @transaction.atomic
 def _create_speaker(*, actor, request=None, confirm_distinct=False, duplicate_confirmation=None, **values):
+    _require_capability(actor, CapabilityDefinition.EVENTS_READ, request=request)
     _require_capability(actor, CapabilityDefinition.EVENTS_CREATE, request=request)
     _lock_speaker_creation_table()
     prepared = _prepare_profile_values(values)
