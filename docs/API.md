@@ -3539,3 +3539,24 @@ API path.
 Phase 2 does not expose assignment counts, Event/Event Series relationships,
 photographs, public/mobile/community endpoints, or frontend changes. Automated
 Phase 2 tests are added but remain unexecuted pending final hardening.
+
+
+## Speaker Management V1 Phase 4 photographs
+
+Speaker photographs are staff-only and use `EVENTS_EDIT` for mutation and
+`EVENTS_READ` for protected access. Upload, replacement, and removal require the
+current Speaker `expected_revision`; the photograph is managed separately from
+profile PATCH.
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| POST | `/api/v1/speakers/{id}/photo/` | Multipart `file` plus `expected_revision`; creates or replaces the single photograph. |
+| DELETE | `/api/v1/speakers/{id}/photo/` | `expected_revision` removes the active association and retains the Speaker/assignments. |
+| GET | `/api/v1/speakers/{id}/photo/preview/` | Authorized native-image API stream with private/no-store response headers. |
+| GET | `/api/v1/speakers/{id}/photo/access/` | Revocation-aware API-stream descriptor for the same protected image route; no direct S3 browser fetch is introduced. |
+
+Speaker directory/detail responses include `photograph: null` or safe metadata
+(`id`, MIME type, size, dimensions, photo revision, updated timestamp, and a
+relative preview URL). Storage keys, bytes, persisted signed URLs, and raw storage
+errors are not response fields. The additive photograph migration and runtime
+storage/browser/CORS behavior remain unverified pending final hardening.

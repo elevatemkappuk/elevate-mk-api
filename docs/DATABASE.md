@@ -1853,3 +1853,11 @@ directory queries, and keeps duplicate review as a signed service-level
 confirmation rather than a uniqueness constraint. Operational migration,
 database locking behavior, and endpoint runtime evidence remain deferred to
 final hardening.
+
+## Events V1 Speaker photograph database impact
+
+The additive `events.0014_speaker_photo` migration creates `SpeakerPhoto` with a
+database-enforced one-to-one `PROTECT` ownership relation to `Speaker`, unique
+opaque storage namespace and storage key, image metadata, independent photo
+revision, attribution, and timestamps. Zero or one photo is valid for each
+Speaker. The migration has not been applied; no operational database was accessed.

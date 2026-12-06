@@ -1,7 +1,8 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from events.models import Speaker
+from events.models import Speaker, SpeakerPhoto
+from django.urls import reverse
 from professional_profiles.models import Industry
 from skills.models import Skill
 from staff_access.models import CapabilityDefinition
@@ -23,6 +24,7 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
     areas_of_expertise = serializers.SerializerMethodField()
     event_assignment_count = serializers.SerializerMethodField()
     event_series_assignment_count = serializers.SerializerMethodField()
+    photograph = serializers.SerializerMethodField()
 
     class Meta:
         model = Speaker
@@ -32,6 +34,7 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
             "linkedin_url", "website_url", "is_archived", "privacy_restricted",
             "revision", "created_at", "updated_at", "event_assignment_count",
             "event_series_assignment_count",
+            "photograph",
         ]
         read_only_fields = fields
 
@@ -46,6 +49,41 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
 
     def get_event_series_assignment_count(self, instance):
         return getattr(instance, "event_series_assignment_count", instance.series_assignments.filter(removed_at__isnull=True).count())
+
+    def get_photograph(self, instance):
+        try:
+            photo = instance.photo
+        except SpeakerPhoto.DoesNotExist:
+            photo = None
+        if photo is None or not photo.is_active:
+            return None
+        return {
+            "id": photo.pk,
+            "mime_type": photo.mime_type,
+            "file_size": photo.file_size,
+            "width": photo.width,
+            "height": photo.height,
+            "revision": photo.revision,
+            "updated_at": photo.updated_at,
+            "preview_url": reverse("speaker-photo-preview", kwargs={"pk": instance.pk}),
+        }
+
+
+class SpeakerPhotoSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    mime_type = serializers.CharField(read_only=True)
+    file_size = serializers.IntegerField(read_only=True, allow_null=True)
+    width = serializers.IntegerField(read_only=True, allow_null=True)
+    height = serializers.IntegerField(read_only=True, allow_null=True)
+    revision = serializers.IntegerField(read_only=True)
+    speaker_revision = serializers.IntegerField(read_only=True, required=False)
+    updated_at = serializers.DateTimeField(read_only=True)
+    preview_url = serializers.CharField(read_only=True)
+
+
+class SpeakerPhotoUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
 
 
 class SpeakerWriteSerializer(serializers.Serializer):

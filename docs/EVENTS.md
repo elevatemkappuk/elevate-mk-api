@@ -67,7 +67,8 @@ The directory defaults to active records and supports `q`, `lifecycle`,
 `privacy`, `industry`, `skill`, `ordering`, `page`, and `page_size`. Ordering is
 deterministic and skill joins are distinct before pagination. Responses are
 explicit allowlists and exclude protected justifications, digests, storage
-keys, photographs, assignments, and internal authorization metadata.
+keys, assignments, and internal authorization metadata. Phase 4 adds only the
+safe photograph projection described below.
 
 Creation performs backend-authoritative exact normalized name and exact
 normalized LinkedIn duplicate review across active and archived Speakers. A
@@ -84,8 +85,8 @@ redacted. Protected privacy history is filtered by the Phase 1B privacy-audit
 policy and scoped to the requested Speaker, including the protected readable
 justification only for users with `PRIVACY_AUDIT_READ`.
 
-No Event/Event Series assignment, photograph, public/mobile/community, or CRM
-frontend functionality is implemented in Phase 2. The two deferred media findings remain tracked as
+No Event/Event Series assignment, public/mobile/community, or CRM frontend
+functionality is implemented in Phase 2. The two deferred media findings remain tracked as
 `EVENTS-MEDIA-001` and `EVENTS-MEDIA-002` and are not remediated here.
 
 ## Speaker Management V1 Phase 3 assignments
@@ -132,6 +133,39 @@ upcoming Events and active Event Series. Archiving never removes assignments,
 unpublishes parents, or changes privacy state. Photograph management,
 frontend/public/mobile/community integration, programme/session models,
 invitations, bookings, and attendance remain outside Phase 3.
+
+## Speaker Management V1 Phase 4 photographs
+
+**Implemented / source-inspected; automated tests, migration application, storage
+runtime, and deployed browser delivery remain unverified.** `SpeakerPhoto` is a
+dedicated one-to-one Events model with a protected Speaker owner, opaque storage
+namespace/key, image metadata, independent photo revision, and staff attribution.
+The additive migration is `events.0014_speaker_photo`; it has not been applied.
+
+Photograph upload/replacement/removal is service-owned and uses `EVENTS_EDIT`.
+Each mutation locks the Speaker first and the existing photo second, rechecks the
+capability, requires the current Speaker `expected_revision`, rejects archived
+Speakers, increments the Speaker revision, and writes a mandatory operational audit
+event. New assets are deleted on transaction failure; the previous replacement asset
+is deleted only after commit. Removal deletes the association while retaining the
+Speaker and all assignments. Privacy restriction does not create a public delivery
+path; authorized staff `EVENTS_READ` access remains server-side and archived photos
+are retained.
+
+The staff routes are:
+
+- `POST`/`DELETE` `/api/v1/speakers/{id}/photo/` (multipart upload/replacement or
+  removal; removal supplies `expected_revision`)
+- `GET` `/api/v1/speakers/{id}/photo/preview/` (authenticated native-image API stream)
+- `GET` `/api/v1/speakers/{id}/photo/access/` (revocation-aware API-stream
+  descriptor for the same protected image route; no direct S3 browser fetch)
+
+Ordinary Speaker directory/detail responses contain only safe photo metadata and a
+relative preview route; they never expose storage keys, photograph bytes, or signed
+URLs. Preview responses use `private, no-store` and `no-referrer`. Exact-origin
+credentialed CORS and deployed cookie/storage behavior remain deployment acceptance
+gates under `docs/MEDIA_DELIVERY.md` and `docs/DEPLOYMENT.md`. No frontend or
+consumer-facing Speaker photograph API was added.
 
 ## Venue and location foundation
 

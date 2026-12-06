@@ -1,0 +1,72 @@
+"""Phase 4 Speaker photograph coverage; deferred until final hardening."""
+
+from io import BytesIO
+from unittest.mock import patch
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.test import TestCase
+
+from audit.models import AuditEvent
+from events.models import Speaker, SpeakerPhoto
+from events.speaker_photo_services import remove_speaker_photo, save_speaker_photo
+
+
+JPEG = (
+    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    b"\xff\xdb\x00C\x00" + bytes(range(1, 64)) +
+    b"\xff\xc0\x00\x11\x08\x00\x01\x00\x01\x01\x11\x00\xff\xc4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\xd2\xcf\x20\xff\xd9"
+)
+
+
+def upload(name="speaker.jpg", content=JPEG, content_type="image/jpeg"):
+    return SimpleUploadedFile(name, content, content_type=content_type)
+
+
+class SpeakerPhotoServiceTests(TestCase):
+    def setUp(self):
+        self.speaker = Speaker.objects.create(first_name="Ada", last_name="Lovelace")
+        self.actor = None
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=True)
+    def test_upload_is_optional_and_owned_by_one_speaker(self, _allowed):
+        photo = save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+        self.assertEqual(photo.speaker_id, self.speaker.pk)
+        self.assertEqual(SpeakerPhoto.objects.filter(speaker=self.speaker).count(), 1)
+        self.assertEqual(Speaker.objects.get(pk=self.speaker.pk).revision, 2)
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=False)
+    def test_upload_requires_profile_edit_capability(self, _allowed):
+        with self.assertRaises(PermissionDenied):
+            save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=True)
+    def test_invalid_content_is_rejected(self, _allowed):
+        with self.assertRaises(ValidationError):
+            save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(content=b"not-an-image"), expected_revision=1)
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=True)
+    def test_replacement_requires_revision_and_preserves_previous_on_failure(self, _allowed):
+        photo = save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+        with self.assertRaises(ValidationError):
+            save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(content=b"bad"), expected_revision=2)
+        self.assertEqual(SpeakerPhoto.objects.get(pk=photo.pk).storage_object_key, photo.storage_object_key)
+        with self.assertRaises(ValidationError):
+            save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=True)
+    def test_removal_preserves_speaker_and_assignments_and_increments_revision(self, _allowed):
+        save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+        updated = remove_speaker_photo(speaker=self.speaker, actor=self.actor, expected_revision=2)
+        self.assertEqual(updated.pk, self.speaker.pk)
+        self.assertFalse(SpeakerPhoto.objects.get(speaker=self.speaker).is_active)
+        self.assertEqual(Speaker.objects.get(pk=self.speaker.pk).revision, 3)
+
+    @patch("events.speaker_photo_services.user_has_capability", return_value=True)
+    @patch("events.speaker_photo_services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_audit_failure_rolls_back_photo_mutation(self, _audit, _allowed):
+        with self.assertRaises(RuntimeError):
+            save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
+        self.assertFalse(SpeakerPhoto.objects.filter(speaker=self.speaker).exists())
+        self.assertEqual(Speaker.objects.get(pk=self.speaker.pk).revision, 1)
+

@@ -191,6 +191,21 @@ indexes, role choices, attribution fields, and assignment revisions. Runtime
 authorization, migration application, concurrency execution, API response
 verification, and complete schema acceptance remain unverified.
 
+## Speaker Management V1 Phase 4 photograph coverage
+
+Phase 4 adds six targeted service tests in `events/test_speaker_photos.py`.
+They cover optional one-to-one ownership, capability denial, malformed image
+rejection, replacement revision protection and previous-photo preservation,
+removal with Speaker revision preservation, and mandatory audit rollback. Tests
+are **Implemented / Unexecuted**. The accepted Phase 3 baseline of 43 Speaker
+tests is preserved; the current documented total is 49.
+
+Source inspection confirms that native protected preview uses the shared API-stream
+pattern and that `/access/` reuses the revocation-aware API-stream contract for
+ordinary images rather than direct browser storage access. API-level browser credential behavior,
+local/S3 runtime storage, deployed exact-origin CORS, and live cleanup behavior are
+not verified in this phase.
+
 ## Deferred media hardening findings
 
 The following two Medium-severity findings were registered from the read-only

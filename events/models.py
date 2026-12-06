@@ -997,6 +997,30 @@ class SpeakerSkill(models.Model):
         ]
 
 
+class SpeakerPhoto(models.Model):
+    speaker = models.OneToOneField(Speaker, on_delete=models.PROTECT, related_name="photo")
+    storage_namespace = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    storage_object_key = models.CharField(max_length=500, unique=True)
+    original_filename = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=120, blank=True)
+    file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    is_active = models.BooleanField(default=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="speaker_photos_uploaded")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="speaker_photos_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["speaker_id"]
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Speaker photographs must be removed through the Speaker photo service.")
+
+
 class SpeakerAssignmentRole(models.TextChoices):
     SPEAKER = "SPEAKER", "Speaker"
     KEYNOTE_SPEAKER = "KEYNOTE_SPEAKER", "Keynote Speaker"

@@ -95,7 +95,7 @@ class SpeakerPagination(PageNumberPagination):
 
 
 def _speaker_queryset():
-    return Speaker.objects.select_related("industry").prefetch_related("areas_of_expertise").annotate(
+    return Speaker.objects.select_related("industry", "photo").prefetch_related("areas_of_expertise").annotate(
         event_assignment_count=Count("event_assignments", filter=Q(event_assignments__removed_at__isnull=True), distinct=True),
         event_series_assignment_count=Count("series_assignments", filter=Q(series_assignments__removed_at__isnull=True), distinct=True),
     )
