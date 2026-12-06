@@ -118,12 +118,87 @@ performed for this documentation update.
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
 | Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — remediation pending.** Read-only OWASP source inspection found that upload validation relies on client-declared MIME values. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — remediation pending.** Read-only OWASP source inspection found that ordinary media updates/removals lack consistent revision protection and transactional locking. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
+| Medium | EVENTS-REVISION-001 -- General Event optimistic revision protection | **Deferred -- stakeholder-approved scope amendment.** H2A remains an accepted architecture investigation, but Event revision fields, expected-revision contracts, 409 conflicts, CRM rollout and general Event Series revision protection are excluded from this hardening scope. Current row locking and lifecycle validation remain active controls, but they do not provide general stale-form detection. Revisit only under separate implementation authorization; deferral is not permanent risk acceptance. |
 | Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; final supplied validation later passed 1,735/1,735 |
 | Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; final supplied validation later passed 795/795 with build and diff checks passing |
 
 The remaining findings require targeted verification before acceptance; the
 historical working-tree findings above are retained for traceability and are
 superseded by the current committed source references.
+
+## Hardening scope amendment: Event revision protection
+
+General Event optimistic revision protection is intentionally deferred to a
+separately authorized future enhancement. H2A is retained as a completed
+architecture investigation and its approved decisions remain the basis for
+future implementation planning. No Event revision field, migration,
+`expected_revision` contract, Event-specific 409 response, CRM rollout or
+general Event Series revision protection is part of the current hardening
+scope.
+
+Source review found no additional Critical or High concurrency blocker caused
+by this deferral. Event lifecycle and rescheduling services use transactional
+locking and state revalidation, publication processing locks the Event and
+publication schedule, and Speaker, Speaker assignment and Speaker photograph
+mutations retain their existing revision protections. These controls do not
+eliminate the documented Event stale-update limitation, so the finding remains
+Medium and tracked rather than resolved. Final acceptance remains blocked by
+the broader unverified hardening evidence and the existing deferred media and
+audit findings, not because the separately deferred Event revision enhancement
+was omitted from this stage.
+
+## H2D lifecycle and publication integrity
+
+### Source-verified behavior
+
+The existing service paths were reviewed at `events/services.py:890-1061`,
+`events/services.py:1259-1289`, and `events/services.py:1292-1340`, with API
+capability gates at `events/views.py:491-563`. Publish, unpublish, cancel,
+postpone, archive, restore and draft deletion remain service-owned and
+transactional. Current-state checks, mandatory reasons, venue/space
+revalidation, publication-state preservation, postponement schedule handling,
+audit writes, legal-hold/deletion eligibility and relationship preservation
+remain in place. Ordinary Event updates still cannot change a postponed
+schedule outside rescheduling.
+
+The publication worker reclaims stale processing rows, selects due pending
+rows, locks the Event before the publication schedule, revalidates schedule
+state after locking, delegates lifecycle mutation to the existing transition
+service, and applies bounded retry/failure handling. Cancelled schedules are
+not selected for execution. Event-first locking is also now used by
+`cancel_publication_schedule`, correcting the confirmed inverse lock-order
+defect against lifecycle, scheduling and worker paths.
+
+### Regression coverage added
+
+Implemented but not executed in `events/tests.py`:
+
+- Atomic pending publish-schedule cancellation, Event publication-state reset
+  and cancellation audit evidence.
+- Worker exclusion of cancelled schedules.
+- Single completion of a due online publication schedule and prevention of
+  repeated execution.
+- Failed physical publication validation without publishing the Event,
+  including bounded-attempt state and the privacy-safe location error code.
+
+These tests do not provide runtime or PostgreSQL concurrency verification;
+execution remains reserved for H5.
+
+### Validation and limitations
+
+- Django system check: passed.
+- Migration consistency dry-run: passed with no changes detected.
+- Python compilation of the affected service, model, view and test modules:
+  passed.
+- OpenAPI validation: completed with the repository's existing broad schema
+  diagnostics (authentication-extension warnings, APIView serializer errors,
+  enum/operation-ID collisions); no new schema contract was introduced by H2D.
+- Git diff check: passed.
+
+No automated tests, scanners, migrations, database-record changes, commits or
+deployments were performed. Runtime authorization, PostgreSQL deadlock
+verification, worker recovery under process failure and external side-effect
+behavior remain unverified.
 
 ## Speaker Management V1 Phase 2 implementation status
 

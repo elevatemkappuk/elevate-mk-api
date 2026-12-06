@@ -16,7 +16,7 @@ from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
-from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
+from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
@@ -1028,6 +1028,109 @@ class EventOperationsTests(TestCase):
         event = Event.objects.create(name="Protected schedule", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", status=Event.Status.POSTPONED)
         with self.assertRaises(ValidationError):
             update_event(event=event, actor=None, start_at=timezone.now() + timedelta(days=3))
+
+    def test_cancelling_publish_schedule_updates_event_and_audits_atomically(self):
+        event = Event.objects.create(
+            name="Scheduled publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            publication_status=Event.PublicationStatus.SCHEDULED,
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() + timedelta(hours=1),
+            idempotency_key="cancel-publication-schedule",
+        )
+
+        cancel_publication_schedule(schedule=schedule, actor=None)
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.CANCELLED)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+        self.assertTrue(AuditEvent.objects.filter(
+            entity_type="EventPublicationSchedule",
+            entity_id=schedule.pk,
+            action=AuditEvent.Action.EVENT_PUBLICATION_CANCELLED,
+        ).exists())
+
+    def test_publication_worker_skips_cancelled_schedule(self):
+        event = Event.objects.create(
+            name="Cancelled publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            status=EventPublicationSchedule.Status.CANCELLED,
+            idempotency_key="already-cancelled-publication",
+        )
+
+        processed = process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(processed, [])
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.CANCELLED)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+
+    def test_publication_worker_completes_due_schedule_once(self):
+        event = Event.objects.create(
+            name="Due online publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONLINE,
+            online_join_url="https://example.invalid/events/due-publication",
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            idempotency_key="due-online-publication",
+        )
+
+        first = process_due_publication_schedules(now=timezone.now())
+        second = process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, [])
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.COMPLETED)
+        self.assertEqual(schedule.attempts, 1)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.PUBLISHED)
+        self.assertEqual(AuditEvent.objects.filter(
+            entity_type="Event",
+            entity_id=str(event.pk),
+            action=AuditEvent.Action.EVENT_PUBLISHED,
+        ).count(), 1)
+
+    def test_publication_worker_keeps_invalid_due_schedule_failed_without_publishing(self):
+        event = Event.objects.create(
+            name="Invalid physical publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONE_OFF_STRUCTURED,
+            location_details={},
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            idempotency_key="invalid-physical-publication",
+        )
+
+        process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.FAILED)
+        self.assertEqual(schedule.last_error_code, "LOCATION_VALIDATION_FAILED")
+        self.assertEqual(schedule.attempts, 1)
 
     def test_annual_series_generation_is_idempotent(self):
         first = timezone.now().replace(month=1, day=15, hour=10, minute=0, second=0, microsecond=0)

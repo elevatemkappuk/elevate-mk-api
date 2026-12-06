@@ -14,6 +14,7 @@ An enhancement recorded here does not constitute authorization to implement it. 
 | FE-002 | Exceptional Account Recovery                | Deferred | Post V1 |
 | FE-003 | Django Admin Password Security Hardening    | Deferred | Post V1 |
 | EVENTS-AUDIT-001 | Protected denial-audit durability during audit persistence failure | Deferred | Final Events Foundation hardening |
+| EVENTS-REVISION-001 | General Event optimistic revision protection | Deferred | Separately authorized future Events hardening |
 
 ## FE-001 — Unified Physical Identity & Account Linking
 
@@ -266,6 +267,58 @@ The corrected behavior is consistent with `docs/AUTHORIZATION.md`: anonymous
 admission denials remain denied without persistent audit records, while
 authenticated admission and capability denials remain audited. Audit failure
 does not permit the protected action.
+
+---
+
+## EVENTS-REVISION-001 -- General Event optimistic revision protection
+
+### Status
+
+Deferred -- stakeholder-approved scope amendment; not authorized for current
+hardening implementation.
+
+### Background and verified limitation
+
+The H2A Event revision architecture investigation is complete and remains an
+accepted architecture investigation. Current Event ordinary updates,
+lifecycle transitions, rescheduling and publication-worker processing use
+transactional row locking and state validation, but the Event model has no
+revision field and the API has no client-supplied `expected_revision` contract
+or Event-specific stale-write conflict response.
+
+Consequently, transactional locking reduces concurrent write races but does not
+provide general optimistic stale-form detection for every Event mutation. A
+stale authorized request may still overwrite a newer compatible Event state in
+workflows that do not otherwise reject the transition. This limitation is
+documented, not remediated, and runtime concurrency exploitability has not
+been independently verified in this documentation update.
+
+### Explicit deferral boundary
+
+The following are intentionally excluded from the current hardening scope:
+
+- Event revision fields or migrations.
+- Mandatory Event `expected_revision` request contracts.
+- Event-specific HTTP 409 revision conflicts.
+- CRM Event revision integration or compatibility rollout.
+- General Event Series revision protection.
+
+Existing Speaker, Speaker assignment and Speaker photograph revision
+protection remains in scope and must not be weakened.
+
+This deferral is not permanent risk acceptance and is not a completed
+concurrency control. Separate requirements review, architecture assessment,
+API/CRM compatibility planning, migration authorization and targeted
+concurrency validation are required before implementation.
+
+### Future implementation considerations
+
+Any separately authorized implementation should preserve current lifecycle
+integrity, transactional audit behavior, publication-worker coordination,
+Speaker assignment integrity and existing API compatibility. It should define
+the Event/Series compatibility rollout and controlled stale-write response
+before changing the contract. No new revision mechanism should be introduced
+as part of unrelated final-hardening work.
 
 ---
 

@@ -1061,13 +1061,16 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
 
 @transaction.atomic
 def cancel_publication_schedule(*, schedule, actor):
-    schedule = EventPublicationSchedule.objects.select_for_update().select_related("event").get(pk=schedule.pk)
+    # Keep the publication lock order consistent with lifecycle transitions,
+    # scheduling and the worker: Event first, then its schedule row.
+    schedule_ref = EventPublicationSchedule.objects.only("event_id").get(pk=schedule.pk)
+    event = Event.objects.select_for_update().get(pk=schedule_ref.event_id)
+    schedule = EventPublicationSchedule.objects.select_for_update().get(pk=schedule.pk)
     if schedule.status not in {EventPublicationSchedule.Status.PENDING, EventPublicationSchedule.Status.FAILED}:
         raise ValidationError({"status": "Only pending or failed schedules can be cancelled."})
     schedule.status = EventPublicationSchedule.Status.CANCELLED
     schedule.save(update_fields=["status", "updated_at"])
     if schedule.action == EventPublicationSchedule.Action.PUBLISH:
-        event = Event.objects.select_for_update().get(pk=schedule.event_id)
         if not event.publication_schedules.filter(action=EventPublicationSchedule.Action.PUBLISH, status=EventPublicationSchedule.Status.PENDING).exclude(pk=schedule.pk).exists():
             event.publication_status = Event.PublicationStatus.UNPUBLISHED
             event.publication_at = None

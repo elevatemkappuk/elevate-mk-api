@@ -572,7 +572,11 @@ Archive is an overlay and does not rewrite lifecycle or publication state.
 Publication scheduling uses an idempotency key, bounded processing, and up to
 three attempts through `process_event_publication_schedules`; the command must
 be invoked by the existing operational scheduler. Schedule execution and
-recovery are implemented in source but remain untested at runtime.
+recovery are implemented in source but remain untested at runtime. Lifecycle,
+scheduling, postponement and worker paths acquire the Event lock before
+publication-schedule locks; cancellation follows the same order so concurrent
+schedule cancellation cannot introduce the previously identified inverse lock
+ordering.
 
 Recurrence rules are JSON objects with `frequency` (`WEEKLY`, `MONTHLY`, or
 `ANNUALLY`) and a positive `interval`. Finite series use `generation_until`;
