@@ -116,12 +116,71 @@ performed for this documentation update.
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
 | Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
+| Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — remediation pending.** Read-only OWASP source inspection found that upload validation relies on client-declared MIME values. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
+| Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — remediation pending.** Read-only OWASP source inspection found that ordinary media updates/removals lack consistent revision protection and transactional locking. Revisit during final Events Foundation hardening; deferral is not permanent risk acceptance. |
 | Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; final supplied validation later passed 1,735/1,735 |
 | Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; final supplied validation later passed 795/795 with build and diff checks passing |
 
 The remaining findings require targeted verification before acceptance; the
 historical working-tree findings above are retained for traceability and are
 superseded by the current committed source references.
+
+## Deferred media hardening findings
+
+The following two Medium-severity findings were registered from the read-only
+Speaker Management V1 OWASP source inspection. Both are **Deferred — remediation
+pending**, targeted for **final Events Foundation hardening**. Runtime
+exploitability has not been verified, neither finding has been remediated, and
+deferral does not constitute permanent risk acceptance. Each requires separate
+implementation authorization before remediation begins.
+
+### EVENTS-MEDIA-001 — Server-side media content validation
+
+**Status:** Deferred — remediation pending.
+
+**Source evidence:**
+
+- `events/services.py:1282-1294` validates the upload using the client-declared
+  `uploaded_file.content_type` and derives format/size decisions from it.
+- `events/views.py:162-166` serves the stored object using the persisted
+  `media.mime_type`.
+
+**Required remediation:**
+
+- Validate file contents server-side and make the resulting media type
+  authoritative.
+- Reject malformed files, unsupported formats, and content/type mismatches.
+- Preserve existing size and supported-format restrictions and compatibility
+  with legitimate uploads.
+- Review all applicable media upload services for consistent enforcement.
+- Add targeted security and regression tests during the authorized hardening
+  stage.
+
+### EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection
+
+**Status:** Deferred — remediation pending.
+
+**Source evidence:**
+
+- `events/services.py:1400-1448` implements ordinary media updates inside a
+  transaction but does not establish a consistent expected-revision contract or
+  initial lock for the target media row before applying changes.
+
+**Required remediation:**
+
+- Review affected media update, replacement, removal, restoration, and storage
+  cleanup services.
+- Apply appropriate transactional protection and row locking.
+- Add stale-revision detection and controlled conflict responses using existing
+  API conventions.
+- Protect replacement/removal from unintended concurrent mutations and keep
+  storage cleanup consistent with database transaction outcomes.
+- Add targeted concurrency and regression tests during the authorized
+  hardening stage.
+
+Neither finding changes the requirement that new Speaker operations satisfy the
+approved authorization, privacy, transaction, audit, and concurrency controls
+when Speaker implementation is separately authorized.
 
 ## Access-control checklist status
 
