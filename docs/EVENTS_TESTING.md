@@ -1,8 +1,9 @@
 # Events V1 verification status
 
-Status: **Partially verified; final acceptance remains blocked.** This record separates
-source evidence, recorded lightweight validation, unexecuted tests, and review
-gaps. No test suite or scanner was executed for this documentation update.
+Status: **Final hardening evidence reconciled; deployment/browser gates remain
+unverified.** This record separates
+source evidence, supplied H1-H6 validation evidence, unexecuted current-head tests,
+and review gaps. No test suite or scanner was executed for this documentation update.
 
 ## Evidence register
 
@@ -19,13 +20,14 @@ gaps. No test suite or scanner was executed for this documentation update.
 - CRM source reviewed: `src/app/core/events/`, `src/app/features/events/`,
   `src/app/app.routes.ts`, `src/app/core/auth/staff-access.service.ts`,
   `src/app/core/auth/staff-access.types.ts`, and the CRM shell navigation.
-- Current source references are API `47eb1ea` and CRM `fb8a383`. The API current
+- Current committed source references are API `7d1c813` and CRM `8988092`. The API
   source includes `events.0011_event_taxonomy_foundation`,
   `staff_access.0016_event_taxonomy_capabilities`, the taxonomy routes/services,
-  and the latest taxonomy parser/validation tests. The CRM current source includes
-  the committed Event, Series, taxonomy, navigation and shell changes through
-  `fb8a383`. These are source-inspected implementation references, not runtime
-  acceptance evidence.
+  the latest taxonomy parser/validation tests, Speaker assignment/photo routes,
+  and publication-schedule hardening. The CRM source includes the committed Event,
+  Series, taxonomy, navigation, shell, Speaker workspace, and H6 action-visibility
+  changes through `8988092`. These are source-inspected implementation references,
+  not current-head runtime acceptance evidence.
 
 ### Recorded lightweight validation
 
@@ -41,17 +43,29 @@ rerun them and both predate the current API/CRM HEADs:
 The supplied API and CRM suites are recorded below. Browser UAT, operational
 migrations, live runtime authorization, and deployment remain unverified.
 
-### H1-H4 evidence reconciliation
+### H1-H6 evidence reconciliation
 
-The current source implements the reviewed H1-H4 Events/API/CRM changes, including
-taxonomy endpoints and capability compatibility, but the repositories do not
-define an H1-H4 acceptance-to-test matrix. Final supplied evidence reports API
-**1,735/1,735** and CRM **795/795** tests, with TypeScript, Angular build and
-diff validation passing; CSS budget warnings remain. This establishes supplied
-validation for the reviewed source scope. Operational migration application,
-live runtime authorization, browser/UAT, and deployment verification remain
-**Unverified**. The earlier API failure/error and CRM `spawn EPERM`/partial-suite
-results are retained as superseded historical evidence.
+The supplied H1-H4 evidence reports API **1,735/1,735** and CRM **795/795**
+tests, with TypeScript, Angular build and diff validation passing; CSS budget
+warnings remain. That evidence is retained as a historical validation baseline
+for the source scope it actually exercised. It does not automatically verify the
+later H5/H6 commits or operational deployment gates.
+
+H5 publication-schedule hardening is **Implemented / source-inspected** in API
+commit `6918014`, including Event-first locking for cancellation and focused
+regression specifications. The added tests are present but were not executed for
+the current head; PostgreSQL deadlock, worker recovery and external side-effect
+behavior remain **Unverified**.
+
+H6 permission-aware action visibility is **Implemented / source-inspected** in CRM
+commit `8988092`. Event and Speaker action menus now omit empty containers and
+close when effective capability or lifecycle state removes the last action. The
+focused specs are present but were not executed for the current head; browser/UAT,
+runtime capability refresh and deployed behavior remain **Unverified**.
+
+Operational migration application, live runtime authorization, browser/UAT and
+deployment verification remain **Unverified**. Earlier API failure/error and CRM
+`spawn EPERM`/partial-suite results remain superseded historical evidence.
 
 ## Test implementation status
 
@@ -91,8 +105,8 @@ Still required before acceptance:
 - series validation and online-field projection coverage;
 - weekly/monthly/annual recurrence boundaries, rolling horizons, DST behavior,
   excluded occurrences, limits, concurrent generation, and future-series edits;
-- publication schedule idempotency, cancellation, bounded retries, failure
-  recovery, and command behavior;
+- current-head publication schedule idempotency, cancellation, bounded retries,
+  failure recovery, PostgreSQL lock/deadlock behavior, and command behavior;
 - deletion eligibility, legal-hold behavior, race conditions, audit durability,
   storage cleanup, and Admin parity;
 - upload type/size validation, cover/gallery constraints, media metadata edits,
@@ -100,7 +114,9 @@ Still required before acceptance:
 - CRM route/component rendering, capability-dependent navigation, API error
   recovery, and cross-repository contract checks.
 
-The final supplied API and CRM suites passed **1,735/1,735** and **795/795**;
+The historical H1-H4 supplied API and CRM suites passed **1,735/1,735** and
+**795/795**; the current H7 supplied baseline is **1,812/1,812** and
+**885/885** as recorded above;
 TypeScript, Angular build and diff validation also passed, with CSS budget
 warnings remaining. No OWASP scanner was run, and operational migration,
 runtime authorization, browser/UAT, or staging/deployment verification was
@@ -111,7 +127,7 @@ performed for this documentation update.
 | Severity | Finding | Status and follow-up |
 | --- | --- | --- |
 | Superseded | Historical API working-tree routing finding | Current API source is committed at `47eb1ea`; current routing still lacks post-commit runtime verification |
-| Superseded | Historical CRM working-tree/series finding | Current CRM source is committed at `fb8a383`; final supplied validation later passed 795/795 with TypeScript, Angular build and diff checks passing; browser/runtime evidence remains outstanding |
+| Superseded | Historical CRM working-tree/series finding | Current CRM source is committed at `8988092`; historical H1-H4 validation passed 795/795; current H7 supplied validation passed 885/885 with TypeScript, Angular build and diff checks passing; browser/runtime evidence remains outstanding |
 | Superseded | Historical capability-seed reference | `0013` remains the initial Events capability seed; `0016_event_taxonomy_capabilities` adds the independent category/tag capabilities. Migration ordering and compatibility are documented in `EVENTS.md`. |
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
@@ -120,8 +136,8 @@ performed for this documentation update.
 | Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed missing uniform media-row locking and stale-revision protection with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-003 — Audience-based media authorization | **Deferred — stakeholder-approved open risk; not remediated.** `access_mode` remains descriptive metadata; the future audience matrix requires separate approval and H8 risk review. |
 | Medium | EVENTS-REVISION-001 -- General Event optimistic revision protection | **Deferred -- stakeholder-approved scope amendment.** H2A remains an accepted architecture investigation, but Event revision fields, expected-revision contracts, 409 conflicts, CRM rollout and general Event Series revision protection are excluded from this hardening scope. Current row locking and lifecycle validation remain active controls, but they do not provide general stale-form detection. Revisit only under separate implementation authorization; deferral is not permanent risk acceptance. |
-| Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; final supplied validation later passed 1,735/1,735 |
-| Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; final supplied validation later passed 795/795 with build and diff checks passing |
+| Superseded | Earlier API validation was not clean | The earlier 1,721-test result had 1 failure and 4 errors; historical H1-H4 validation later passed 1,735/1,735; current H7 supplied validation is 1,812/1,812 |
+| Superseded | Earlier CRM validation was incomplete | The earlier build was blocked by `spawn EPERM` and the prior run covered 98/107 files and 761/777 tests; historical H1-H4 validation later passed 795/795; current H7 supplied validation is 885/885 with build and diff checks passing |
 
 The remaining findings require targeted verification before acceptance; the
 historical working-tree findings above are retained for traceability and are
@@ -182,8 +198,9 @@ Implemented but not executed in `events/tests.py`:
 - Failed physical publication validation without publishing the Event,
   including bounded-attempt state and the privacy-safe location error code.
 
-These tests do not provide runtime or PostgreSQL concurrency verification;
-execution remains reserved for H5.
+These tests do not provide runtime or PostgreSQL concurrency verification. The
+H5 implementation is now committed, but this documentation-only reconciliation
+did not execute the focused or complete suites.
 
 ### Validation and limitations
 

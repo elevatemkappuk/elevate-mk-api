@@ -1,5 +1,16 @@
 # Elevate MK API
 
+## H7 documentation status
+
+This API reference is reconciled to the current Events and Speaker source
+contracts, including Event/Event Series lifecycle, publication scheduling,
+media and activity projections, Venue/VenueSpace management, Speaker profiles
+and assignments, and capability boundaries. The final supplied hardening
+baseline is **1,812 passed, 0 failed, 0 errors, 0 skipped**; it was not rerun
+during this documentation-only update. Runtime, deployment, operational
+migration and browser claims remain separately marked where evidence is
+unavailable.
+
 For the current cross-repository Community architecture and implementation
 checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
@@ -267,7 +278,8 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
-The Events API routes below are source-inspected in the current working tree.
+The Events API routes below are source-inspected in the current committed source
+at API `7d1c813`.
 They are CRM-session-only and capability-controlled; this inventory does not
 assert that migrations have been applied or that runtime behavior has been
 verified. The complete implementation status, model behavior, limitations,
@@ -291,6 +303,13 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | CRM session; `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `GET` / `POST` | `/api/v1/events/{id}/speakers/` | `EVENTS_READ` / `EVENTS_EDIT`; parent-scoped assignment list/create |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/speakers/{assignment_id}/` | `EVENTS_EDIT`; revision-protected role/removal mutation |
+| `POST` | `/api/v1/events/{id}/speakers/{assignment_id}/reinstate/` | `EVENTS_EDIT`; revision-protected reinstatement |
+| `GET` / `POST` | `/api/v1/event-series/{id}/speakers/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE`; parent-scoped assignment list/create |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/speakers/{assignment_id}/` | `EVENTS_SERIES_MANAGE`; revision-protected role/removal mutation |
+| `POST` | `/api/v1/event-series/{id}/speakers/{assignment_id}/reinstate/` | `EVENTS_SERIES_MANAGE`; revision-protected reinstatement |
+| `GET` | `/api/v1/speakers/{id}/assignments/` | `EVENTS_READ`; safe assignment history |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
@@ -3536,9 +3555,12 @@ review, and `404` for unsupported action routes. All mutations delegate to
 `events.speaker_services`; direct serializer/model writes are not part of the
 API path.
 
-Phase 2 does not expose assignment counts, Event/Event Series relationships,
-photographs, public/mobile/community endpoints, or frontend changes. Automated
-Phase 2 tests are added but remain unexecuted pending final hardening.
+Phase 2 profile APIs are extended by Phase 3 Event/Event Series assignment
+routes and Phase 4 protected Speaker photograph routes. Assignment creation,
+role changes, removal, reinstatement and inline Speaker creation remain
+parent-scoped, revision-protected and service-owned. Automated current-head
+tests and runtime authorization remain unexecuted/unverified pending final
+hardening; no public/Mobile/Community endpoint is introduced.
 
 
 ## Speaker Management V1 Phase 4 photographs

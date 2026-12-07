@@ -7,13 +7,16 @@ runtime-unverified until the operational migration and runtime gates are complet
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
-The final supplied API and CRM suites passed **1,735/1,735** and **795/795**.
-Earlier
-section-specific statements that tests were unexecuted are historical snapshots;
-they do not override the final suite result. Operational migrations, live runtime
-authorization, browser/UAT, storage CORS and deployment remain separate
-unverified gates.
+The H7 supplied final-hardening API and CRM suites passed **1,812/1,812** and
+**885/885** respectively, with zero failures, errors, or skipped tests. These
+counts are supplied acceptance evidence and were not rerun during the
+documentation-only H7 reconciliation. Earlier counts remain historical. The H7
+baseline is the current supplied aggregate evidence for the H5 API and H6 CRM
+source scope; focused per-stage counts are not separately reported. Operational
+migrations, live runtime authorization, browser/UAT, storage CORS and deployment
+remain separate unverified gates.
 
+The current committed source references are API `7d1c813` and CRM `8988092`.
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
@@ -214,7 +217,8 @@ source.
 ### Venue catalogue foundation
 
 **Implemented / applied and verified on the authorized local development database;
-the final supplied API suite passed 1,735/1,735.** Operational migration and
+the historical H1-H4 supplied API suite passed 1,735/1,735.** The current H7
+supplied baseline is 1,812/1,812. Operational migration and
 runtime verification remain separate acceptance gates.
 The Events bounded context now contains protected `FacilityCategory` and
 `LayoutType` catalogues. Facility definitions use normalized backend-owned
@@ -331,8 +335,9 @@ uses CRM session authentication with capability checks on every request.
 
 ## Event and EventSeries location integration
 
-**Implemented / source-inspected; final supplied API and CRM suites passed
-1,735/1,735 and 795/795.** Runtime authorization, browser/UAT, operational
+**Implemented / source-inspected; historical H1-H4 supplied API and CRM suites
+passed 1,735/1,735 and 795/795; current H7 supplied baseline is 1,812/1,812
+and 885/885.** Runtime authorization, browser/UAT, operational
 migration and deployment verification remain unverified. Event and EventSeries
 accept the four approved location sources through the existing JSON persistence
 fields. Reusable Venue and optional Space assignments are validated and locked
@@ -962,7 +967,7 @@ and remain subject to the normal migration approval gate.
 
 The last committed API source reference is `47eb1ea`; the current working tree
 contains additional API and test-source changes beyond that commit. Final
-supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
+historical supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
 diff validation also passing for the reviewed changes. Operational migration,
 live runtime, browser, and deployment verification are not established by those
 results and remain unverified.

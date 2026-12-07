@@ -1,4 +1,17 @@
 # Elevate MK Database
+
+## H7 current-source reconciliation
+
+The current Events schema includes Event and Event Series lifecycle,
+publication/scheduling, venue and VenueSpace references with server-owned
+historical snapshots, protected EventMedia, Speaker, SpeakerSkill,
+EventSpeaker and EventSeriesSpeaker relationships, audit projections and the
+catalogue foundations documented below. Historical snapshots are not rewritten
+when reusable Venues change. Soft removal preserves historical identity and
+auditability; protected media cleanup and shared-reference safeguards remain
+service-owned. The database document records source/schema history separately
+from operational migration status and does not claim that a live operational
+database was migrated by H7.
 Status: Living Documentation
 Last Updated: 2026-12-05
 
@@ -1853,6 +1866,19 @@ directory queries, and keeps duplicate review as a signed service-level
 confirmation rather than a uniqueness constraint. Operational migration,
 database locking behavior, and endpoint runtime evidence remain deferred to
 final hardening.
+
+## Events V1 Speaker assignment database impact
+
+Migration `events.0013_eventseriesspeaker_eventspeaker` adds independent
+`EventSpeaker` and `EventSeriesSpeaker` records. Each uses protected parent and
+Speaker foreign keys, a controlled `SpeakerAssignmentRole`, soft-removal
+metadata, actor attribution, a monotonic revision and timestamps. A database
+uniqueness constraint preserves one assignment identity per parent/Speaker pair,
+including removed rows; active/history indexes support parent and Speaker
+queries. Reinstatement reuses the existing row rather than creating a duplicate.
+Event and Event Series assignments do not inherit or propagate to one another.
+The migration is source-present but operational application and runtime locking
+evidence remain unverified.
 
 ## Events V1 Speaker photograph database impact
 

@@ -6,6 +6,16 @@ This document tracks approved future enhancements that are intentionally exclude
 
 An enhancement recorded here does not constitute authorization to implement it. Each enhancement requires separate requirements review, architectural assessment and explicit implementation approval.
 
+## H7 deferral reconciliation
+
+These entries remain open deferrals, not resolved findings or permanent risk
+acceptance. Their detailed sections retain the original evidence,
+severity/confidence, mitigations, future requirements, regression expectations,
+release-blocker assessment and re-evaluation conditions. H7 also preserves the
+separately tracked Event Series revision enhancement, Venue booking-conflict or
+reservation behavior, and incomplete legacy CRM shared-component adoption.
+None is implemented or silently reclassified by the documentation stage.
+
 ## Enhancement Register
 
 | ID     | Enhancement                                 | Status   | Target  |

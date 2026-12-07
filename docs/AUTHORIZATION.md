@@ -1,5 +1,24 @@
 # Elevate MK Authorization
 Status: Living Documentation
+
+## H7 Speaker creation and assignment matrix
+
+The current backend is authoritative for these capability combinations; the CRM
+must not infer them from role names:
+
+| Workflow | Required effective capabilities |
+| --- | --- |
+| Standalone Speaker creation | `EVENTS_READ` + `EVENTS_CREATE` |
+| Inline Speaker creation from an Event | `EVENTS_READ` + `EVENTS_CREATE` + `EVENTS_EDIT` |
+| Inline Speaker creation from an Event Series | `EVENTS_READ` + `EVENTS_CREATE` + `EVENTS_SERIES_MANAGE` |
+| Assign an existing Speaker to an Event | `EVENTS_READ` + `EVENTS_EDIT` |
+| Assign an existing Speaker to an Event Series | `EVENTS_READ` + `EVENTS_SERIES_MANAGE` |
+
+`SPEAKER_PRIVACY_MANAGE` is an independent restricted capability and is not a
+default role grant. Parent ownership checks, effective capability resolution,
+session authentication, privacy-history authorization, denial handling and
+audit requirements remain backend responsibilities. Mobile JWT authorization
+and Community authorization are separate boundaries.
 Last Updated: 2026-12-05
 
 ## Scope
@@ -171,6 +190,11 @@ Currently implemented:
 
 ### Events venue/location capability foundation
 
+Status: **Implemented / source-inspected; operational migration and runtime
+authorization remain Unverified.** The capability vocabulary is now consumed by
+the Venue, Space, location, photo, catalogue and refresh services; it is not only
+a future definition.
+
 The API now defines these additive capability codes:
 
 - `EVENTS_VENUE_OPERATIONS_READ` / `EVENTS_VENUE_OPERATIONS_MANAGE`
@@ -185,10 +209,12 @@ listed defaults. `CRM_VIEWER` receives none of these additions. The codes are
 included in the backend effective-access disclosure allowlist so the CRM can
 project them through the existing capability infrastructure.
 
-The current capability foundation does not implement venue archive/restore endpoints, snapshot-refresh
-operations, structured one-off location persistence, or new privacy-contact
-fields. Those remain deferred work and must add backend-authoritative
-resource scope, revocation, audit, and permission-aware exposure before use.
+Current source includes backend-authoritative Venue/Space lifecycle, structured
+location, snapshot freshness/refresh, contact, operational, photo and catalogue
+boundaries. Each endpoint must retain resource-parent checks, request-time
+capability evaluation, safe projections and transactional audit behavior. Any
+remaining consumer/public delivery or broader privacy-contact workflow is outside
+this contract.
 
 Access-control acceptance status for this foundation:
 
@@ -196,11 +222,11 @@ Access-control acceptance status for this foundation:
 | --- | --- | --- |
 | Least privilege and deny by default | Implemented | Additive codes are seeded only to approved Manager/Admin defaults; no Viewer defaults. Runtime migration/evaluator execution is unverified. |
 | Backend-authoritative enforcement | Implemented | Capability definitions/defaults and disclosure allowlist are server-side. No client capability claims are trusted. |
-| Ownership/resource scope | Not applicable | The capability vocabulary is defined here; no additional venue/location mutation endpoint is exposed by this section. |
+| Ownership/resource scope | Implemented / runtime Unverified | Venue, Space, Event and Event Series services bind related identifiers and refresh selections to their owning records; endpoint execution remains unverified. |
 | Horizontal/vertical escalation protection | Implemented / runtime Unverified | No new bypass is introduced; existing authorization evaluation remains the boundary. Regression execution is deferred. |
 | Revocation | Implemented / runtime Unverified | Existing capability evaluator remains authoritative and request-time; no new cached grant path is added. |
 | Security-sensitive failure logging | Not applicable | No new protected mutation/read endpoint is introduced by this capability vocabulary section. |
-| Privileged-operation auditing | Not applicable | No snapshot-refresh/archive/restore operation is implemented yet. |
+| Privileged-operation auditing | Implemented / execution Unverified | Lifecycle, refresh, photo and catalogue mutations use service-owned transactional audit paths; executed coverage remains pending. |
 | Permission-aware data exposure | Implemented / runtime Unverified | New codes are exposed only through the existing allowlisted effective-access projection. |
 | Functional authorization regression coverage | Implemented / execution Unverified | Existing Staff Access expectations are updated; tests are written but not executed. |
 
@@ -800,7 +826,7 @@ not bypassed by those forms. No Django superuser issue is changed here.
 
 CRM Venue and Space photograph reads and protected delivery require both `EVENTS_READ` and `EVENTS_VENUE_OPERATIONS_READ`. CRM upload, metadata update, cover replacement, reorder, and soft removal require both `EVENTS_VENUE_MANAGE` and `EVENTS_VENUE_OPERATIONS_MANAGE`. Backend lookups bind every CRM operation to the requested parent and photo ID. Django Admin remains a trusted administrative and technical interface governed by standard Django Admin authentication and model permissions; it is not subject to these CRM capability gates. This does not alter ordinary CRM API authorization. Runtime authorization and regression execution remain unverified.
 
-## Events V1 Speaker foundation authorization
+## Events V1 Speaker, assignment and photograph authorization
 
 Speaker domain services reuse backend Events create/edit/archive/restore
 capabilities for staff-wide management and perform request-time capability
@@ -810,14 +836,18 @@ role defaults; no role is silently activated by this phase. Privacy operations
 require a mandatory normalized justification, lock the Speaker row, recheck
 capability and lifecycle state, check the required expected revision, and write
 a privacy-domain audit event atomically. Denials are safely audited and fail
-closed. No Speaker endpoint or response projection exists in this phase, so
-The Phase 2 staff API maps directory/detail reads to `EVENTS_READ`, creation to
+closed. The Phase 2 staff API maps directory/detail reads to `EVENTS_READ`, creation to
 `EVENTS_CREATE`, profile updates to `EVENTS_EDIT`, lifecycle actions to
 `EVENTS_ARCHIVE`/`EVENTS_RESTORE`, privacy actions to
 `SPEAKER_PRIVACY_MANAGE`, and protected privacy history to
 `PRIVACY_AUDIT_READ`. Speaker serializers expose explicit allowlists and all
 API writes delegate to domain services. Ordinary activity is operational-only;
 protected history uses the privacy queryset and hashed authorization target
-scope. Runtime authorization and executed regression coverage remain
-**Unverified** until final hardening. Assignment services, photographs, and
-consumer APIs remain out of scope.
+scope. Event and Event Series assignment services add parent/Speaker ownership,
+revision, archive/privacy eligibility and transactional audit checks; Event
+assignments use `EVENTS_EDIT`, Series assignments use `EVENTS_SERIES_MANAGE`,
+and reads use `EVENTS_READ`. Speaker photographs use `EVENTS_EDIT` for mutation,
+`EVENTS_READ` for protected delivery, and the same Speaker ownership and
+revision boundary. Runtime authorization and executed regression coverage remain
+**Unverified** until final hardening. No public, Mobile or Community Speaker
+endpoint is introduced.

@@ -1,5 +1,12 @@
 # Elevate MK media delivery standard
 
+H7 documentation reconciliation: `access_mode` is an intended-audience
+metadata field, not audience-specific authorization. Current protected access
+still revalidates authenticated parent-scoped staff authorization on every API
+request. Future consumer audience enforcement remains deferred and is tracked in
+the Events deferred-enhancement register. Do not describe local or deployed
+cross-origin/storage behavior as verified unless backed by environment evidence.
+
 Status: **Approved and implemented in the current API/CRM source; deployed staging acceptance remains environment-dependent.**
 
 This is the cross-repository reference for protected media delivery. The API owns authorization and storage access; each client selects the least complex delivery mechanism appropriate for the media type.
@@ -10,6 +17,7 @@ This is the cross-repository reference for protected media delivery. The API own
 | --- | --- | --- |
 | Public images | Native browser image rendering | Public contract of the owning API; no JavaScript binary loader |
 | Protected Venue and Space photographs | Native `<img>` to the authenticated API `/preview/` endpoint | API session credentials are sent only to the API; the API streams configured storage and does not expose a storage URL |
+| Protected Speaker photographs | Native `<img>` to the authenticated API `/preview/` endpoint | Speaker ownership, `EVENTS_READ`, active-photo state and current session authorization are rechecked by the API; no direct storage URL is exposed |
 | Protected Event/Event Series images | Native browser image rendering through the existing protected `/preview/` route | Parent-scoped API authorization remains authoritative; S3 redirect behavior is owned by the API |
 | Uploaded Event/Event Series video | Native browser `<video>` playback through the existing protected preview route | Do not use JavaScript whole-file buffering for ordinary playback |
 | PDF.js documents | Protected binary retrieval through `/access/` followed by validated API-stream or signed-storage fetch | Signed-storage fetch omits credentials, rejects redirects, requires an exact HTTPS `MEDIA_STORAGE_ORIGINS` match, and caps access at 300 seconds |
@@ -37,6 +45,8 @@ Native rendering may use more API bandwidth for S3-backed images because the API
 ## Consumer inventory
 
 - CRM Venue and Space cover/gallery photographs use authenticated native image previews with retry and permission-loss state handling.
+- CRM Speaker photographs use the authenticated native API preview route; the
+  response is a protected staff projection and is not a public/member media path.
 - CRM Event and Event Series cover/gallery images use native protected preview rendering; uploaded video uses native video playback; external video uses the existing privacy-preserving provider flow.
 - CRM Event and Event Series PDF preview and protected document download use `ProtectedMediaService` and the locally bundled PDF.js worker.
 - Community profile photo URLs are API-generated ephemeral URLs and are inspected-only in this implementation stage; Community source changes are outside scope.
@@ -44,6 +54,6 @@ Native rendering may use more API bandwidth for S3-backed images because the API
 
 ## Required regression evidence
 
-The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space rendering, Event/Event Series media, PDF.js/download behavior, and exact-origin signed retrieval. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
+The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space/Speaker rendering, Event/Event Series media, PDF.js/download behavior, and exact-origin signed retrieval. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
 
 See [`EVENTS.md`](EVENTS.md), [`DEPLOYMENT.md`](DEPLOYMENT.md), and the CRM [`events-frontend.md`](../../elevate-mk-crm/docs/events-frontend.md) for repository-specific contracts and evidence.
