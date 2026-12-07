@@ -1,0 +1,382 @@
+import hashlib
+import logging
+from decimal import Decimal
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from audit.models import AuditEvent
+from audit.services import record_audit_event
+from events.models import Event, EventSeries
+from sponsors.models import (
+    ArrangementScope,
+    ArrangementStatus,
+    ElevateCommitment,
+    Sponsor,
+    SponsorshipArrangement,
+    SponsorshipContribution,
+)
+from sponsors.services import can_manage
+
+
+logger = logging.getLogger(__name__)
+
+
+def record_arrangement_denial(*, request, operation, arrangement_id=None, reason_code="CAPABILITY_REQUIRED"):
+    """Record a denial without including arrangement content or client payload."""
+    if getattr(request, "_sponsor_arrangement_denial_audited", False):
+        return
+    actor = getattr(request, "user", None)
+    if not getattr(actor, "is_authenticated", False):
+        return
+    setattr(request, "_sponsor_arrangement_denial_audited", True)
+    safe_id = None
+    if arrangement_id not in (None, ""):
+        safe_id = hashlib.sha256(f"sponsorship-arrangement:{arrangement_id}".encode()).hexdigest()[:24]
+    try:
+        record_audit_event(
+            action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+            actor_user=actor,
+            entity_type="SponsorshipArrangementAuthorization",
+            entity_id=safe_id,
+            metadata={
+                "event_type": "SPONSOR_ARRANGEMENT_AUTHORIZATION_DENIED",
+                "operation": operation,
+                "outcome": "DENIED",
+                "reason_code": reason_code,
+            },
+            audit_domain=AuditEvent.Domain.OPERATIONAL,
+            request_id=getattr(request, "request_id", None),
+        )
+    except Exception:
+        # Audit availability must never turn a denial into an authorization grant.
+        logger.exception("Unable to persist Sponsor arrangement authorization-denial audit event.")
+
+
+def _require_manager(actor):
+    if not can_manage(actor):
+        raise PermissionDenied
+
+
+def _require_revision(instance, expected_revision, field="expected_revision"):
+    try:
+        expected = int(expected_revision)
+    except (TypeError, ValueError):
+        raise ValidationError({field: "A valid current revision is required."})
+    if expected != instance.revision:
+        raise ValidationError({field: "The record changed; refresh and retry."})
+
+
+def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(), sponsor_id=None):
+    metadata = {
+        "operation": operation,
+        "outcome": "SUCCEEDED",
+        "fields": sorted(set(fields)),
+    }
+    if sponsor_id is not None:
+        metadata["sponsor_id"] = sponsor_id
+    return record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        metadata=metadata,
+        changes={field: {"changed": True} for field in sorted(set(fields))},
+        request_id=getattr(request, "request_id", None),
+    )
+
+
+def _lock_arrangement(arrangement_id):
+    try:
+        # PostgreSQL rejects FOR UPDATE on nullable sides of the outer joins
+        # produced by select_related(event/event_series). Lock the aggregate
+        # row first; related objects are loaded lazily when needed.
+        return SponsorshipArrangement.objects.select_for_update().get(pk=arrangement_id)
+    except SponsorshipArrangement.DoesNotExist as exc:
+        raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
+
+
+def _lock_sponsor(sponsor_id):
+    try:
+        sponsor = Sponsor.objects.select_for_update().get(pk=sponsor_id)
+    except Sponsor.DoesNotExist as exc:
+        raise ValidationError({"sponsor_id": "The requested Sponsor does not exist."}) from exc
+    if sponsor.is_archived:
+        raise ValidationError({"sponsor_id": "Archived Sponsors cannot receive arrangements."})
+    return sponsor
+
+
+def _lock_target(*, scope, event_id=None, event_series_id=None):
+    if scope == ArrangementScope.EVENT:
+        if not event_id or event_series_id:
+            raise ValidationError({"scope": "Event arrangements require exactly one Event target."})
+        try:
+            event = Event.objects.select_for_update().get(pk=event_id)
+        except Event.DoesNotExist as exc:
+            raise ValidationError({"event_id": "The requested Event does not exist."}) from exc
+        if event.is_archived:
+            raise ValidationError({"event_id": "Archived Events cannot receive arrangements."})
+        return {"event": event, "event_series": None}
+    if scope == ArrangementScope.EVENT_SERIES:
+        if not event_series_id or event_id:
+            raise ValidationError({"scope": "Event Series arrangements require exactly one Event Series target."})
+        try:
+            series = EventSeries.objects.select_for_update().get(pk=event_series_id)
+        except EventSeries.DoesNotExist as exc:
+            raise ValidationError({"event_series_id": "The requested Event Series does not exist."}) from exc
+        if not series.is_active:
+            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive arrangements."})
+        return {"event": None, "event_series": series}
+    if scope == ArrangementScope.ORGANIZATION_WIDE and (event_id or event_series_id):
+        raise ValidationError({"scope": "Organization-wide arrangements have no target."})
+    if scope != ArrangementScope.ORGANIZATION_WIDE:
+        raise ValidationError({"scope": "Choose a valid arrangement scope."})
+    return {"event": None, "event_series": None}
+
+
+def _validate_arrangement_target(arrangement):
+    if arrangement.scope == ArrangementScope.EVENT and arrangement.event_id:
+        if arrangement.event.is_archived:
+            raise ValidationError({"event_id": "Archived Events cannot receive arrangements."})
+    if arrangement.scope == ArrangementScope.EVENT_SERIES and arrangement.event_series_id:
+        if not arrangement.event_series.is_active:
+            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive arrangements."})
+
+
+def _save_arrangement(arrangement, *, actor, fields):
+    arrangement.updated_by = actor
+    arrangement.revision += 1
+    arrangement.full_clean()
+    arrangement.save(update_fields=sorted(set(fields) | {"updated_by", "revision", "updated_at"}))
+    return arrangement
+
+
+@transaction.atomic
+def create_arrangement(*, actor, request=None, **values):
+    _require_manager(actor)
+    sponsor = _lock_sponsor(values.pop("sponsor_id"))
+    scope = values.pop("scope")
+    event_id = values.pop("event_id", None)
+    event_series_id = values.pop("event_series_id", None)
+    target = _lock_target(scope=scope, event_id=event_id, event_series_id=event_series_id)
+    arrangement = SponsorshipArrangement(
+        sponsor=sponsor,
+        scope=scope,
+        **target,
+        created_by=actor,
+        updated_by=actor,
+        **values,
+    )
+    arrangement.full_clean()
+    arrangement.save()
+    _audit(
+        entity_type="SponsorshipArrangement",
+        entity_id=arrangement.pk,
+        actor=actor,
+        operation="SPONSOR_ARRANGEMENT_CREATED",
+        request=request,
+        fields=values.keys() | {"sponsor", "scope", "target"},
+        sponsor_id=sponsor.pk,
+    )
+    return arrangement
+
+
+def _apply_target(arrangement, values):
+    if not any(key in values for key in ("scope", "event_id", "event_series_id")):
+        return set()
+    scope = values.get("scope", arrangement.scope)
+    event_id = values.get("event_id", arrangement.event_id)
+    event_series_id = values.get("event_series_id", arrangement.event_series_id)
+    target = _lock_target(scope=scope, event_id=event_id, event_series_id=event_series_id)
+    arrangement.scope = scope
+    arrangement.event = target["event"]
+    arrangement.event_series = target["event_series"]
+    for key in ("scope", "event_id", "event_series_id"):
+        values.pop(key, None)
+    return {"scope", "event", "event_series"}
+
+
+@transaction.atomic
+def update_draft(*, arrangement_id, actor, expected_revision, request=None, **values):
+    _require_manager(actor)
+    arrangement = _lock_arrangement(arrangement_id)
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status != ArrangementStatus.DRAFT:
+        raise ValidationError({"status": "Only draft arrangements can be edited directly; use amendment for confirmed arrangements."})
+    if arrangement.sponsor.is_archived:
+        raise ValidationError({"sponsor": "Archived Sponsors cannot have arrangements edited."})
+    fields = _apply_target(arrangement, values)
+    for field, value in values.items():
+        setattr(arrangement, field, value)
+        fields.add(field)
+    if not fields:
+        return arrangement
+    _save_arrangement(arrangement, actor=actor, fields=fields)
+    _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
+           operation="SPONSOR_ARRANGEMENT_DRAFT_UPDATED", request=request, fields=fields,
+           sponsor_id=arrangement.sponsor_id)
+    return arrangement
+
+
+@transaction.atomic
+def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=None):
+    _require_manager(actor)
+    arrangement = _lock_arrangement(arrangement_id)
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status != ArrangementStatus.DRAFT:
+        raise ValidationError({"status": "Only draft arrangements can be confirmed."})
+    if arrangement.sponsor.is_archived:
+        raise ValidationError({"sponsor": "Archived Sponsors cannot be confirmed."})
+    _validate_arrangement_target(arrangement)
+    arrangement.status = ArrangementStatus.CONFIRMED
+    arrangement.full_clean()
+    arrangement.updated_by = actor
+    arrangement.revision += 1
+    arrangement.save(update_fields=["status", "updated_by", "revision", "updated_at"])
+    _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
+           operation="SPONSOR_ARRANGEMENT_CONFIRMED", request=request, fields={"status"},
+           sponsor_id=arrangement.sponsor_id)
+    return arrangement
+
+
+@transaction.atomic
+def amend_arrangement(*, arrangement_id, actor, expected_revision, request=None, **values):
+    _require_manager(actor)
+    arrangement = _lock_arrangement(arrangement_id)
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status != ArrangementStatus.CONFIRMED:
+        raise ValidationError({"status": "Only confirmed arrangements can be amended."})
+    if arrangement.sponsor.is_archived:
+        raise ValidationError({"sponsor": "Archived Sponsors cannot be amended."})
+    fields = set()
+    for field, value in values.items():
+        setattr(arrangement, field, value)
+        fields.add(field)
+    if not fields:
+        return arrangement
+    # Approved amendments may reduce a confirmed financial arrangement to zero.
+    arrangement._allow_zero_confirmed_amount = True
+    _save_arrangement(arrangement, actor=actor, fields=fields)
+    _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
+           operation="SPONSOR_ARRANGEMENT_AMENDED", request=request, fields=fields,
+           sponsor_id=arrangement.sponsor_id)
+    return arrangement
+
+
+@transaction.atomic
+def close_arrangement(*, arrangement_id, actor, expected_revision, action, reason, request=None):
+    _require_manager(actor)
+    if action not in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
+        raise ValidationError({"action": "Choose terminate or cancel."})
+    if not str(reason or "").strip():
+        raise ValidationError({"reason": "A reason is required."})
+    arrangement = _lock_arrangement(arrangement_id)
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
+        raise ValidationError({"status": "The arrangement is already closed."})
+    if action == ArrangementStatus.TERMINATED and arrangement.status != ArrangementStatus.CONFIRMED:
+        raise ValidationError({"status": "Only confirmed arrangements can be terminated."})
+    arrangement.status = action
+    _save_arrangement(arrangement, actor=actor, fields={"status"})
+    _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
+           operation=f"SPONSOR_ARRANGEMENT_{action}", request=request, fields={"status", "reason"},
+           sponsor_id=arrangement.sponsor_id)
+    return arrangement
+
+
+@transaction.atomic
+def renew_arrangement(*, arrangement_id, actor, expected_revision, request=None, **overrides):
+    _require_manager(actor)
+    source = _lock_arrangement(arrangement_id)
+    _require_revision(source, expected_revision)
+    if source.status != ArrangementStatus.CONFIRMED or source.effective_status != "ENDED":
+        raise ValidationError({"status": "Only ended confirmed arrangements can be renewed."})
+    if source.sponsor.is_archived:
+        raise ValidationError({"sponsor": "Archived Sponsors cannot be renewed."})
+    values = {
+        "scope": source.scope,
+        "event": source.event,
+        "event_series": source.event_series,
+        "contribution_type": source.contribution_type,
+        "agreement_summary": source.agreement_summary,
+        "agreed_amount": source.agreed_amount,
+        "received_amount": Decimal("0.00"),
+        "payment_due_date": source.payment_due_date,
+        "start_date": None,
+        "end_date": None,
+        "publication_authorized": False,
+    }
+    values.update(overrides)
+    values.pop("event_id", None)
+    values.pop("event_series_id", None)
+    renewal = SponsorshipArrangement(
+        sponsor=source.sponsor,
+        created_by=actor,
+        updated_by=actor,
+        **values,
+    )
+    renewal.full_clean()
+    renewal.save()
+    _audit(entity_type="SponsorshipArrangement", entity_id=renewal.pk, actor=actor,
+           operation="SPONSOR_ARRANGEMENT_RENEWED", request=request,
+           fields=set(overrides) | {"renewal_of"}, sponsor_id=source.sponsor_id)
+    return renewal
+
+
+def _child_model(kind):
+    if kind == "contribution":
+        return SponsorshipContribution, "SponsorshipContribution"
+    if kind == "commitment":
+        return ElevateCommitment, "ElevateCommitment"
+    raise ValueError("Unsupported arrangement child kind")
+
+
+@transaction.atomic
+def create_child(*, arrangement_id, kind, actor, expected_revision, request=None, **values):
+    _require_manager(actor)
+    arrangement = _lock_arrangement(arrangement_id)
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
+        raise ValidationError({"status": "Closed arrangements cannot receive child records."})
+    model, entity_type = _child_model(kind)
+    child = model(arrangement=arrangement, **values)
+    child.full_clean()
+    child.save()
+    arrangement.updated_by = actor
+    arrangement.revision += 1
+    arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
+    _audit(entity_type=entity_type, entity_id=child.pk, actor=actor,
+           operation=f"SPONSOR_ARRANGEMENT_{kind.upper()}_CREATED", request=request,
+           fields=values.keys(), sponsor_id=arrangement.sponsor_id)
+    return child
+
+
+@transaction.atomic
+def update_child(*, arrangement_id, child_id, kind, actor, expected_revision,
+                 expected_arrangement_revision=None, request=None, **values):
+    _require_manager(actor)
+    arrangement = _lock_arrangement(arrangement_id)
+    if expected_arrangement_revision is not None:
+        _require_revision(arrangement, expected_arrangement_revision, "expected_arrangement_revision")
+    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
+        raise ValidationError({"status": "Closed arrangements cannot have child records edited."})
+    model, entity_type = _child_model(kind)
+    try:
+        child = model.objects.select_for_update().get(pk=child_id, arrangement_id=arrangement.pk)
+    except model.DoesNotExist as exc:
+        raise ValidationError({kind: "The child record does not belong to this arrangement."}) from exc
+    _require_revision(child, expected_revision)
+    for field, value in values.items():
+        setattr(child, field, value)
+    if values:
+        child.revision += 1
+        child.full_clean()
+        child.save(update_fields=sorted(set(values) | {"revision", "updated_at"}))
+        arrangement.updated_by = actor
+        arrangement.revision += 1
+        arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
+        _audit(entity_type=entity_type, entity_id=child.pk, actor=actor,
+               operation=f"SPONSOR_ARRANGEMENT_{kind.upper()}_UPDATED", request=request,
+               fields=values.keys(), sponsor_id=arrangement.sponsor_id)
+    return child

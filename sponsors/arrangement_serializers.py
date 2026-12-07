@@ -1,0 +1,262 @@
+from decimal import Decimal
+
+from rest_framework import serializers
+
+from sponsors.models import (
+    ArrangementScope,
+    ArrangementStatus,
+    ContributionType,
+    ElevateCommitment,
+    FulfilmentStatus,
+    Sponsor,
+    SponsorshipArrangement,
+    SponsorshipContribution,
+)
+from sponsors.serializers import SponsorRepresentationSerializer
+
+
+class StrictInputMixin:
+    def to_internal_value(self, data):
+        writable = {name for name, field in self.fields.items() if not field.read_only}
+        unknown = set(data) - writable
+        if unknown:
+            raise serializers.ValidationError({name: "This field is not writable." for name in sorted(unknown)})
+        return super().to_internal_value(data)
+
+
+class ArrangementFinancialFieldsMixin(serializers.Serializer):
+    agreement_summary = serializers.CharField(required=False, allow_blank=True)
+    agreement_date = serializers.DateField(required=False, allow_null=True)
+    agreed_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.00"))
+    received_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=Decimal("0.00"))
+    payment_due_date = serializers.DateField(required=False, allow_null=True)
+    start_date = serializers.DateField(required=False, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)
+    contribution_type = serializers.ChoiceField(choices=ContributionType.choices, required=False)
+
+    def validate(self, attrs):
+        start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "End date cannot precede start date."})
+        agreed = attrs.get("agreed_amount", getattr(self.instance, "agreed_amount", None))
+        received = attrs.get("received_amount", getattr(self.instance, "received_amount", Decimal("0.00")))
+        if agreed is not None and received > agreed:
+            raise serializers.ValidationError({"received_amount": "Received amount cannot exceed agreed amount."})
+        return attrs
+
+
+class ArrangementCreateSerializer(StrictInputMixin, ArrangementFinancialFieldsMixin, serializers.Serializer):
+    sponsor_id = serializers.PrimaryKeyRelatedField(queryset=Sponsor.objects.all(), source="sponsor")
+    scope = serializers.ChoiceField(choices=ArrangementScope.choices)
+    event_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    event_series_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        scope = attrs.get("scope")
+        event_id = attrs.get("event_id")
+        series_id = attrs.get("event_series_id")
+        if scope == ArrangementScope.EVENT and (not event_id or series_id):
+            raise serializers.ValidationError({"scope": "Event arrangements require exactly one Event target."})
+        if scope == ArrangementScope.EVENT_SERIES and (not series_id or event_id):
+            raise serializers.ValidationError({"scope": "Event Series arrangements require exactly one Event Series target."})
+        if scope == ArrangementScope.ORGANIZATION_WIDE and (event_id or series_id):
+            raise serializers.ValidationError({"scope": "Organization-wide arrangements have no target."})
+        return attrs
+
+
+class ArrangementDraftPatchSerializer(StrictInputMixin, ArrangementFinancialFieldsMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+    scope = serializers.ChoiceField(choices=ArrangementScope.choices, required=False)
+    event_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    event_series_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+
+
+class ArrangementConfirmSerializer(StrictInputMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+
+
+class ArrangementAmendSerializer(StrictInputMixin, ArrangementFinancialFieldsMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+    reason = serializers.CharField(max_length=4000, required=False, allow_blank=False, write_only=True)
+
+    def validate_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("A reason is required when recording an amendment.")
+        return value.strip()
+
+
+class ArrangementLifecycleSerializer(StrictInputMixin, serializers.Serializer):
+    action = serializers.ChoiceField(choices=(ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED))
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+    reason = serializers.CharField(max_length=4000, allow_blank=False)
+
+    def validate_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("A reason is required.")
+        return value.strip()
+
+
+class ArrangementRenewSerializer(StrictInputMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+    start_date = serializers.DateField(required=False, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)
+    agreement_summary = serializers.CharField(required=False, allow_blank=True)
+    agreement_date = serializers.DateField(required=False, allow_null=True)
+    agreed_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.00"))
+    payment_due_date = serializers.DateField(required=False, allow_null=True)
+    contribution_type = serializers.ChoiceField(choices=ContributionType.choices, required=False)
+
+    def validate(self, attrs):
+        start, end = attrs.get("start_date"), attrs.get("end_date")
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "End date cannot precede start date."})
+        return attrs
+
+
+class ArrangementQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(required=False, allow_blank=True)
+    sponsor_id = serializers.IntegerField(required=False, min_value=1)
+    scope = serializers.ChoiceField(choices=ArrangementScope.choices, required=False)
+    status = serializers.ChoiceField(choices=ArrangementStatus.choices, required=False)
+    effective_status = serializers.ChoiceField(choices=("DRAFT", "SCHEDULED", "ACTIVE", "ENDED", "TERMINATED", "CANCELLED"), required=False)
+    contribution_type = serializers.ChoiceField(choices=ContributionType.choices, required=False)
+    event_id = serializers.IntegerField(required=False, min_value=1)
+    event_series_id = serializers.IntegerField(required=False, min_value=1)
+    ordering = serializers.ChoiceField(choices=("sponsor", "-sponsor", "start", "-start", "created", "-created"), default="-start")
+    page_size = serializers.IntegerField(min_value=1, max_value=100, required=False, default=25)
+
+
+class ArrangementChildCreateSerializer(StrictInputMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
+    description = serializers.CharField()
+    estimated_value_gbp = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.00"))
+    target_date = serializers.DateField(required=False, allow_null=True)
+    status = serializers.ChoiceField(choices=FulfilmentStatus.choices, required=False, default=FulfilmentStatus.AGREED)
+
+    def validate_description(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("A description is required.")
+        return value.strip()
+
+
+class ArrangementChildPatchSerializer(StrictInputMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
+    expected_arrangement_revision = serializers.IntegerField(min_value=1, required=False, write_only=True)
+    description = serializers.CharField(required=False)
+    estimated_value_gbp = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.00"))
+    target_date = serializers.DateField(required=False, allow_null=True)
+    status = serializers.ChoiceField(choices=FulfilmentStatus.choices, required=False)
+
+    def validate_description(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("A description is required.")
+        return value.strip()
+
+
+class ArrangementChildRepresentationSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    arrangement_id = serializers.IntegerField(read_only=True)
+    description = serializers.CharField(read_only=True)
+    estimated_value_gbp = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True, read_only=True)
+    target_date = serializers.DateField(allow_null=True, read_only=True)
+    status = serializers.CharField(read_only=True)
+    revision = serializers.IntegerField(read_only=True)
+    created_at = serializers.DateTimeField(read_only=True)
+    updated_at = serializers.DateTimeField(read_only=True)
+    is_private_projection = serializers.SerializerMethodField()
+
+    def get_is_private_projection(self, instance):
+        return bool(self.context.get("private_projection", False))
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self.context.get("private_projection", False):
+            data["estimated_value_gbp"] = None
+        return data
+
+
+class ArrangementRepresentationSerializer(serializers.ModelSerializer):
+    sponsor = serializers.SerializerMethodField()
+    sponsor_id = serializers.IntegerField(read_only=True)
+    display_name = serializers.SerializerMethodField()
+    effective_status = serializers.CharField(read_only=True)
+    outstanding_amount = serializers.SerializerMethodField()
+    total_contribution_estimate = serializers.SerializerMethodField()
+    total_commitment_estimate = serializers.SerializerMethodField()
+    target = serializers.SerializerMethodField()
+    is_private_projection = serializers.SerializerMethodField()
+    contributions = serializers.SerializerMethodField()
+    elevate_commitments = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SponsorshipArrangement
+        fields = [
+            "id", "sponsor_id", "sponsor", "display_name", "scope", "target", "contribution_type",
+            "agreement_summary", "agreed_amount", "received_amount", "outstanding_amount",
+            "agreement_date",
+            "total_contribution_estimate", "total_commitment_estimate", "payment_due_date",
+            "start_date", "end_date", "status", "effective_status", "publication_authorized",
+            "revision", "created_at", "updated_at", "is_private_projection", "contributions",
+            "elevate_commitments",
+        ]
+        read_only_fields = fields
+
+    def _private(self):
+        return bool(self.context.get("private_projection", False))
+
+    def get_sponsor(self, instance):
+        return SponsorRepresentationSerializer(
+            instance.sponsor,
+            context={"request": self.context.get("request"), "private_projection": self._private(), "classification_getter": self.context.get("classification_getter")},
+        ).data
+
+    def get_display_name(self, instance):
+        return instance.sponsor.display_name
+
+    def get_outstanding_amount(self, instance):
+        if not self._private() or instance.outstanding_amount is None:
+            return None
+        return format(instance.outstanding_amount, ".2f")
+
+    def get_total_contribution_estimate(self, instance):
+        if not self._private():
+            return None
+        values = [item.estimated_value_gbp for item in instance.contributions.all() if item.estimated_value_gbp is not None and item.status != FulfilmentStatus.CANCELLED]
+        return sum(values, Decimal("0.00")) if values else None
+
+    def get_total_commitment_estimate(self, instance):
+        if not self._private():
+            return None
+        values = [item.estimated_value_gbp for item in instance.elevate_commitments.all() if item.estimated_value_gbp is not None and item.status != FulfilmentStatus.CANCELLED]
+        return sum(values, Decimal("0.00")) if values else None
+
+    def get_target(self, instance):
+        if instance.scope == ArrangementScope.EVENT and instance.event_id:
+            return {"type": "EVENT", "id": instance.event_id, "name": instance.event.name}
+        if instance.scope == ArrangementScope.EVENT_SERIES and instance.event_series_id:
+            return {"type": "EVENT_SERIES", "id": instance.event_series_id, "name": instance.event_series.title}
+        return {"type": "ORGANIZATION_WIDE", "id": None, "name": None}
+
+    def get_is_private_projection(self, instance):
+        return self._private()
+
+    def get_contributions(self, instance):
+        return ArrangementChildRepresentationSerializer(
+            instance.contributions.all().order_by("id"), many=True,
+            context={"private_projection": self._private()},
+        ).data
+
+    def get_elevate_commitments(self, instance):
+        return ArrangementChildRepresentationSerializer(
+            instance.elevate_commitments.all().order_by("id"), many=True,
+            context={"private_projection": self._private()},
+        ).data
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self._private():
+            for field in ("agreement_summary", "agreed_amount", "received_amount", "payment_due_date"):
+                data[field] = None
+        return data

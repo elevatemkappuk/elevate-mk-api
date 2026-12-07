@@ -5,6 +5,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.utils import timezone
 
 
 class NonDeletingQuerySet(models.QuerySet):
@@ -144,6 +145,7 @@ class SponsorshipArrangement(models.Model):
     event_series = models.ForeignKey("events.EventSeries", on_delete=models.PROTECT, null=True, blank=True, related_name="sponsorship_arrangements")
     contribution_type = models.CharField(max_length=16, choices=ContributionType.choices)
     agreement_summary = models.TextField(blank=True)
+    agreement_date = models.DateField(null=True, blank=True)
     agreed_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     received_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     payment_due_date = models.DateField(null=True, blank=True)
@@ -165,11 +167,28 @@ class SponsorshipArrangement(models.Model):
         if self.scope == ArrangementScope.EVENT_SERIES and (not self.event_series_id or self.event_id): errors["scope"] = "Event Series arrangements require one Event Series."
         if self.scope == ArrangementScope.ORGANIZATION_WIDE and (self.event_id or self.event_series_id): errors["scope"] = "Organization-wide arrangements have no target."
         if self.status == ArrangementStatus.CONFIRMED and not self.start_date: errors["start_date"] = "Confirmed arrangements require a start date."
-        if self.status == ArrangementStatus.CONFIRMED and self.contribution_type in {ContributionType.FINANCIAL, ContributionType.MIXED} and (self.agreed_amount is None or self.agreed_amount <= 0): errors["agreed_amount"] = "Financial confirmation requires a positive amount."
+        if self.status == ArrangementStatus.CONFIRMED and self.contribution_type in {ContributionType.FINANCIAL, ContributionType.MIXED} and (self.agreed_amount is None or self.agreed_amount <= 0) and not getattr(self, "_allow_zero_confirmed_amount", False): errors["agreed_amount"] = "Financial confirmation requires a positive amount."
         if self.agreed_amount is not None and self.received_amount > self.agreed_amount: errors["received_amount"] = "Received amount cannot exceed agreed amount."
         if errors: raise ValidationError(errors)
     @property
     def outstanding_amount(self): return None if self.agreed_amount is None else self.agreed_amount - self.received_amount
+
+    @property
+    def effective_status(self):
+        """Return the date-derived lifecycle state exposed by the arrangement API."""
+        if self.status == ArrangementStatus.DRAFT:
+            return ArrangementStatus.DRAFT
+        if self.status == ArrangementStatus.TERMINATED:
+            return "TERMINATED"
+        if self.status == ArrangementStatus.CANCELLED:
+            return "CANCELLED"
+        today = timezone.localdate()
+        if self.start_date and self.start_date > today:
+            return "SCHEDULED"
+        if self.end_date and self.end_date < today:
+            return "ENDED"
+        return "ACTIVE"
+
     def save(self, *args, **kwargs): self.full_clean(); return super().save(*args, **kwargs)
     def delete(self, *args, **kwargs): raise PermissionDenied("Arrangements cannot be permanently deleted.")
 

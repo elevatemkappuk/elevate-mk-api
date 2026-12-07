@@ -1,6 +1,12 @@
 # Sponsor Management V1 — Database Foundation
 
-Status: Phase 1 database foundation and Phase 2 Sponsor profile backend implemented. Arrangement, branding, recognition and CRM frontend workflows remain future phases.
+Status: Phase 1 database foundation, Phase 2 Sponsor profile backend and Phase 3 sponsorship arrangement backend implemented. Branding, recognition and CRM frontend workflows remain future phases.
+
+## Phase 3 sponsorship arrangement API
+
+Staff CRM arrangement endpoints are available under `/api/v1/sponsors/arrangements/`. They provide paginated directory/detail access, draft creation and editing, confirmation, justified amendments, termination, cancellation, renewal, and nested contribution and Elevate commitment management. Arrangement workflow facts remain `DRAFT`, `CONFIRMED`, `TERMINATED` or `CANCELLED`; `SCHEDULED`, `ACTIVE` and `ENDED` are derived from inclusive dates.
+
+Financial amounts are exact GBP decimal strings in the private management projection. Outstanding balance, financial status and overdue handling are derived; termination and cancellation preserve financial facts. CRM Viewers receive non-confidential read-only projections and cannot mutate arrangements or access commercial terms and amounts. Admins and Managers require the current arrangement or child revision for protected mutations. All arrangement endpoints use private no-store responses, privacy-safe denial auditing, ordered row locking and transactional audit persistence. Public recognition, inheritance resolution, attachments and payment workflows remain out of scope.
 
 ## Phase 2 profile API
 

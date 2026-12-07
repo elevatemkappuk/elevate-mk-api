@@ -863,3 +863,13 @@ no request payload or restricted field values. Denial auditing is duplicate
 guarded and cannot convert a denied operation into an authorized one. Sponsor
 directory, detail, mutation, duplicate-review and activity responses enforce
 `Cache-Control: private, no-store`.
+
+Sponsorship arrangement and nested contribution/commitment endpoints use the
+same CRM-session admission boundary. Admins and Managers may perform
+commercial mutations with revision protection; Viewers receive only the
+non-confidential read projection. Financial amounts, agreement terms,
+estimated values and private notes are omitted for Viewers, and submitted
+restricted fields are rejected rather than silently accepted. Cross-arrangement
+child identifiers are parent-scoped. Arrangement denials use the same safe,
+duplicate-guarded audit pattern and all arrangement responses are private and
+non-cacheable.

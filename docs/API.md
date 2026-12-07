@@ -313,6 +313,21 @@ baseline and working-tree review limitations.
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+
+### Sponsor arrangement management
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/` | CRM session; all active CRM roles read, Admin/Manager mutate |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/` | CRM session; Viewer read-only projection, Admin/Manager revision-protected draft edits |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/confirm/` | Admin/Manager; expected revision |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/amend/` | Admin/Manager; expected revision and justification |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/terminate/` or `/cancel/` | Admin/Manager; expected revision and reason |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/renew/` | Admin/Manager; creates a new arrangement |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/contributions/` | CRM read; Admin/Manager revision-protected mutation |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/contributions/{child_id}/` | Parent-scoped CRM access |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/{child_id}/` | Parent-scoped CRM access |
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
