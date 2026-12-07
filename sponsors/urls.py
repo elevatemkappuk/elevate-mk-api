@@ -25,7 +25,7 @@ from sponsors.media_views import (
     SponsorBrandingListCreateView,
     SponsorBrandingPreviewView,
 )
-from sponsors.recognition_views import RecognitionMutationView, RecognitionSuppressionMutationView, RestoreInheritanceExclusionView, RestoreRecognitionSuppressionView, HistoricalRecognitionCorrectionView
+from sponsors.recognition_views import HistoricalRecognitionCorrectionView, HistoricalRecognitionWithdrawalView, RecognitionMutationView, RecognitionSuppressionMutationView, RestoreInheritanceExclusionView, RestoreRecognitionSuppressionView, RetrospectiveRecognitionView
 
 urlpatterns = [
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/exclusion/", RecognitionMutationView.as_view(), name="event-sponsorship-exclusion"),
@@ -33,6 +33,8 @@ urlpatterns = [
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/suppression/", RecognitionSuppressionMutationView.as_view(), name="event-recognition-suppression"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/suppression/restore/", RestoreRecognitionSuppressionView.as_view(), name="event-recognition-suppression-restore"),
     path("historical-sponsor-recognitions/<int:recognition_id>/correct/", HistoricalRecognitionCorrectionView.as_view(), name="historical-sponsor-recognition-correct"),
+    path("historical-sponsor-recognitions/<int:recognition_id>/retrospective/", RetrospectiveRecognitionView.as_view(), name="historical-sponsor-recognition-retrospective"),
+    path("historical-sponsor-recognitions/<int:recognition_id>/withdraw/", HistoricalRecognitionWithdrawalView.as_view(), name="historical-sponsor-recognition-withdraw"),
     path("sponsors/", SponsorDirectoryView.as_view(), name="sponsor-list-create"),
     path("sponsors/<int:pk>/", SponsorDetailView.as_view(), name="sponsor-detail"),
     path("sponsors/<int:pk>/lifecycle/", SponsorLifecycleView.as_view(), name="sponsor-lifecycle"),

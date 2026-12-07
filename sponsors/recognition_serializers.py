@@ -23,3 +23,14 @@ class HistoricalRecognitionCorrectionSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("A justification is required.")
         return value
+
+
+class RetrospectiveRecognitionSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1)
+    justification = serializers.CharField(max_length=4000, allow_blank=False)
+
+    def validate_justification(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A justification is required.")
+        return value

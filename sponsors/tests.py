@@ -27,8 +27,8 @@ from sponsors.models import (
     SponsorType,
 )
 from sponsors.recognition_services import (
-    complete_event, resolve_event_recognition, set_inheritance_exclusion,
-    set_recognition_suppression, update_historical_recognition,
+    complete_event, resolve_event_recognition, retrospectively_authorize_recognition,
+    set_inheritance_exclusion, set_recognition_suppression, update_historical_recognition,
 )
 from staff_access.models import StaffRole, StaffRoleAssignment
 
@@ -294,3 +294,31 @@ class SponsorModelTests(TestCase):
         self.assertEqual(corrected.historical_display_name, "Historical sponsor")
         self.assertEqual(corrected.correction_reason, "Approved withdrawal")
         self.assertEqual(corrected.corrected_by_id, actor.pk)
+
+    def test_retrospective_publication_requires_existing_facts_and_preserves_sources(self):
+        now = django_timezone.now()
+        event = Event.objects.create(name="Retrospective event", start_at=now - timedelta(days=2), end_at=now - timedelta(days=1), timezone="UTC")
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(event=event, historical_cutoff_at=now, source_event_start_at=event.start_at, source_event_end_at=event.end_at, source_event_status=Event.Status.COMPLETED, source_event_updated_at=event.updated_at, historical_facts={"source": "approved evidence"})
+        arrangement = SponsorshipArrangement.objects.create(sponsor=self.organization, scope=ArrangementScope.EVENT, event=event, contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED, start_date=(now - timedelta(days=3)).date())
+        recognition = HistoricalEventSponsorRecognition.objects.create(snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", historical_branding_storage_object_key="sponsor-branding:historic", effective_at=event.end_at)
+        HistoricalEventSponsorshipSource.objects.create(recognition=recognition, arrangement=arrangement, provenance=HistoricalSourceProvenance.DIRECT, source_revision=arrangement.revision)
+        actor = User.objects.create_superuser(email="retrospective-manager@example.invalid", password="testpass123", person_first_name="Retro", person_last_name="Manager")
+        StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER), assigned_by=actor)
+        published = retrospectively_authorize_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Approved historical evidence")
+        self.assertTrue(published.public_recognition_authorized)
+        self.assertFalse(published.recognition_withdrawn)
+        self.assertEqual(published.historical_display_name, "Historical sponsor")
+        self.assertEqual(published.source_arrangements.get().arrangement_id, arrangement.pk)
+        withdrawn = retrospectively_authorize_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=published.revision, justification="Withdrawal approved", authorize=False)
+        self.assertFalse(withdrawn.public_recognition_authorized)
+        self.assertTrue(withdrawn.recognition_withdrawn)
+
+    def test_retrospective_publication_rejects_missing_historical_facts(self):
+        now = django_timezone.now()
+        event = Event.objects.create(name="Unverifiable retrospective event", start_at=now - timedelta(days=2), end_at=now - timedelta(days=1), timezone="UTC")
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(event=event, historical_cutoff_at=now, source_event_start_at=event.start_at, source_event_end_at=event.end_at, source_event_status=Event.Status.COMPLETED, source_event_updated_at=event.updated_at)
+        recognition = HistoricalEventSponsorRecognition.objects.create(snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Unverified name", effective_at=event.end_at)
+        actor = User.objects.create_superuser(email="missing-facts-manager@example.invalid", password="testpass123", person_first_name="Missing", person_last_name="Facts")
+        StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER), assigned_by=actor)
+        with self.assertRaises(ValidationError):
+            retrospectively_authorize_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Attempted publication")

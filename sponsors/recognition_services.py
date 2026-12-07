@@ -180,6 +180,45 @@ def update_historical_recognition(*, recognition_id, actor, expected_revision, j
 
 
 @transaction.atomic
+def retrospectively_authorize_recognition(*, recognition_id, actor, expected_revision, justification,
+                                          authorize=True, request=None):
+    """Authorize or withdraw an existing evidence-backed historical projection.
+
+    This deliberately does not reconstruct history from current Sponsor data.
+    The historical row, snapshot facts and source arrangements must already
+    exist and remain internally consistent.
+    """
+    _require_manager(actor)
+    justification = _require_reason(justification, "justification")
+    recognition = HistoricalEventSponsorRecognition.objects.select_for_update().select_related("event", "snapshot").get(pk=recognition_id)
+    if expected_revision != recognition.revision:
+        raise ValidationError({"expected_revision": "The historical recognition changed; refresh and retry."})
+    if recognition.event.is_archived or recognition.event.status == Event.Status.CANCELLED:
+        raise ValidationError({"event": "Recognition cannot be published for an archived or cancelled Event."})
+    if not recognition.snapshot_id or not recognition.historical_display_name.strip():
+        raise ValidationError({"recognition": "Reliable historical facts are unavailable; retrospective publication is rejected."})
+    if not recognition.source_arrangements.exists():
+        raise ValidationError({"recognition": "Historical source provenance is unavailable; retrospective publication is rejected."})
+    recognition.public_recognition_authorized = bool(authorize)
+    recognition.recognition_withdrawn = not bool(authorize)
+    recognition.revision += 1
+    recognition.save(update_fields=["public_recognition_authorized", "recognition_withdrawn", "revision"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="HistoricalEventSponsorRecognition",
+        entity_id=recognition.pk,
+        metadata={
+            "operation": "HISTORICAL_RECOGNITION_PUBLISHED" if authorize else "HISTORICAL_RECOGNITION_WITHDRAWN",
+            "justification": justification,
+            "snapshot_id": recognition.snapshot_id,
+        },
+        request_id=getattr(request, "request_id", None),
+    )
+    return recognition
+
+
+@transaction.atomic
 def complete_event(*, event, actor, confirm_completion, justification, actual_end_at=None, request=None):
     if not getattr(actor, "is_authenticated", False) or not user_has_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request):
         raise PermissionDenied("The Events edit capability is required.")

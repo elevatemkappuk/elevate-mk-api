@@ -161,16 +161,28 @@ authenticated API routes:
 These operations require Sponsor Manager/Admin access, a justification and the
 current relationship revision. They lock the Event, its Series and the
 arrangement, preserve the underlying commercial relationship, and write an
-audit event transactionally. Historical recognition authorization and
-withdrawal are represented by the protected historical correction route:
-`POST /api/v1/historical-sponsor-recognitions/{recognition_id}/correct/`.
-That route is CRM_ADMIN-only and preserves the original display facts while
-recording correction actor, timestamp, reason and revision.
+audit event transactionally.
 
-Retrospective publication remains constrained by available historical facts;
-the service must not substitute current Sponsor names or branding for missing
-historical evidence. Requests requiring unavailable historical facts remain a
-controlled follow-up rather than an implicit data rewrite.
+Retrospective recognition publication and withdrawal use the protected
+historical-recognition routes:
+
+- `POST /api/v1/historical-sponsor-recognitions/{recognition_id}/retrospective/`
+- `POST /api/v1/historical-sponsor-recognitions/{recognition_id}/withdraw/`
+
+They require Manager/Admin authorization, explicit justification and the
+current recognition revision. Publication is permitted only when the existing
+historical recognition projection contains reliable historical display facts,
+source arrangement provenance and preserved branding references. The service
+does not substitute current Sponsor names or branding for missing facts;
+unverifiable historical recognition is rejected with a controlled validation
+response. Previously authorized recognition is not routinely reauthorized.
+
+Evidence-supported historical corrections remain separate and
+`CRM_ADMIN`-only:
+`POST /api/v1/historical-sponsor-recognitions/{recognition_id}/correct/`.
+Corrections preserve the original display facts and record correction actor,
+timestamp, reason and revision. Withdrawal, suppression, applicable privacy
+restrictions and Event publication policy remain authoritative.
 
 Event and Event Series media uploads now use pending storage markers and
 reference-safe compensation on database or audit failure. A marker may remain
