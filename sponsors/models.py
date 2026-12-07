@@ -122,6 +122,8 @@ class SponsorBranding(models.Model):
     original_filename = models.CharField(max_length=255, blank=True)
     mime_type = models.CharField(max_length=120, blank=True)
     file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
     alt_text = models.CharField(max_length=255, blank=True)
     revision = models.PositiveBigIntegerField(default=1, editable=False)
     is_active = models.BooleanField(default=True)
@@ -235,6 +237,13 @@ class SponsorshipAgreementDocument(models.Model):
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="sponsorship_documents_uploaded")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(revision__gt=0), name="sponsor_agreement_document_revision_positive"),
+            models.CheckConstraint(condition=Q(file_size__isnull=True) | Q(file_size__gt=0), name="sponsor_agreement_document_file_size_positive"),
+        ]
+        indexes = [models.Index(fields=["arrangement", "is_active", "id"], name="sponsor_agreement_active_idx")]
     def delete(self, *args, **kwargs): raise PermissionDenied("Agreement documents cannot be permanently deleted.")
 
 

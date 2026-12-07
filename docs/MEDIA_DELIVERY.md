@@ -22,6 +22,8 @@ This is the cross-repository reference for protected media delivery. The API own
 | Uploaded Event/Event Series video | Native browser `<video>` playback through the existing protected preview route | Do not use JavaScript whole-file buffering for ordinary playback |
 | PDF.js documents | Protected binary retrieval through `/access/` followed by validated API-stream or signed-storage fetch | Signed-storage fetch omits credentials, rejects redirects, requires an exact HTTPS `MEDIA_STORAGE_ORIGINS` match, and caps access at 300 seconds |
 | Protected document download/open-in-new-tab | The same protected binary retrieval service | Fresh access is requested for each operation; object URLs are temporary and revoked after consumption |
+| Protected Sponsor branding | Authenticated API `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` or `/access/` | Sponsor parent authorization is rechecked by the API; storage keys and provider URLs are not exposed in metadata |
+| Protected Sponsor agreement documents | Authenticated API `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/preview/` or `/access/` | CRM Manager/Admin access is required; CRM Viewers receive no document metadata or binary access |
 | External YouTube/Vimeo | Existing provider integration, loaded only after an explicit user action | Provider privacy and access rules remain separate from Elevate MK authorization |
 
 JavaScript binary retrieval is an exception for consumers that need bytes, such as PDF.js and downloads. It is not the default for ordinary image display or video playback.

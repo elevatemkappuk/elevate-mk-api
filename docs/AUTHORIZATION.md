@@ -882,3 +882,12 @@ records are denied for archived Sponsors, naturally ended arrangements and
 terminated or cancelled arrangements. Existing obligations may receive
 authorized fulfilment-status updates after expiry or closure, with parent and
 child revision checks; ordinary historical rewriting remains restricted.
+### Sponsor media authorization
+
+Sponsor branding metadata and protected image access require an authenticated
+active CRM role. CRM Admin and CRM Manager capabilities are required for
+branding and agreement-document upload, replacement, metadata mutation and
+soft removal. CRM Viewers do not receive agreement-document metadata or
+binary access, and cannot mutate branding. Every media route rechecks the
+Sponsor or arrangement parent scope, lifecycle restrictions and current
+session capability; denial events use privacy-safe operation and reason codes.

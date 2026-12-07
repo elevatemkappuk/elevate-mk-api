@@ -329,6 +329,17 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/{child_id}/` | Parent-scoped CRM access |
 
+### Sponsor branding and agreement documents
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/sponsors/{id}/branding/` | Active CRM session reads metadata; Admin/Manager revision-protected upload or replacement |
+| `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/{id}/branding/{branding_id}/` | Active CRM session metadata; Admin/Manager revision-protected metadata/removal |
+| `GET` | `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` or `/access/` | Active CRM session; active parent-scoped branding only |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/documents/` | Admin/Manager metadata read; Admin/Manager revision-protected PDF upload |
+| `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Admin/Manager metadata; Admin/Manager revision-protected metadata/replacement/removal |
+| `GET` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` or `/preview/` | Admin/Manager session; active parent-scoped document only |
+
 Viewer arrangement searches exclude private agreement terms and other
 restricted fields from predicates, counts, ordering and pagination. Existing
 contribution and commitment records remain available for authorized historical
@@ -3603,3 +3614,22 @@ Speaker directory/detail responses include `photograph: null` or safe metadata
 relative preview URL). Storage keys, bytes, persisted signed URLs, and raw storage
 errors are not response fields. The additive photograph migration and runtime
 storage/browser/CORS behavior remain unverified pending final hardening.
+
+## Sponsor Management V1 Phase 4 media
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| GET/POST | `/api/v1/sponsors/{id}/branding/` | Current/historical safe branding metadata, or multipart upload with `file`, `expected_revision` and optional `alt_text`. |
+| GET/PATCH/DELETE | `/api/v1/sponsors/{id}/branding/{branding_id}/` | Safe metadata read; revision-protected metadata update, replacement or soft removal. |
+| GET | `/api/v1/sponsors/{id}/branding/{branding_id}/access/` | Protected API-stream or short-lived signed-storage descriptor. |
+| GET | `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` | Authenticated native-image stream. |
+| GET/POST | `/api/v1/sponsors/arrangements/{id}/documents/` | Authorized historical metadata list or multipart PDF upload with the arrangement `expected_revision`. |
+| GET/PATCH/DELETE | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Protected metadata, revision-protected replacement/rename, or soft removal. |
+| GET | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` | Protected API-stream or short-lived signed-storage descriptor. |
+| GET | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/preview/` | Protected PDF stream/download. |
+
+Branding accepts server-decoded JPEG, PNG and WebP content within the existing
+10 MiB and image-dimension limits. Agreement documents accept only PDF content
+with a matching declared MIME type and bounded size. CRM Viewers cannot receive
+agreement-document metadata or content. Media rows are soft-retired and retain
+historical storage references; all responses are private and no-store.
