@@ -1,18 +1,22 @@
 """Transactional Sponsor branding and agreement-document media workflows."""
 
-import io
+import hashlib
+import json
 import logging
 import uuid
 from pathlib import PurePosixPath
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
+from django.utils import timezone
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.media_access import api_stream_payload, private_storage_payload
 from events.photo_services import PHOTO_MAX_BYTES, PHOTO_MAX_DIMENSION, PHOTO_MAX_PIXELS, _prepare_image
+from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, safe_pdf_filename, validate_pdf_upload
 from sponsors.models import ArrangementStatus, Sponsor, SponsorBranding, SponsorshipAgreementDocument, SponsorshipArrangement
 from sponsors.services import can_manage
 
@@ -22,8 +26,8 @@ logger = logging.getLogger(__name__)
 BRANDING_MAX_BYTES = PHOTO_MAX_BYTES
 BRANDING_MAX_DIMENSION = PHOTO_MAX_DIMENSION
 BRANDING_MAX_PIXELS = PHOTO_MAX_PIXELS
-AGREEMENT_DOCUMENT_MAX_BYTES = 100 * 1024 * 1024
-AGREEMENT_DOCUMENT_MIME = "application/pdf"
+AGREEMENT_DOCUMENT_MAX_BYTES = PDF_MAX_BYTES
+AGREEMENT_DOCUMENT_MIME = PDF_MIME
 
 
 def _require_manager(actor):
@@ -65,27 +69,8 @@ def _validate_branding_upload(uploaded_file):
 
 
 def _validate_document_upload(uploaded_file):
-    if uploaded_file is None:
-        raise ValidationError({"file": "A PDF agreement document is required."})
-    if getattr(uploaded_file, "size", 0) > AGREEMENT_DOCUMENT_MAX_BYTES:
-        raise ValidationError({"file": "The agreement document exceeds the 100 MiB size limit."})
-    declared_mime = str(getattr(uploaded_file, "content_type", "") or "").lower()
-    try:
-        uploaded_file.seek(0)
-        signature = uploaded_file.read(5)
-        uploaded_file.seek(0)
-    except (AttributeError, OSError) as exc:
-        raise ValidationError({"file": "The agreement document could not be read safely."}) from exc
-    try:
-        size = getattr(uploaded_file, "size", 0)
-        uploaded_file.seek(max(size - 4096, 0))
-        tail = uploaded_file.read(4096)
-        uploaded_file.seek(0)
-    except (AttributeError, OSError) as exc:
-        raise ValidationError({"file": "The agreement document could not be read safely."}) from exc
-    if declared_mime != AGREEMENT_DOCUMENT_MIME or signature != b"%PDF-" or b"%%EOF" not in tail:
-        raise ValidationError({"file": "Only valid PDF agreement documents are supported."})
-    return uploaded_file, _safe_filename(uploaded_file, fallback="agreement.pdf")
+    validate_pdf_upload(uploaded_file, max_bytes=AGREEMENT_DOCUMENT_MAX_BYTES, label="PDF agreement document")
+    return uploaded_file, safe_pdf_filename(uploaded_file, fallback="agreement.pdf")
 
 
 def _branding_key(sponsor_id, extension):
@@ -104,6 +89,74 @@ def _delete_if_unreferenced(model, storage_key):
             default_storage.delete(storage_key)
     except Exception:
         logger.exception("Unable to clean up an unreferenced Sponsor media object.")
+
+
+def _pending_marker_key(storage_key):
+    return f"{storage_key}.pending"
+
+
+def _cleanup_new_object(storage_key, marker_key, *, operation):
+    success = True
+    for key in (storage_key, marker_key):
+        try:
+            default_storage.delete(key)
+        except Exception:
+            success = False
+            logger.exception("Sponsor media compensation failed.", extra={
+                "operation": operation,
+                "storage_reference_hash": hashlib.sha256(str(key).encode()).hexdigest(),
+            })
+    return success
+
+
+def _finalize_new_object(marker_key, *, operation):
+    try:
+        default_storage.delete(marker_key)
+        return True
+    except Exception:
+        # The marker is intentionally recoverable. It contains no personal
+        # data and identifies only an opaque storage object.
+        logger.exception("Sponsor media pending marker cleanup failed.", extra={
+            "operation": operation,
+            "storage_reference_hash": hashlib.sha256(str(marker_key).encode()).hexdigest(),
+        })
+        return False
+
+
+def _save_new_object(storage_key, content, *, operation):
+    marker_key = _pending_marker_key(storage_key)
+    try:
+        marker = json.dumps({"created_at": timezone.now().isoformat()}).encode()
+        marker_key = default_storage.save(marker_key, ContentFile(marker))
+        stored_key = default_storage.save(storage_key, content)
+    except Exception:
+        raise
+    transaction.on_commit(lambda marker_key=marker_key: _finalize_new_object(marker_key, operation=operation))
+    return stored_key, marker_key
+
+
+def recover_orphaned_media(storage_key, *, min_age_seconds=3600):
+    """Remove a pending object only when no Sponsor media row references it."""
+    if not storage_key:
+        return False
+    referenced = (
+        SponsorBranding.objects.filter(storage_object_key=storage_key).exists()
+        or SponsorshipAgreementDocument.objects.filter(storage_object_key=storage_key).exists()
+    )
+    if referenced:
+        return False
+    marker_key = _pending_marker_key(storage_key)
+    try:
+        with default_storage.open(marker_key, "rb") as marker_file:
+            marker = json.loads(marker_file.read().decode())
+        created_at = timezone.datetime.fromisoformat(marker["created_at"])
+        if timezone.is_naive(created_at):
+            created_at = timezone.make_aware(created_at, timezone.get_current_timezone())
+        if (timezone.now() - created_at).total_seconds() < min_age_seconds:
+            return False
+    except (FileNotFoundError, OSError, KeyError, TypeError, ValueError):
+        return False
+    return _cleanup_new_object(storage_key, marker_key, operation="SPONSOR_MEDIA_ORPHAN_RECOVERY")
 
 
 def _audit(*, entity_type, entity_id, actor, operation, sponsor_id, arrangement_id=None, changes=None, **metadata):
@@ -164,11 +217,13 @@ def upload_branding(*, sponsor_id, actor, expected_revision, uploaded_file, requ
     output, mime_type, extension, width, height, original_name = _validate_branding_upload(uploaded_file)
     previous = SponsorBranding.objects.select_for_update().filter(sponsor=sponsor, is_active=True).first()
     key = _branding_key(sponsor.pk, extension)
+    stored_key = key
+    marker_key = _pending_marker_key(key)
     try:
-        default_storage.save(key, output)
+        stored_key, marker_key = _save_new_object(key, output, operation="SPONSOR_BRANDING_UPLOAD")
         branding = SponsorBranding(
             sponsor=sponsor,
-            storage_object_key=key,
+            storage_object_key=stored_key,
             original_filename=original_name,
             mime_type=mime_type,
             file_size=output.getbuffer().nbytes,
@@ -191,7 +246,7 @@ def upload_branding(*, sponsor_id, actor, expected_revision, uploaded_file, requ
             mime_type=mime_type, file_size=branding.file_size,
         )
     except Exception:
-        default_storage.delete(key)
+        _cleanup_new_object(stored_key, marker_key, operation="SPONSOR_BRANDING_UPLOAD")
         raise
     # Historical branding rows retain their immutable storage references for
     # audit/history and future snapshot generation.  Cleanup is only used for
@@ -268,12 +323,14 @@ def upload_agreement_document(*, arrangement_id, actor, expected_revision, uploa
     _require_arrangement_writable(sponsor, arrangement)
     uploaded_file, original_name = _validate_document_upload(uploaded_file)
     key = _document_key(sponsor.pk, arrangement.pk)
+    stored_key = key
+    marker_key = _pending_marker_key(key)
     try:
         uploaded_file.seek(0)
-        default_storage.save(key, uploaded_file)
+        stored_key, marker_key = _save_new_object(key, uploaded_file, operation="SPONSOR_AGREEMENT_DOCUMENT_UPLOAD")
         document = SponsorshipAgreementDocument(
             arrangement=arrangement,
-            storage_object_key=key,
+            storage_object_key=stored_key,
             original_filename=original_name,
             mime_type=AGREEMENT_DOCUMENT_MIME,
             file_size=uploaded_file.size,
@@ -287,7 +344,7 @@ def upload_agreement_document(*, arrangement_id, actor, expected_revision, uploa
                arrangement_id=arrangement.pk, mime_type=AGREEMENT_DOCUMENT_MIME,
                file_size=document.file_size)
     except Exception:
-        default_storage.delete(key)
+        _cleanup_new_object(stored_key, marker_key, operation="SPONSOR_AGREEMENT_DOCUMENT_UPLOAD")
         raise
     return document
 
@@ -309,15 +366,17 @@ def update_agreement_document(*, arrangement_id, document_id, actor, expected_re
     if uploaded_file is not None:
         uploaded_file, original_name = _validate_document_upload(uploaded_file)
         new_key = _document_key(sponsor.pk, arrangement.pk)
+        stored_key = new_key
+        marker_key = _pending_marker_key(new_key)
         try:
             uploaded_file.seek(0)
-            default_storage.save(new_key, uploaded_file)
+            stored_key, marker_key = _save_new_object(new_key, uploaded_file, operation="SPONSOR_AGREEMENT_DOCUMENT_REPLACEMENT")
             document.is_active = False
             document.revision += 1
             document.save(update_fields=["is_active", "revision", "updated_at"])
             replacement = SponsorshipAgreementDocument(
                 arrangement=arrangement,
-                storage_object_key=new_key,
+                storage_object_key=stored_key,
                 original_filename=original_name,
                 mime_type=AGREEMENT_DOCUMENT_MIME,
                 file_size=uploaded_file.size,
@@ -331,7 +390,7 @@ def update_agreement_document(*, arrangement_id, document_id, actor, expected_re
                    arrangement_id=arrangement.pk, mime_type=AGREEMENT_DOCUMENT_MIME,
                    file_size=replacement.file_size, replaced_document_id=document.pk)
         except Exception:
-            default_storage.delete(new_key)
+            _cleanup_new_object(stored_key, marker_key, operation="SPONSOR_AGREEMENT_DOCUMENT_REPLACEMENT")
             raise
         # The prior row and storage reference remain available as history.
         return replacement

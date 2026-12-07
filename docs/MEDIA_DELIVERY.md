@@ -34,6 +34,35 @@ The API checks the authenticated CRM session, active staff access, the required 
 
 For binary consumers, `/access/` returns only `delivery`, `url`, and `expires_in`. Local storage returns a relative authorized API preview route. Private S3 storage returns a fresh short-lived signed URL, capped at 300 seconds and created by the existing storage signer. The CRM validates the destination against its exact HTTPS `MEDIA_STORAGE_ORIGINS` allowlist before a credential-free storage request. Missing or malformed configuration fails closed for signed delivery.
 
+Sponsor media writes create an opaque pending marker before the storage object
+is written. The marker is removed after the surrounding database transaction
+commits. Rollback or crash paths may leave a marker and object; recovery must
+delete only objects with no database reference and must never remove historical
+branding or agreement-document assets. This is compensation and recovery
+support, not cross-system atomicity.
+
+## Shared PDF upload validation
+
+Sponsor agreement uploads and replacements, Event resource uploads, Event
+Series resource uploads, and Django Admin Event media uploads use the shared
+`events.pdf_validation` service. It requires the server-declared
+`application/pdf` MIME type to match the PDF signature, checks the terminal EOF
+marker, and parses the document with `pypdf==7.3.0` before any permanent
+storage write. The validator rejects malformed, truncated and encrypted PDFs,
+and applies a 100 MiB byte limit, 500-page limit, 10,000-object limit, three
+second parser timeout and best-effort 256 MiB POSIX parser-worker address-space
+limit. These controls are structural validation only; they are not malware
+scanning and do not provide cross-system storage atomicity. Upstream pypdf
+security advisories must be reviewed during dependency maintenance.
+
+The Sponsor branding and agreement-document workflows additionally use
+pending markers and reference-safe compensation for database rollback and
+crash recovery. Event and Event Series media currently retain their existing
+best-effort deletion on database failure but do not yet use that Sponsor
+orphan-recovery mechanism. Extending storage compensation to those domains is
+a separately tracked hardening item and was not included in this targeted PDF
+remediation.
+
 An already issued signed URL remains usable until its expiry; revoking CRM capability cannot recall bytes already delivered to a browser. No storage keys, credentials, signed URLs, or protected payloads may be logged or persisted.
 
 ## Browser and storage requirements

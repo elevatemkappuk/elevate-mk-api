@@ -20,6 +20,7 @@ from django.utils.text import slugify
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
+from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
@@ -1369,8 +1370,11 @@ def validate_media_upload(*, uploaded_file, media_kind):
         raise ValidationError({"media_kind": "Image media requires an image upload."})
     if media_kind == EventMedia.Kind.VIDEO and uploaded_file.content_type != "video/mp4":
         raise ValidationError({"media_kind": "Video media requires an MP4 upload."})
-    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != "application/pdf":
+    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != PDF_MIME:
         raise ValidationError({"media_kind": "Resource media requires a PDF upload."})
+    if media_kind == EventMedia.Kind.DOCUMENT:
+        validate_pdf_upload(uploaded_file, max_bytes=PDF_MAX_BYTES, label="resource PDF")
+        return
     limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
     if uploaded_file.size > limit:
         raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})

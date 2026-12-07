@@ -18,8 +18,14 @@ Agreement documents are nested under
 `/api/v1/sponsors/arrangements/{id}/documents/`. They are confidential
 commercial records: only CRM Admin and CRM Manager may read their metadata or
 protected bytes, and only those roles may mutate them. Only PDF files with an
-`application/pdf` declaration and `%PDF-` signature are accepted, with a
-100 MiB limit. Authorized metadata reads remain available for historical
+The shared `events.pdf_validation` service validates the declared
+`application/pdf` MIME type, PDF signature, terminal EOF marker and parsed PDF
+structure before storage, with a 100 MiB input limit, 500-page limit, 10,000
+object limit and three-second isolated parser timeout. Parsing uses the pinned
+`pypdf==7.3.0` dependency and a best-effort 256 MiB POSIX worker address-space
+limit; Windows relies on the same byte, object, page and wall-clock limits.
+Encrypted PDFs are rejected. Structural validation is not malware scanning.
+Authorized metadata reads remain available for historical
 documents after Sponsor archival or arrangement closure, while upload,
 replacement, metadata editing and removal are blocked for archived Sponsors
 and ended, terminated or cancelled arrangements. Active documents use `/access/` for the shared
@@ -31,8 +37,31 @@ references for authorized historical review. Parent rows and media rows are
 locked and their revisions advance transactionally with each mutation. Audit
 records are written in the same transaction, contain no storage keys or
 uploaded content, and failed mutations roll back. Newly written objects are
-deleted on failed database writes; retired historical objects are not deleted
-by these APIs. All media responses are private, no-store and no-referrer.
+tracked by an opaque `.pending` marker. The marker is removed after commit;
+if an outer transaction rolls back or the process crashes, the marker remains
+for reference-safe orphan recovery. Cleanup failures are logged without
+personal data and remain recoverable. Retired historical objects are never
+deleted by compensation. All media responses are private, no-store and
+no-referrer.
+
+### Phase 4 security remediation status
+
+Storage compensation is implemented for upload, replacement, audit failure,
+database rollback and outer-transaction rollback paths. Recovery operators
+must inspect pending markers under the Sponsor media prefixes and invoke the
+reference-safe recovery routine only after confirming that no
+`SponsorBranding` or `SponsorshipAgreementDocument` row references the object.
+Pending markers and orphaned objects can remain after an infrastructure crash;
+database transactions cannot provide atomicity across external storage.
+
+PDF structural validation is implemented through the shared validator and is
+used by Sponsor agreement upload and replacement. The same validator is also
+used by Event and Event Series resource uploads, including Django Admin paths
+that call the Event media service. Rejected files are validated before
+permanent storage writes. Parser resource limits reduce, but cannot eliminate,
+all denial-of-service risk; the validator is not malware scanning. The
+dependency's upstream security advisories remain part of routine dependency
+maintenance.
 
 ## Phase 3 sponsorship arrangement API
 

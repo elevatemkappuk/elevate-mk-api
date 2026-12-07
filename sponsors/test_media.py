@@ -2,7 +2,9 @@ from io import BytesIO
 from unittest.mock import patch
 
 from PIL import Image
+from pypdf import PdfWriter
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -21,7 +23,11 @@ def image_upload(*, name="brand.png", fmt="PNG", content_type="image/png"):
 
 
 def pdf_upload(*, name="agreement.pdf", content_type="application/pdf"):
-    return SimpleUploadedFile(name, b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", content_type=content_type)
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return SimpleUploadedFile(name, output.getvalue(), content_type=content_type)
 
 
 class SponsorMediaAPITests(TestCase):
@@ -204,4 +210,41 @@ class SponsorMediaAPITests(TestCase):
                 uploaded_file=image_upload(),
             )
         self.assertFalse(SponsorBranding.objects.filter(sponsor=self.sponsor).exists())
-        delete.assert_called_once()
+        self.assertGreaterEqual(delete.call_count, 2)
+
+    @patch("sponsors.media_services.default_storage.open")
+    @patch("sponsors.media_services.default_storage.delete")
+    @patch("sponsors.media_services.default_storage.save", side_effect=lambda key, content: key)
+    def test_outer_transaction_rollback_leaves_recoverable_pending_object(self, save, delete, open_storage):
+        from sponsors.media_services import recover_orphaned_media, upload_branding
+        open_storage.return_value.__enter__.return_value.read.return_value = b'{"created_at":"2000-01-01T00:00:00+00:00"}'
+
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                upload_branding(
+                    sponsor_id=self.sponsor.pk,
+                    actor=self.admin,
+                    expected_revision=1,
+                    uploaded_file=image_upload(),
+                )
+                raise RuntimeError("outer transaction failed")
+        self.assertFalse(SponsorBranding.objects.filter(sponsor=self.sponsor).exists())
+        self.assertEqual(delete.call_count, 0)
+        orphan_key = save.call_args_list[1].args[0]
+        self.assertTrue(recover_orphaned_media(orphan_key))
+        self.assertEqual(delete.call_count, 2)
+
+    @patch("sponsors.media_services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    @patch("sponsors.media_services.default_storage.delete", side_effect=RuntimeError("storage unavailable"))
+    @patch("sponsors.media_services.default_storage.save", side_effect=lambda key, content: key)
+    def test_compensation_failure_is_logged_without_deleting_historical_rows(self, save, delete, record_audit):
+        from sponsors.media_services import upload_branding
+
+        with self.assertRaises(RuntimeError):
+            upload_branding(
+                sponsor_id=self.sponsor.pk,
+                actor=self.admin,
+                expected_revision=1,
+                uploaded_file=image_upload(),
+            )
+        self.assertFalse(SponsorBranding.objects.filter(sponsor=self.sponsor).exists())

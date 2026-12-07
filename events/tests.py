@@ -12,6 +12,7 @@ from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedF
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test import RequestFactory
 from django.utils import timezone
+from pypdf import PdfWriter
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
@@ -28,6 +29,14 @@ from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction
 from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIELDS, redact_location_audit_payload
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
+
+
+def pdf_bytes():
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
 
 
 class VenueSnapshotFoundationTests(TestCase):
@@ -1385,7 +1394,7 @@ class EventAuthorizationEndpointTests(TestCase):
         uploads = [
             (f"/api/v1/events/{self.event.pk}/media/", "video.mp4", video, "video/mp4", "GALLERY", "VIDEO"),
             (f"/api/v1/events/{self.event.pk}/media/", "gallery.png", b"i" * 2048, "image/png", "GALLERY", "IMAGE"),
-            (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", b"p" * 2048, "application/pdf", "RESOURCE", "DOCUMENT"),
+            (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", pdf_bytes(), "application/pdf", "RESOURCE", "DOCUMENT"),
         ]
         with patch("events.services.default_storage.save", side_effect=stream_to_storage):
             responses = [
@@ -1649,7 +1658,7 @@ class EventAuthorizationEndpointTests(TestCase):
     def test_viewer_can_read_but_cannot_upload_media(self):
         client = self._client(self.viewer)
         self.assertEqual(client.get(f"/api/v1/events/{self.event.pk}/media/").status_code, 200)
-        upload = SimpleUploadedFile("resource.pdf", b"pdf-bytes", content_type="application/pdf")
+        upload = SimpleUploadedFile("resource.pdf", pdf_bytes(), content_type="application/pdf")
         with self.assertLogs("events.views", level="WARNING") as logs:
             response = client.post(
                 f"/api/v1/events/{self.event.pk}/media/",
