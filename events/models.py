@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -106,6 +107,8 @@ class Event(models.Model):
         ]
 
     def clean(self):
+        if self.end_at is not None and self.start_at is not None and self.end_at <= self.start_at:
+            raise ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, TypeError):
@@ -915,3 +918,166 @@ class EventPublicationSchedule(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["status", "execute_at"], name="event_schedule_due_idx")]
+
+
+class Speaker(models.Model):
+    first_name = models.CharField(max_length=150)
+    last_name = models.CharField(max_length=150)
+    professional_headline = models.CharField(max_length=255, blank=True)
+    job_title = models.CharField(max_length=255, blank=True)
+    company_or_organisation = models.CharField(max_length=255, blank=True)
+    industry = models.ForeignKey(
+        "professional_profiles.Industry",
+        on_delete=models.PROTECT,
+        related_name="speakers",
+        null=True,
+        blank=True,
+    )
+    areas_of_expertise = models.ManyToManyField(
+        "skills.Skill",
+        through="events.SpeakerSkill",
+        related_name="speakers",
+        blank=True,
+    )
+    biography = models.TextField(blank=True)
+    linkedin_url = models.URLField(max_length=500, blank=True, validators=[URLValidator(schemes=["http", "https"])])
+    website_url = models.URLField(max_length=500, blank=True, validators=[URLValidator(schemes=["http", "https"])])
+    is_archived = models.BooleanField(default=False)
+    privacy_restricted = models.BooleanField(default=False)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="speakers_created",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="speakers_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    objects = NonDeletingManager()
+
+    class Meta:
+        ordering = ["last_name", "first_name", "id"]
+        indexes = [
+            models.Index(fields=["is_archived", "last_name", "first_name", "id"], name="speaker_active_name_idx"),
+            models.Index(fields=["privacy_restricted", "is_archived", "id"], name="speaker_privacy_idx"),
+        ]
+
+    def clean(self):
+        errors = {}
+        if not self.first_name or not self.first_name.strip():
+            errors["first_name"] = "First name is required."
+        if not self.last_name or not self.last_name.strip():
+            errors["last_name"] = "Last name is required."
+        if errors:
+            raise ValidationError(errors)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Permanent deletion is prohibited for this resource.")
+
+    def __str__(self):
+        return f"{self.first_name} {self.last_name}".strip()
+
+
+class SpeakerSkill(models.Model):
+    speaker = models.ForeignKey(Speaker, on_delete=models.CASCADE, related_name="speaker_skills")
+    skill = models.ForeignKey("skills.Skill", on_delete=models.PROTECT, related_name="speaker_skill_links")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["skill__name", "skill_id"]
+        constraints = [
+            models.UniqueConstraint(fields=["speaker", "skill"], name="speaker_skill_unique"),
+        ]
+
+
+class SpeakerPhoto(models.Model):
+    speaker = models.OneToOneField(Speaker, on_delete=models.PROTECT, related_name="photo")
+    storage_namespace = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    storage_object_key = models.CharField(max_length=500, unique=True)
+    original_filename = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=120, blank=True)
+    file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    is_active = models.BooleanField(default=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="speaker_photos_uploaded")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="speaker_photos_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["speaker_id"]
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied("Speaker photographs must be removed through the Speaker photo service.")
+
+
+class SpeakerAssignmentRole(models.TextChoices):
+    SPEAKER = "SPEAKER", "Speaker"
+    KEYNOTE_SPEAKER = "KEYNOTE_SPEAKER", "Keynote Speaker"
+    GUEST_SPEAKER = "GUEST_SPEAKER", "Guest Speaker"
+    PANELLIST = "PANELLIST", "Panellist"
+    MODERATOR = "MODERATOR", "Moderator"
+    HOST = "HOST", "Host"
+    MC = "MC", "MC"
+    FACILITATOR = "FACILITATOR", "Facilitator"
+    WORKSHOP_LEADER = "WORKSHOP_LEADER", "Workshop Leader"
+    INTERVIEWER = "INTERVIEWER", "Interviewer"
+    INTERVIEWEE = "INTERVIEWEE", "Interviewee"
+
+
+class EventSpeaker(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="speaker_assignments")
+    speaker = models.ForeignKey(Speaker, on_delete=models.PROTECT, related_name="event_assignments")
+    primary_role = models.CharField(max_length=24, choices=SpeakerAssignmentRole.choices, default=SpeakerAssignmentRole.SPEAKER)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_removed")
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_speaker_assignments_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["primary_role", "speaker__last_name", "speaker__first_name", "speaker_id", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["event", "speaker"], name="event_speaker_event_speaker_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["event", "removed_at", "primary_role", "speaker"], name="event_speaker_active_idx"),
+            models.Index(fields=["speaker", "removed_at", "event"], name="event_speaker_history_idx"),
+        ]
+
+
+class EventSeriesSpeaker(models.Model):
+    series = models.ForeignKey(EventSeries, on_delete=models.PROTECT, related_name="speaker_assignments")
+    speaker = models.ForeignKey(Speaker, on_delete=models.PROTECT, related_name="series_assignments")
+    primary_role = models.CharField(max_length=24, choices=SpeakerAssignmentRole.choices, default=SpeakerAssignmentRole.SPEAKER)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_removed")
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="series_speaker_assignments_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["primary_role", "speaker__last_name", "speaker__first_name", "speaker_id", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["series", "speaker"], name="event_series_speaker_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["series", "removed_at", "primary_role", "speaker"], name="series_speaker_active_idx"),
+            models.Index(fields=["speaker", "removed_at", "series"], name="series_speaker_history_idx"),
+        ]

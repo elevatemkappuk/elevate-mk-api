@@ -15,8 +15,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
-from events.services import attach_participation_reference, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, sanitize_description_html, schedule_publication, transition_event, update_media
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
@@ -987,6 +987,151 @@ class EventFoundationTests(SimpleTestCase):
 
 
 class EventOperationsTests(TestCase):
+    def test_event_range_validation_is_field_associated_and_hides_constraint_name(self):
+        start = timezone.now() + timedelta(days=2)
+        event = Event.objects.create(name="Range event", start_at=start, timezone="Europe/London")
+        serializer = EventSerializer(instance=event, data={"end_at": start}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        self.assertEqual(serializer.errors["end_at"][0], "The end date and time must be later than the start date and time.")
+        self.assertNotIn("event_end_after_start", str(serializer.errors))
+
+    def test_valid_multiday_event_range_remains_accepted(self):
+        start = timezone.now() + timedelta(days=2)
+        serializer = EventSerializer(data={"name": "Multiday event", "start_at": start, "end_at": start + timedelta(days=2), "timezone": "Europe/London"})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_postponement_requires_reason_and_cancels_pending_publish_without_changing_publication_state(self):
+        event = Event.objects.create(name="Postponed event", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", publication_status=Event.PublicationStatus.SCHEDULED)
+        publish = EventPublicationSchedule.objects.create(event=event, action="PUBLISH", execute_at=timezone.now() + timedelta(hours=1), idempotency_key="postpone-publish")
+        unpublish = EventPublicationSchedule.objects.create(event=event, action="UNPUBLISH", execute_at=timezone.now() + timedelta(hours=2), idempotency_key="postpone-unpublish")
+        with self.assertRaises(ValidationError):
+            transition_event(event=event, actor=None, transition="postpone")
+        transition_event(event=event, actor=None, transition="postpone", reason="Speaker availability changed")
+        event.refresh_from_db(); publish.refresh_from_db(); unpublish.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.POSTPONED)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.SCHEDULED)
+        self.assertEqual(publish.status, EventPublicationSchedule.Status.CANCELLED)
+        self.assertEqual(unpublish.status, EventPublicationSchedule.Status.PENDING)
+        audit = AuditEvent.objects.filter(entity_type="Event", entity_id=str(event.pk), action=AuditEvent.Action.EVENT_POSTPONED).latest("id")
+        self.assertEqual(audit.metadata["reason"], "Speaker availability changed")
+
+    def test_reschedule_requires_postponed_event_and_returns_it_to_scheduled(self):
+        event = Event.objects.create(name="Reschedulable event", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", status=Event.Status.POSTPONED)
+        replacement = timezone.now() + timedelta(days=10)
+        reschedule_event(event=event, actor=None, start_at=replacement, end_at=replacement + timedelta(hours=2), timezone_name="Europe/London", reason="Replacement date confirmed")
+        event.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.SCHEDULED)
+        self.assertEqual(event.start_at, replacement)
+        self.assertEqual(AuditEvent.objects.filter(entity_type="Event", entity_id=str(event.pk), metadata__operation="RESCHEDULED").count(), 1)
+
+    def test_postponed_event_cannot_change_schedule_through_ordinary_update(self):
+        event = Event.objects.create(name="Protected schedule", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", status=Event.Status.POSTPONED)
+        with self.assertRaises(ValidationError):
+            update_event(event=event, actor=None, start_at=timezone.now() + timedelta(days=3))
+
+    def test_cancelling_publish_schedule_updates_event_and_audits_atomically(self):
+        event = Event.objects.create(
+            name="Scheduled publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            publication_status=Event.PublicationStatus.SCHEDULED,
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() + timedelta(hours=1),
+            idempotency_key="cancel-publication-schedule",
+        )
+
+        cancel_publication_schedule(schedule=schedule, actor=None)
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.CANCELLED)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+        self.assertTrue(AuditEvent.objects.filter(
+            entity_type="EventPublicationSchedule",
+            entity_id=schedule.pk,
+            action=AuditEvent.Action.EVENT_PUBLICATION_CANCELLED,
+        ).exists())
+
+    def test_publication_worker_skips_cancelled_schedule(self):
+        event = Event.objects.create(
+            name="Cancelled publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            status=EventPublicationSchedule.Status.CANCELLED,
+            idempotency_key="already-cancelled-publication",
+        )
+
+        processed = process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(processed, [])
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.CANCELLED)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+
+    def test_publication_worker_completes_due_schedule_once(self):
+        event = Event.objects.create(
+            name="Due online publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONLINE,
+            online_join_url="https://example.invalid/events/due-publication",
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            idempotency_key="due-online-publication",
+        )
+
+        first = process_due_publication_schedules(now=timezone.now())
+        second = process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, [])
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.COMPLETED)
+        self.assertEqual(schedule.attempts, 1)
+        self.assertEqual(event.publication_status, Event.PublicationStatus.PUBLISHED)
+        self.assertEqual(AuditEvent.objects.filter(
+            entity_type="Event",
+            entity_id=str(event.pk),
+            action=AuditEvent.Action.EVENT_PUBLISHED,
+        ).count(), 1)
+
+    def test_publication_worker_keeps_invalid_due_schedule_failed_without_publishing(self):
+        event = Event.objects.create(
+            name="Invalid physical publication",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONE_OFF_STRUCTURED,
+            location_details={},
+        )
+        schedule = EventPublicationSchedule.objects.create(
+            event=event,
+            action=EventPublicationSchedule.Action.PUBLISH,
+            execute_at=timezone.now() - timedelta(minutes=1),
+            idempotency_key="invalid-physical-publication",
+        )
+
+        process_due_publication_schedules(now=timezone.now())
+
+        event.refresh_from_db()
+        schedule.refresh_from_db()
+        self.assertEqual(event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+        self.assertEqual(schedule.status, EventPublicationSchedule.Status.FAILED)
+        self.assertEqual(schedule.last_error_code, "LOCATION_VALIDATION_FAILED")
+        self.assertEqual(schedule.attempts, 1)
+
     def test_annual_series_generation_is_idempotent(self):
         first = timezone.now().replace(month=1, day=15, hour=10, minute=0, second=0, microsecond=0)
         series = EventSeries.objects.create(title="Annual Forum", timezone="Europe/London", first_start_at=first, default_duration_minutes=90, recurrence_rule=json.dumps({"frequency": "ANNUALLY", "interval": 1}), generation_until=first + timedelta(days=800))

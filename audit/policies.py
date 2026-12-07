@@ -159,6 +159,31 @@ def get_privacy_audit_queryset_for_user(user, *, person):
     ).filter(build_person_audit_scope_q(person.pk)).order_by("-occurred_at", "-id")
 
 
+def get_speaker_privacy_audit_queryset_for_user(user, *, speaker_id=None):
+    """Return protected Speaker privacy events for an authorized auditor.
+
+    This is a policy/query foundation only; the Speaker privacy-history API is
+    intentionally deferred to the approved future phase.
+    """
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return AuditEvent.objects.none()
+    if not user_has_capability(user, CapabilityDefinition.PRIVACY_AUDIT_READ):
+        return AuditEvent.objects.none()
+    queryset = AuditEvent.objects.privacy().filter(
+        entity_type__in={"Speaker", "SpeakerAuthorization"},
+        retention_class="PRIVACY_AUDIT",
+    )
+    if speaker_id is not None:
+        authorization_id = hashlib.sha256(f"speaker:{speaker_id}".encode()).hexdigest()[:24]
+        queryset = queryset.filter(
+            Q(entity_type="Speaker", entity_id=str(speaker_id)) |
+            Q(entity_type="SpeakerAuthorization", entity_id=authorization_id)
+        )
+    return queryset.select_related("actor_user").only(
+        "id", "action", "entity_type", "entity_id", "actor_user", "occurred_at", "changes", "metadata",
+    ).order_by("-occurred_at", "-id")
+
+
 def is_safe_change_scalar(value):
     return value is None or isinstance(value, (bool, int, float, str))
 

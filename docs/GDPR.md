@@ -978,6 +978,19 @@ discretionary Privacy Administration. Automatic protective suspension is the
 only privacy mutation performed by staff deactivation; it does not grant
 arbitrary grant restoration or restriction-management authority. This
 integration is **Implemented / Unverified at runtime** pending final hardening.
+
+## Events V1 Speaker privacy projection
+
+Speaker privacy restriction justifications are retained in privacy-domain audit
+metadata under the existing `PRIVACY_AUDIT` retention class. Ordinary Speaker
+activity and profile responses exclude the justification, digest, and raw
+privacy metadata. The Phase 2 protected Speaker privacy-history route requires
+`PRIVACY_AUDIT_READ`, applies the existing active CRM admission rules, and
+returns only the requested Speaker's privacy events, including the readable
+justification for authorized review. No Speaker is linked to the People domain,
+and Phase 2 adds no export, deletion, photograph, or assignment behavior.
+Runtime authorization, retention execution, and automated regression evidence
+remain unverified pending final hardening.
 ## Events V1 location privacy
 
 Location freshness responses deliberately return only general-change status

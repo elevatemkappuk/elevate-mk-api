@@ -21,9 +21,9 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
-    event_taxonomy_impact, recurrence_preview, remove_media, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
+    event_taxonomy_impact, recurrence_preview, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 
@@ -345,6 +345,7 @@ _SERIES_ACTIVITY_FIELDS = frozenset({
 _MEDIA_ACTIVITY_FIELDS = frozenset({
     "title", "caption", "access_mode", "display_order", "is_active", "alternative_text", "cover",
 })
+_ASSIGNMENT_ACTIVITY_FIELDS = frozenset({"primary_role", "removed_at"})
 
 
 def _activity_text(value):
@@ -418,18 +419,22 @@ def _media_owner_ids(*, owner_field, owner_id):
 def _activity_response(*, owner_type, owner_id):
     owner_field = "event_id" if owner_type == "event" else "series_id"
     entity_type = "Event" if owner_type == "event" else "EventSeries"
+    assignment_entity_type = "EventSpeaker" if owner_type == "event" else "EventSeriesSpeaker"
+    assignment_metadata_key = "event_id" if owner_type == "event" else "series_id"
     query = AuditEvent.objects.filter(audit_domain=AuditEvent.Domain.OPERATIONAL).filter(
         Q(entity_type=entity_type, entity_id=str(owner_id))
         | Q(entity_type="EventMedia", entity_id__in=_media_owner_ids(owner_field=owner_field, owner_id=owner_id))
+        | Q(entity_type=assignment_entity_type, **{f"metadata__{assignment_metadata_key}": owner_id})
     ).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
     records = list(query)
     result = []
     for item in records:
         is_media = item.entity_type == "EventMedia"
+        is_assignment = item.entity_type in {"EventSpeaker", "EventSeriesSpeaker"}
         metadata = item.metadata if isinstance(item.metadata, dict) else {}
         snapshot = _media_activity_summary(metadata.get("media")) if is_media else None
         previous = _media_activity_summary(metadata.get("previous_media")) if is_media else None
-        operation = metadata.get("operation", "") if (is_media or owner_type == "series") else ""
+        operation = metadata.get("operation", "") if (is_media or is_assignment or owner_type == "series") else ""
         if operation == "created":
             operation = "added" if is_media else "series_created"
         elif operation == "updated":
@@ -440,10 +445,11 @@ def _activity_response(*, owner_type, owner_id):
             "entity_type": item.entity_type,
             "occurred_at": item.occurred_at,
             "actor_name": item.actor_user.get_full_name() or item.actor_user.email if item.actor_user else "System",
-            "changes": _activity_changes(item.changes, allowed_fields=_MEDIA_ACTIVITY_FIELDS if is_media else (_EVENT_ACTIVITY_FIELDS if owner_type == "event" else _SERIES_ACTIVITY_FIELDS)),
+            "changes": _activity_changes(item.changes, allowed_fields=_MEDIA_ACTIVITY_FIELDS if is_media else (_ASSIGNMENT_ACTIVITY_FIELDS if is_assignment else (_EVENT_ACTIVITY_FIELDS if owner_type == "event" else _SERIES_ACTIVITY_FIELDS))),
             "operation": operation or None,
             "media": snapshot,
             "previous_media": previous,
+            "reason": metadata.get("reason") if item.entity_type == "Event" and isinstance(metadata.get("reason"), str) else None,
         })
     return result
 
@@ -486,7 +492,25 @@ class EventTransitionView(EventsBaseView, APIView):
     def post(self, request, pk, transition):
         caps = {"publish": CapabilityDefinition.EVENTS_PUBLISH, "unpublish": CapabilityDefinition.EVENTS_PUBLISH, "cancel": CapabilityDefinition.EVENTS_CANCEL, "postpone": CapabilityDefinition.EVENTS_CANCEL, "archive": CapabilityDefinition.EVENTS_ARCHIVE, "restore": CapabilityDefinition.EVENTS_RESTORE}
         if transition not in caps or not permitted(request.user, caps[transition], request): return Response({"detail": "You do not have the required capability."}, status=403)
-        event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
+        try:
+            event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(EventSerializer(event, context={"request": request}).data)
+
+
+class EventRescheduleView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request) or not permitted(request.user, CapabilityDefinition.EVENTS_CANCEL, request):
+            return Response({"detail": "You do not have the required capabilities."}, status=403)
+        serializer = EventRescheduleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
         return Response(EventSerializer(event, context={"request": request}).data)
 
 

@@ -1,5 +1,16 @@
 # Elevate MK API
 
+## H7 documentation status
+
+This API reference is reconciled to the current Events and Speaker source
+contracts, including Event/Event Series lifecycle, publication scheduling,
+media and activity projections, Venue/VenueSpace management, Speaker profiles
+and assignments, and capability boundaries. The final supplied hardening
+baseline is **1,812 passed, 0 failed, 0 errors, 0 skipped**; it was not rerun
+during this documentation-only update. Runtime, deployment, operational
+migration and browser claims remain separately marked where evidence is
+unavailable.
+
 For the current cross-repository Community architecture and implementation
 checkpoint, see [Community Platform](community-platform.md). This includes the
 implemented Join, activation, sign-in, password recovery, frontend, and Staff
@@ -267,7 +278,8 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
-The Events API routes below are source-inspected in the current working tree.
+The Events API routes below are source-inspected in the current committed source
+at API `7d1c813`.
 They are CRM-session-only and capability-controlled; this inventory does not
 assert that migrations have been applied or that runtime behavior has been
 verified. The complete implementation status, model behavior, limitations,
@@ -291,6 +303,13 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/event-series/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` / `PATCH` | `/api/v1/event-series/{id}/` | CRM session; `EVENTS_READ` / `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `GET` / `POST` | `/api/v1/events/{id}/speakers/` | `EVENTS_READ` / `EVENTS_EDIT`; parent-scoped assignment list/create |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/speakers/{assignment_id}/` | `EVENTS_EDIT`; revision-protected role/removal mutation |
+| `POST` | `/api/v1/events/{id}/speakers/{assignment_id}/reinstate/` | `EVENTS_EDIT`; revision-protected reinstatement |
+| `GET` / `POST` | `/api/v1/event-series/{id}/speakers/` | `EVENTS_READ` / `EVENTS_SERIES_MANAGE`; parent-scoped assignment list/create |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/speakers/{assignment_id}/` | `EVENTS_SERIES_MANAGE`; revision-protected role/removal mutation |
+| `POST` | `/api/v1/event-series/{id}/speakers/{assignment_id}/reinstate/` | `EVENTS_SERIES_MANAGE`; revision-protected reinstatement |
+| `GET` | `/api/v1/speakers/{id}/assignments/` | `EVENTS_READ`; safe assignment history |
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
@@ -3497,3 +3516,69 @@ GET        /venues/{venue_id}/spaces/{space_id}/photos/{photo_id}/preview/
 ```
 
 Directory/detail responses use explicit general and capability-filtered projections. Operational, restricted, contact, rate, facility, lifecycle, association, duplicate, activity, and photograph mutations remain backend validated. Event and EventSeries accept the controlled `location_source` and `location_details` editor fields through service validation; `venue_snapshot` remains server-managed and raw snapshot writes are rejected. Location details are allowlisted in responses, with restricted arrival instructions capability-gated.
+# Speaker Management V1 Phase 2
+
+Staff CRM Speaker routes use CRM session authentication and active operational
+staff admission. Capability checks are backend-authoritative:
+`EVENTS_READ` for directory/detail/activity reads, `EVENTS_CREATE` for create,
+`EVENTS_EDIT` for profile PATCH, `EVENTS_ARCHIVE`/`EVENTS_RESTORE` for lifecycle,
+`SPEAKER_PRIVACY_MANAGE` for privacy actions, and `PRIVACY_AUDIT_READ` for
+protected privacy activity.
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| GET/POST | `/api/v1/speakers/` | Paginated allowlisted directory; POST accepts profile fields and may return `409 DUPLICATE_REVIEW_REQUIRED`. |
+| GET/PATCH | `/api/v1/speakers/{id}/` | Detail or revision-protected allowlisted profile update. PATCH requires `expected_revision`. |
+| POST | `/api/v1/speakers/{id}/lifecycle/` | `{action: archive\|restore, expected_revision}`. |
+| POST | `/api/v1/speakers/{id}/privacy/restrict/` | `{justification, expected_revision}`. |
+| POST | `/api/v1/speakers/{id}/privacy/restore/` | `{justification, expected_revision}`. |
+| GET | `/api/v1/speakers/{id}/activity/` | Operational audit projection with protected metadata removed. |
+| GET | `/api/v1/speakers/{id}/privacy/activity/` | Protected privacy-audit projection, including readable justification only for authorized auditors. |
+
+Directory query parameters are `q`, `lifecycle=active|archived|all`,
+`privacy=restricted|unrestricted|all`, `industry`, `skill`,
+`ordering=name|-name|created|-created`, `page`, and `page_size` (maximum 100).
+The default lifecycle is active and ordering is deterministic. Skill joins are
+deduplicated before pagination.
+
+Create and update serializers use explicit field allowlists. System-managed
+archive/privacy state, revision, attribution, and timestamps are not writable.
+Duplicate review compares normalized case-insensitive first/last names and
+normalized exact LinkedIn URLs across active and archived Speakers. A review
+response contains safe candidate summaries and a short-lived signed token;
+`confirm_distinct=true` plus that token is revalidated inside the creation
+transaction. There is no automatic merge or People-domain matching.
+
+Errors use the existing DRF envelopes: `400` validation/revision errors, `401`
+unauthenticated, `403` capability denial, `404` missing Speaker, `409` duplicate
+review, and `404` for unsupported action routes. All mutations delegate to
+`events.speaker_services`; direct serializer/model writes are not part of the
+API path.
+
+Phase 2 profile APIs are extended by Phase 3 Event/Event Series assignment
+routes and Phase 4 protected Speaker photograph routes. Assignment creation,
+role changes, removal, reinstatement and inline Speaker creation remain
+parent-scoped, revision-protected and service-owned. Automated current-head
+tests and runtime authorization remain unexecuted/unverified pending final
+hardening; no public/Mobile/Community endpoint is introduced.
+
+
+## Speaker Management V1 Phase 4 photographs
+
+Speaker photographs are staff-only and use `EVENTS_EDIT` for mutation and
+`EVENTS_READ` for protected access. Upload, replacement, and removal require the
+current Speaker `expected_revision`; the photograph is managed separately from
+profile PATCH.
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| POST | `/api/v1/speakers/{id}/photo/` | Multipart `file` plus `expected_revision`; creates or replaces the single photograph. |
+| DELETE | `/api/v1/speakers/{id}/photo/` | `expected_revision` removes the active association and retains the Speaker/assignments. |
+| GET | `/api/v1/speakers/{id}/photo/preview/` | Authorized native-image API stream with private/no-store response headers. |
+| GET | `/api/v1/speakers/{id}/photo/access/` | Revocation-aware API-stream descriptor for the same protected image route; no direct S3 browser fetch is introduced. |
+
+Speaker directory/detail responses include `photograph: null` or safe metadata
+(`id`, MIME type, size, dimensions, photo revision, updated timestamp, and a
+relative preview URL). Storage keys, bytes, persisted signed URLs, and raw storage
+errors are not response fields. The additive photograph migration and runtime
+storage/browser/CORS behavior remain unverified pending final hardening.

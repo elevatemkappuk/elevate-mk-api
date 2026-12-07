@@ -81,6 +81,7 @@ class EffectiveAccessEndpointTests(TestCase):
             frozenset({
                 CapabilityDefinition.STAFF_CAPABILITY_ADMIN,
                 CapabilityDefinition.PRIVACY_AUDIT_READ,
+                CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
                 CapabilityDefinition.LEGAL_HOLD_ADMIN,
                 CapabilityDefinition.PERSON_CONTACT_READ,
                 CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
@@ -152,6 +153,7 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.PERSON_CONTACT_READ,
                 CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
                 CapabilityDefinition.PERSON_EXPORT,
+                CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
                 CapabilityDefinition.EVENTS_READ,
                 CapabilityDefinition.EVENTS_CREATE,
                 CapabilityDefinition.EVENTS_EDIT,
