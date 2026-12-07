@@ -194,7 +194,7 @@ class SpeakerDetailView(SpeakerBaseView):
         serializer = SpeakerUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         values = dict(serializer.validated_data)
-        revision = values.pop("expected_revision")
+        revision = values.pop("expected_revision", None)
         try:
             speaker = update_speaker(speaker=speaker, actor=request.user, request=request, expected_revision=revision, **values)
         except PermissionDenied:

@@ -216,7 +216,10 @@ class SpeakerAssignmentServiceTests(TestCase):
 class SpeakerAssignmentApiTests(TestCase):
     def setUp(self):
         self.client = APIClient()
-        self.actor = User.objects.create_user(email="assignment-api@example.com", password="testpass123")
+        self.actor = User.objects.create_user(
+            email="assignment-api@example.com", password="testpass123",
+            person_first_name="Assignment", person_last_name="API",
+        )
         self.client.force_authenticate(user=self.actor)
         self.event = Event.objects.create(name="API Forum", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London")
         self.series = EventSeries.objects.create(

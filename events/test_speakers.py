@@ -24,8 +24,8 @@ from skills.models import Skill
 
 class SpeakerFoundationServiceTests(TestCase):
     def setUp(self):
-        self.industry = Industry.objects.create(name="Technology", slug="technology")
-        self.skill = Skill.objects.create(name="Public speaking", slug="public-speaking")
+        self.industry = Industry.objects.get(slug="technology")
+        self.skill = Skill.objects.get(slug="public-speaking")
         self.actor = None
 
     @patch("events.speaker_services.user_has_capability", return_value=True)

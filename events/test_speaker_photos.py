@@ -8,11 +8,14 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
+from PIL import Image
 
 from audit.models import AuditEvent
 from events.models import Speaker, SpeakerPhoto
 from events.speaker_photo_services import remove_speaker_photo, save_speaker_photo
 from accounts.models import User
+from people.models import Person
+from staff_access.models import StaffRole, StaffRoleAssignment
 
 
 JPEG = (
@@ -23,6 +26,11 @@ JPEG = (
 
 
 def upload(name="speaker.jpg", content=JPEG, content_type="image/jpeg"):
+    if content is JPEG:
+        image = Image.new("RGB", (1, 1), color=(32, 96, 128))
+        output = BytesIO()
+        image.save(output, format="JPEG")
+        content = output.getvalue()
     return SimpleUploadedFile(name, content, content_type=content_type)
 
 
@@ -77,7 +85,18 @@ class SpeakerPhotoServiceTests(TestCase):
 class SpeakerPhotoEndpointTests(TestCase):
     def setUp(self):
         self.speaker = Speaker.objects.create(first_name="Ada", last_name="Lovelace")
-        self.user = User.objects.create_user(username="speaker-photo-user", password="password")
+        self.user = User.objects.create_user(
+            email="speaker-photo-user@example.com", password="password",
+            person_first_name="Speaker", person_last_name="Photo",
+            person_record_type=Person.RecordType.STAFF,
+        )
+        self.bootstrap = User.objects.create_superuser(
+            email="speaker-photo-bootstrap@example.com", password="password",
+            person_first_name="Speaker", person_last_name="Bootstrap",
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=self.user, role=StaffRole.CRM_ADMIN, assigned_by=self.bootstrap,
+        )
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
@@ -85,6 +104,7 @@ class SpeakerPhotoEndpointTests(TestCase):
     @patch("events.speaker_photo_views.save_speaker_photo")
     def test_upload_endpoint_forwards_file_as_uploaded_file(self, save_photo, _allowed):
         saved = SpeakerPhoto(speaker=self.speaker, storage_object_key="speakers/test.jpg", mime_type="image/jpeg", file_size=1, width=1, height=1, revision=1, updated_at=timezone.now())
+        saved.speaker_revision = 2
         save_photo.return_value = saved
         response = self.client.post(f"/api/v1/speakers/{self.speaker.pk}/photo/", {"file": upload(), "expected_revision": "1"}, format="multipart")
         self.assertEqual(response.status_code, 201)

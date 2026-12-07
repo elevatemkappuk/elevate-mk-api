@@ -307,20 +307,52 @@ def _change_removal(*, parent_model, parent_id, assignment_id, expected_revision
         return assignment
 
 
-def remove_event_speaker(**kwargs):
-    return _run("EVENT_SPEAKER_REMOVE", lambda: _change_removal(parent_model=Event, capability=CapabilityDefinition.EVENTS_EDIT, reinstate=False, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def remove_event_speaker(*, event_id, assignment_id, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SPEAKER_REMOVE",
+        lambda: _change_removal(
+            parent_model=Event, parent_id=event_id, assignment_id=assignment_id,
+            expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_EDIT, reinstate=False, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
-def reinstate_event_speaker(**kwargs):
-    return _run("EVENT_SPEAKER_REINSTATE", lambda: _change_removal(parent_model=Event, capability=CapabilityDefinition.EVENTS_EDIT, reinstate=True, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def reinstate_event_speaker(*, event_id, assignment_id, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SPEAKER_REINSTATE",
+        lambda: _change_removal(
+            parent_model=Event, parent_id=event_id, assignment_id=assignment_id,
+            expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_EDIT, reinstate=True, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
-def remove_event_series_speaker(**kwargs):
-    return _run("EVENT_SERIES_SPEAKER_REMOVE", lambda: _change_removal(parent_model=EventSeries, capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, reinstate=False, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def remove_event_series_speaker(*, series_id, assignment_id, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SERIES_SPEAKER_REMOVE",
+        lambda: _change_removal(
+            parent_model=EventSeries, parent_id=series_id, assignment_id=assignment_id,
+            expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, reinstate=False, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
-def reinstate_event_series_speaker(**kwargs):
-    return _run("EVENT_SERIES_SPEAKER_REINSTATE", lambda: _change_removal(parent_model=EventSeries, capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, reinstate=True, **kwargs), actor=kwargs["actor"], request=kwargs.get("request"))
+def reinstate_event_series_speaker(*, series_id, assignment_id, expected_revision, actor, request=None):
+    return _run(
+        "EVENT_SERIES_SPEAKER_REINSTATE",
+        lambda: _change_removal(
+            parent_model=EventSeries, parent_id=series_id, assignment_id=assignment_id,
+            expected_revision=expected_revision, actor=actor,
+            capability=CapabilityDefinition.EVENTS_SERIES_MANAGE, reinstate=True, request=request,
+        ),
+        actor=actor, request=request,
+    )
 
 
 def upcoming_speaker_assignment_warnings(speaker):
