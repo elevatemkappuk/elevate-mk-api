@@ -1,6 +1,21 @@
 # Sponsor Management V1 — Database Foundation
 
-Status: Implemented database foundation; API, services and CRM workflows remain out of scope for Phase 1.
+Status: Phase 1 database foundation and Phase 2 Sponsor profile backend implemented. Arrangement, branding, recognition and CRM frontend workflows remain future phases.
+
+## Phase 2 profile API
+
+The backend exposes:
+
+- `GET/POST /api/v1/sponsors/` for the paginated directory and Sponsor creation.
+- `GET/PATCH /api/v1/sponsors/{id}/` for detail and revision-protected profile updates.
+- `POST /api/v1/sponsors/{id}/lifecycle/` for justified administrator archive/restore.
+- `GET /api/v1/sponsors/{id}/activity/` for a safe contextual audit projection.
+
+CRM Admin and CRM Manager may read and mutate profiles; CRM Viewer receives a read-only projection with individual contact and representative information removed while general organization contact fields remain available. Archive and restoration are CRM Admin-only. Duplicate review includes archived records and uses a signed, payload-bound confirmation token. Successful mutations and their audit records share a transaction, and stale expected revisions return a controlled conflict.
+
+Sponsor classification is derived from arrangement state and dates and is not persisted. No Person linkage, membership creation, marketing synchronization or mobile credential access is introduced.
+
+The Phase 1 model does not contain an organization website/domain field. Organization website-domain duplicate matching therefore remains a documented contract gap until that field is separately authorized; organization name and available organization contact email matching are enforced now. No speculative schema field was added in Phase 2.
 
 ## Models and relationships
 
@@ -20,13 +35,13 @@ The `sponsors` Django app owns the eleven-model foundation:
 
 The initial migration enforces identity shape, arrangement scope shape, non-negative monetary values, received amount not exceeding the agreed amount, date ordering, active-branding uniqueness, active-suppression uniqueness, historical recognition uniqueness and historical source uniqueness. Foreign keys use `PROTECT` for commercial, identity and historical records; no Sponsor foundation relationship uses destructive cascade deletion.
 
-Revision fields default to one on mutable aggregate and child records. Revision increments, expected-revision enforcement, audit transactions, archive eligibility, confirmation rules, historical capture, publication decisions, media validation and storage cleanup remain service-level responsibilities for later implementation phases.
+Revision fields default to one on mutable aggregate and child records. Phase 2 applies expected-revision enforcement and transactional audit persistence to Sponsor profile mutations and lifecycle changes. Arrangement, historical capture, publication decisions, media validation and storage cleanup remain later-phase service responsibilities.
 
 Financial amounts use exact GBP decimal storage. Zero-valued draft arrangements are representable; the requirement for a positive amount on first Financial/Mixed confirmation is intentionally not encoded as a database constraint because authorized later zero-value amendments are valid.
 
 ## Migration and verification
 
-Migration: `sponsors.0001_initial`, dependent on the existing Event and Event Series schema and user model. The migration graph and Django system checks were validated. Phase 1 model tests run against a disposable PostgreSQL test database with process-scoped test settings; API, public exposure, media delivery and CRM behavior were not implemented or verified.
+Migration: `sponsors.0001_initial`, dependent on the existing Event and Event Series schema and user model. No Phase 2 migration was required. Django checks, migration-drift checks and 12 Sponsor model/API tests were run against a disposable PostgreSQL test database with process-scoped test settings.
 
 ## Deferred lifecycle enhancement
 

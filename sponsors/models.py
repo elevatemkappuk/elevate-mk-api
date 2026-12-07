@@ -115,7 +115,6 @@ class Sponsor(models.Model):
 
 class SponsorBranding(models.Model):
     objects = NonDeletingManager()
-    objects = NonDeletingManager()
     sponsor = models.ForeignKey(Sponsor, on_delete=models.PROTECT, related_name="branding_records")
     storage_object_key = models.CharField(max_length=500, unique=True)
     original_filename = models.CharField(max_length=255, blank=True)
