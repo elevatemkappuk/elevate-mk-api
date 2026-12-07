@@ -18,7 +18,7 @@ from sponsors.serializers import (
 from sponsors.services import (
     can_archive, can_manage, change_lifecycle, classification, create_sponsor,
     duplicate_summaries, find_duplicate_candidates, is_crm_user, private_projection,
-    update_sponsor,
+    record_sponsor_denial, update_sponsor,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,12 +28,30 @@ class SponsorAdmissionPermission(permissions.BasePermission):
     message = "You do not have an active operational staff role."
 
     def has_permission(self, request, view):
-        return is_crm_user(getattr(request, "user", None))
+        allowed = is_crm_user(getattr(request, "user", None))
+        if not allowed:
+            record_sponsor_denial(
+                request=request,
+                operation=f"API_{request.method}_SPONSOR_ADMISSION",
+                reason_code="ACTIVE_CRM_ROLE_REQUIRED",
+            )
+        return allowed
 
 
 class SponsorBaseView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [SponsorAdmissionPermission]
+
+    def dispatch(self, request, *args, **kwargs):
+        response = super().dispatch(request, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Pragma"] = "no-cache"
+        response["Expires"] = "0"
+        return response
+
+    def deny(self, *, operation, sponsor_id=None, reason_code="CAPABILITY_REQUIRED", detail="You do not have permission to access Sponsors."):
+        record_sponsor_denial(request=self.request, operation=operation, sponsor_id=sponsor_id, reason_code=reason_code)
+        return Response({"detail": detail}, status=status.HTTP_403_FORBIDDEN)
 
     @staticmethod
     def error(exc):
@@ -89,7 +107,7 @@ class SponsorDirectoryView(SponsorBaseView):
 
     def post(self, request):
         if not can_manage(request.user):
-            return Response({"detail": "You do not have permission to manage Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_POST_SPONSORS", reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage Sponsors.")
         serializer = SponsorCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = dict(serializer.validated_data)
@@ -103,7 +121,7 @@ class SponsorDirectoryView(SponsorBaseView):
             sponsor = create_sponsor(actor=request.user, request=request, confirm_distinct=confirm,
                                      duplicate_confirmation=token, **values)
         except PermissionDenied:
-            return Response({"detail": "You do not have permission to manage Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_POST_SPONSORS", reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage Sponsors.")
         except DjangoValidationError as exc:
             return self.error(exc)
         return Response(_serialize(sponsor, request.user, request), status=status.HTTP_201_CREATED)
@@ -121,7 +139,7 @@ class SponsorDetailView(SponsorBaseView):
 
     def patch(self, request, pk):
         if not can_manage(request.user):
-            return Response({"detail": "You do not have permission to manage Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_PATCH_SPONSOR", sponsor_id=pk, reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage Sponsors.")
         current = self.get_object(pk)
         serializer = SponsorUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -139,7 +157,7 @@ class SponsorDetailView(SponsorBaseView):
         except Sponsor.DoesNotExist:
             raise Http404
         except PermissionDenied:
-            return Response({"detail": "You do not have permission to manage Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_PATCH_SPONSOR", sponsor_id=pk, reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage Sponsors.")
         except DjangoValidationError as exc:
             if "expected_revision" in getattr(exc, "message_dict", {}):
                 return Response(exc.message_dict, status=status.HTTP_409_CONFLICT)
@@ -150,7 +168,7 @@ class SponsorDetailView(SponsorBaseView):
 class SponsorLifecycleView(SponsorBaseView):
     def post(self, request, pk):
         if not can_archive(request.user):
-            return Response({"detail": "Only CRM administrators may archive or restore Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_POST_SPONSOR_LIFECYCLE", sponsor_id=pk, reason_code="CRM_ADMIN_REQUIRED", detail="Only CRM administrators may archive or restore Sponsors.")
         serializer = SponsorLifecycleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -159,7 +177,7 @@ class SponsorLifecycleView(SponsorBaseView):
         except Sponsor.DoesNotExist:
             raise Http404
         except PermissionDenied:
-            return Response({"detail": "Only CRM administrators may archive or restore Sponsors."}, status=status.HTTP_403_FORBIDDEN)
+            return self.deny(operation="API_POST_SPONSOR_LIFECYCLE", sponsor_id=pk, reason_code="CRM_ADMIN_REQUIRED", detail="Only CRM administrators may archive or restore Sponsors.")
         except DjangoValidationError as exc:
             if "expected_revision" in getattr(exc, "message_dict", {}):
                 return Response(exc.message_dict, status=status.HTTP_409_CONFLICT)

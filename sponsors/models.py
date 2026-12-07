@@ -66,6 +66,7 @@ class Sponsor(models.Model):
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
     organization_name = models.CharField(max_length=255, blank=True)
+    website_url = models.URLField(max_length=500, blank=True)
     description = models.TextField(blank=True)
     industry = models.CharField(max_length=150, blank=True)
     location = models.CharField(max_length=255, blank=True)

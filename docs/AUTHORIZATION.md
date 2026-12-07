@@ -851,3 +851,15 @@ and reads use `EVENTS_READ`. Speaker photographs use `EVENTS_EDIT` for mutation,
 revision boundary. Runtime authorization and executed regression coverage remain
 **Unverified** until final hardening. No public, Mobile or Community Speaker
 endpoint is introduced.
+
+## Sponsor profile API authorization and denial handling
+
+Sponsor profile endpoints use CRM session authentication and active CRM role
+admission. CRM Admin and Manager may manage profiles; CRM Viewer is read-only
+and receives privacy-safe projections. Archive and restoration are Admin-only.
+Sponsor authorization denials are recorded with the existing append-only audit
+service using safe operation and reason codes, hashed resource references and
+no request payload or restricted field values. Denial auditing is duplicate
+guarded and cannot convert a denied operation into an authorized one. Sponsor
+directory, detail, mutation, duplicate-review and activity responses enforce
+`Cache-Control: private, no-store`.

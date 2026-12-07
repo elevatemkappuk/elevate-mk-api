@@ -8,6 +8,7 @@ class SponsorWriteSerializer(serializers.Serializer):
     first_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
     last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
     organization_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    website_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
     description = serializers.CharField(required=False, allow_blank=True)
     industry = serializers.CharField(max_length=150, required=False, allow_blank=True)
     location = serializers.CharField(max_length=255, required=False, allow_blank=True)
@@ -72,7 +73,7 @@ class SponsorRepresentationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Sponsor
         fields = ["id", "sponsor_type", "display_name", "first_name", "last_name", "organization_name",
-                  "description", "industry", "location", "individual_email", "individual_phone",
+                  "description", "industry", "location", "website_url", "individual_email", "individual_phone",
                   "organization_contact_email", "organization_contact_phone", "organization_representative_name",
                   "organization_representative_job_title", "organization_representative_email",
                   "organization_representative_phone", "is_archived", "revision", "created_at", "updated_at",

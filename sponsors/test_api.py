@@ -1,4 +1,5 @@
 from django.test import TestCase
+from unittest.mock import patch
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -27,6 +28,40 @@ class SponsorAPITests(TestCase):
         self.assertEqual(response.data["revision"], 1)
         self.assertTrue(AuditEvent.objects.filter(entity_type="Sponsor", entity_id=str(response.data["id"])).exists())
 
+    def test_sensitive_sponsor_responses_are_private_and_not_cached(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Header Org")
+        self.client.force_authenticate(self.admin)
+        responses = [
+            self.client.get(self.url),
+            self.client.get(f"{self.url}{sponsor.pk}/"),
+            self.client.get(f"{self.url}{sponsor.pk}/activity/"),
+            self.client.post(self.url, {"sponsor_type": "ORGANIZATION", "organization_name": "Header New"}, format="json"),
+        ]
+        for response in responses:
+            self.assertEqual(response["Cache-Control"], "private, no-store")
+            self.assertEqual(response["Pragma"], "no-cache")
+
+    def test_denied_mutation_is_audited_once_with_safe_metadata(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Protected Org")
+        self.client.force_authenticate(self.viewer)
+        before = AuditEvent.objects.filter(entity_type="SponsorAuthorization").count()
+        response = self.client.patch(f"{self.url}{sponsor.pk}/", {"organization_name": "Changed", "expected_revision": 1}, format="json")
+        self.assertEqual(response.status_code, 403)
+        denied = AuditEvent.objects.filter(entity_type="SponsorAuthorization").order_by("-id").first()
+        self.assertEqual(AuditEvent.objects.filter(entity_type="SponsorAuthorization").count(), before + 1)
+        self.assertEqual(denied.metadata["outcome"], "DENIED")
+        self.assertEqual(denied.metadata["reason_code"], "SPONSOR_MANAGEMENT_REQUIRED")
+        self.assertNotIn("Changed", str(denied.metadata))
+        self.assertNotIn("organization_name", str(denied.metadata))
+        self.assertEqual(Sponsor.objects.get(pk=sponsor.pk).organization_name, "Protected Org")
+
+    @patch("sponsors.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_audit_failure_does_not_grant_denied_access(self, _record_audit):
+        self.client.force_authenticate(self.viewer)
+        response = self.client.post(self.url, {"sponsor_type": "ORGANIZATION", "organization_name": "Denied Org"}, format="json")
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Sponsor.objects.filter(organization_name="Denied Org").exists())
+
     def test_viewer_receives_safe_projection_and_cannot_mutate(self):
         sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Open Org", organization_contact_email="contact@org.example", organization_representative_name="Private Representative", organization_representative_email="private@org.example")
         self.client.force_authenticate(self.viewer)
@@ -46,6 +81,13 @@ class SponsorAPITests(TestCase):
         self.assertEqual(response.data["code"], "DUPLICATE_REVIEW_REQUIRED")
         response = self.client.post(self.url, {**payload, "confirm_distinct": True, "duplicate_confirmation": response.data["confirmation_token"]}, format="json")
         self.assertEqual(response.status_code, 201)
+
+    def test_organization_website_domain_is_duplicate_signal(self):
+        Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Existing Org", website_url="https://www.example.org/about")
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {"sponsor_type": "ORGANIZATION", "organization_name": "Different Name", "website_url": "https://example.org/new"}, format="json")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("website_domain", response.data["candidates"][0]["match_basis"])
 
     def test_revision_conflict_and_archive_blocker(self):
         sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Blocked Sponsor")

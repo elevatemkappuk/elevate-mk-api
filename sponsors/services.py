@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+from urllib.parse import urlsplit
 
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -16,6 +17,35 @@ from staff_access.permissions import get_active_staff_role_codes_for_user
 
 logger = logging.getLogger(__name__)
 DUPLICATE_SALT = "sponsors.duplicate-confirmation"
+
+
+def record_sponsor_denial(*, request, operation, sponsor_id=None, reason_code="CAPABILITY_REQUIRED"):
+    """Persist a privacy-safe denial outside the denied mutation transaction."""
+    if getattr(request, "_sponsor_denial_audited", False):
+        return
+    actor = getattr(request, "user", None)
+    if not getattr(actor, "is_authenticated", False):
+        return
+    setattr(request, "_sponsor_denial_audited", True)
+    safe_id = None if sponsor_id in (None, "") else hashlib.sha256(f"sponsor:{sponsor_id}".encode()).hexdigest()[:24]
+    try:
+        record_audit_event(
+            action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+            actor_user=actor,
+            entity_type="SponsorAuthorization",
+            entity_id=safe_id,
+            metadata={
+                "event_type": "SPONSOR_AUTHORIZATION_DENIED",
+                "operation": operation,
+                "outcome": "DENIED",
+                "reason_code": reason_code,
+            },
+            audit_domain=AuditEvent.Domain.OPERATIONAL,
+            request_id=getattr(request, "request_id", None),
+        )
+    except Exception:
+        # A denial must never become an authorization grant when audit storage is unavailable.
+        logger.exception("Unable to persist Sponsor authorization-denial audit event.")
 
 
 def is_crm_user(user):
@@ -42,12 +72,18 @@ def _phone(value):
     return re.sub(r"[^0-9+]", "", str(value or ""))
 
 
+def _domain(value):
+    parsed = urlsplit(str(value or "").strip().casefold())
+    return (parsed.hostname or "").removeprefix("www.")
+
+
 def duplicate_payload(values):
     return {
         "sponsor_type": values.get("sponsor_type"),
         "first_name": _norm(values.get("first_name")),
         "last_name": _norm(values.get("last_name")),
         "organization_name": _norm(values.get("organization_name")),
+        "website_domain": _domain(values.get("website_url")),
         "individual_email": _norm(values.get("individual_email")),
         "individual_phone": _phone(values.get("individual_phone")),
         "organization_contact_email": _norm(values.get("organization_contact_email")),
@@ -64,6 +100,8 @@ def find_duplicate_candidates(values, *, exclude_id=None):
         bases = []
         if payload["sponsor_type"] == SponsorType.ORGANIZATION and payload["organization_name"] and _norm(sponsor.organization_name) == payload["organization_name"]:
             bases.append("organization_name")
+        if payload["sponsor_type"] == SponsorType.ORGANIZATION and payload["website_domain"] and _domain(sponsor.website_url) == payload["website_domain"]:
+            bases.append("website_domain")
         if payload["sponsor_type"] == SponsorType.INDIVIDUAL:
             if payload["first_name"] and payload["last_name"] and _norm(sponsor.first_name) == payload["first_name"] and _norm(sponsor.last_name) == payload["last_name"]:
                 bases.append("name")
@@ -152,6 +190,7 @@ def update_sponsor(*, sponsor, actor, expected_revision, request=None, confirm_d
     duplicate_values = {field: getattr(locked, field) for field in (
         "sponsor_type", "first_name", "last_name", "organization_name", "individual_email",
         "individual_phone", "organization_contact_email",
+        "website_url",
     )}
     duplicate_values.update(values)
     matches, _token = find_duplicate_candidates(duplicate_values, exclude_id=locked.pk)

@@ -15,7 +15,15 @@ CRM Admin and CRM Manager may read and mutate profiles; CRM Viewer receives a re
 
 Sponsor classification is derived from arrangement state and dates and is not persisted. No Person linkage, membership creation, marketing synchronization or mobile credential access is introduced.
 
-The Phase 1 model does not contain an organization website/domain field. Organization website-domain duplicate matching therefore remains a documented contract gap until that field is separately authorized; organization name and available organization contact email matching are enforced now. No speculative schema field was added in Phase 2.
+Phase 2.1 adds the approved `website_url` profile field and normalizes its hostname (including the common `www.` variant) for organization duplicate detection. The field is included in the authorized CRM profile projection and remains independent of Person identity.
+
+## Phase 2 security remediation
+
+`SPONSOR-API-001` was remediated by applying a centralized Sponsor API response policy: sensitive directory, detail, mutation, duplicate-review and activity responses set `Cache-Control: private, no-store`, `Pragma: no-cache` and `Expires: 0`.
+
+`SPONSOR-API-002` was remediated with privacy-safe authorization-denial audit events. Authenticated admission, management and lifecycle denials record a hashed Sponsor reference where available, safe operation and reason codes, actor and outcome. Request payloads and restricted values are excluded. Denial auditing is guarded against duplicate records, and audit failures cannot turn a denied request into an authorized mutation.
+
+Both remediations were verified by the Sponsor PostgreSQL regression suite and independent read-only OWASP review.
 
 ## Models and relationships
 
