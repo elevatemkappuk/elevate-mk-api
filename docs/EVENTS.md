@@ -7,17 +7,174 @@ runtime-unverified until the operational migration and runtime gates are complet
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
-The final supplied API and CRM suites passed **1,735/1,735** and **795/795**.
-Earlier
-section-specific statements that tests were unexecuted are historical snapshots;
-they do not override the final suite result. Operational migrations, live runtime
-authorization, browser/UAT, storage CORS and deployment remain separate
-unverified gates.
+The H7 supplied final-hardening API and CRM suites passed **1,812/1,812** and
+**885/885** respectively, with zero failures, errors, or skipped tests. These
+counts are supplied acceptance evidence and were not rerun during the
+documentation-only H7 reconciliation. Earlier counts remain historical. The H7
+baseline is the current supplied aggregate evidence for the H5 API and H6 CRM
+source scope; focused per-stage counts are not separately reported. Operational
+migrations, live runtime authorization, browser/UAT, storage CORS and deployment
+remain separate unverified gates.
 
+The current committed source references are API `7d1c813` and CRM `8988092`.
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
+
+## Speaker Management V1 Phase 1 foundation
+
+**Implemented / source-inspected; tests and migration application are deferred to
+final Events Foundation hardening.** This phase adds an Events-owned `Speaker`
+record and independent `SpeakerSkill` through model. Speaker records are not
+linked to `Person`, `Membership`, or `ProfessionalProfile`; nullable `User`
+relations are limited to staff attribution. The only catalogue relation is the
+protected `professional_profiles.Industry` foreign key, and expertise uses
+`skills.Skill` through `SpeakerSkill`.
+
+The domain service supports validated profile creation/update, archive/restore,
+monotonic `revision` checks, and direct `privacy_restricted` state. Mutations
+lock the Speaker row, revalidate current lifecycle and catalogue state, and
+write audit events in the same transaction. Archived profiles cannot be edited
+until restored, and restoration does not remove privacy restriction. Privacy
+changes require the narrowly scoped `SPEAKER_PRIVACY_MANAGE` capability and a
+non-empty normalized justification; the privacy-domain audit stores the
+readable justification in protected metadata plus a digest, with the existing
+`PRIVACY_AUDIT` retention class. Ordinary operational activity does not expose
+this field. The capability is registered without a role default and is not
+activated for any role by this phase. All existing-record mutations require a
+matching revision and recheck capability after locking; no-op updates do not
+increment revision or create profile-update audit events.
+
+## Speaker Management V1 Phase 2 API
+
+**Implemented / source-inspected; API tests remain unexecuted.** Staff CRM
+Speaker APIs are available under `/api/v1/speakers/` and use CRM session
+authentication plus active operational staff access. Reads require
+`EVENTS_READ`; creation uses `EVENTS_CREATE`; profile updates use `EVENTS_EDIT`;
+archive and restore use `EVENTS_ARCHIVE` and `EVENTS_RESTORE`; privacy actions
+use `SPEAKER_PRIVACY_MANAGE`; protected privacy history uses
+`PRIVACY_AUDIT_READ`.
+
+The implemented routes are:
+
+- `GET`/`POST` `/api/v1/speakers/`
+- `GET`/`PATCH` `/api/v1/speakers/{id}/`
+- `POST` `/api/v1/speakers/{id}/lifecycle/` with `archive` or `restore`
+- `POST` `/api/v1/speakers/{id}/privacy/restrict/`
+- `POST` `/api/v1/speakers/{id}/privacy/restore/`
+- `GET` `/api/v1/speakers/{id}/activity/`
+- `GET` `/api/v1/speakers/{id}/privacy/activity/`
+
+The directory defaults to active records and supports `q`, `lifecycle`,
+`privacy`, `industry`, `skill`, `ordering`, `page`, and `page_size`. Ordering is
+deterministic and skill joins are distinct before pagination. Responses are
+explicit allowlists and exclude protected justifications, digests, storage
+keys, assignments, and internal authorization metadata. Phase 4 adds only the
+safe photograph projection described below.
+
+Creation performs backend-authoritative exact normalized name and exact
+normalized LinkedIn duplicate review across active and archived Speakers. A
+possible duplicate returns `409 DUPLICATE_REVIEW_REQUIRED` with safe candidate
+summaries and a short-lived signed confirmation token. Explicit confirmation is
+revalidated inside the service transaction and audited; no merge or People
+record is created.
+
+All writes delegate to `events.speaker_services`; serializers reject unknown or
+protected fields. Revision checks, lock-time authorization, privacy
+justification requirements, transactional audit behavior, and no-op update
+behavior remain service-owned. Ordinary activity is operational-only and
+redacted. Protected privacy history is filtered by the Phase 1B privacy-audit
+policy and scoped to the requested Speaker, including the protected readable
+justification only for users with `PRIVACY_AUDIT_READ`.
+
+No Event/Event Series assignment, public/mobile/community, or CRM frontend
+functionality is implemented in Phase 2. The two deferred media findings remain tracked as
+`EVENTS-MEDIA-001` and `EVENTS-MEDIA-002` and are not remediated here.
+
+## Speaker Management V1 Phase 3 assignments
+
+**Implemented / source-inspected; automated tests and migration application remain
+deferred to final Events Foundation hardening.** Phase 3 adds independent
+`EventSpeaker` and `EventSeriesSpeaker` assignment models. Each assignment has
+one backend-authoritative `SpeakerAssignmentRole`, a monotonic assignment
+revision, creation/update attribution, and soft-removal metadata. Database
+uniqueness is enforced for each parent/Speaker pair regardless of removal state;
+reinstatement reuses the original row.
+
+Assignment writes are service-owned and use the lock order parent resource,
+Speaker, then assignment. Event assignment management reuses `EVENTS_EDIT`;
+Event Series assignment management reuses `EVENTS_SERIES_MANAGE`; reads require
+`EVENTS_READ`. New assignments and reinstatements reject archived or
+privacy-restricted Speakers. Role changes, removal, and reinstatement require
+the assignment revision. No-op role changes do not increment revision or write
+an audit event.
+
+The shared role order is Keynote Speaker, Host, MC, Guest Speaker, Speaker,
+Moderator, Panellist, Workshop Leader, Facilitator, Interviewer, and
+Interviewee. Within a role, API line-ups order by case-insensitive surname,
+case-insensitive first name, and stable Speaker/assignment identifiers.
+Event and Event Series assignments do not inherit or propagate to one another.
+
+The assignment APIs are:
+
+- `GET`/`POST` `/api/v1/events/{id}/speakers/`
+- `GET`/`PATCH`/`DELETE` `/api/v1/events/{id}/speakers/{assignment_id}/`
+- `POST` `/api/v1/events/{id}/speakers/{assignment_id}/reinstate/`
+- equivalent `/api/v1/event-series/{id}/speakers/` routes
+- `GET` `/api/v1/speakers/{id}/assignments/`
+
+Speaker assignment history preserves the existing safe assignment fields and
+additively includes Event `end_at`, `timezone`, and `publication_status` values
+alongside the existing `start_at` and lifecycle `status`. Event Series rows
+retain their lifecycle status and timezone but expose `end_at` and
+`publication_status` as null; Series status is not derived from Event dates.
+
+POST accepts an existing `speaker_id` or an inline reusable Speaker profile.
+Inline creation reuses signed duplicate-review confirmation and runs Speaker
+creation, assignment creation, and mandatory audit writes in one transaction.
+Assignment history and parent/Speaker activity projections use explicit safe
+allowlists. The Speaker directory supports `event` and `event_series` filters
+and active assignment counts without duplicate rows.
+
+Speaker archive responses include safe warnings for active assignments on
+upcoming Events and active Event Series. Archiving never removes assignments,
+unpublishes parents, or changes privacy state. Photograph management,
+frontend/public/mobile/community integration, programme/session models,
+invitations, bookings, and attendance remain outside Phase 3.
+
+## Speaker Management V1 Phase 4 photographs
+
+**Implemented / source-inspected; automated tests, migration application, storage
+runtime, and deployed browser delivery remain unverified.** `SpeakerPhoto` is a
+dedicated one-to-one Events model with a protected Speaker owner, opaque storage
+namespace/key, image metadata, independent photo revision, and staff attribution.
+The additive migration is `events.0014_speaker_photo`; it has not been applied.
+
+Photograph upload/replacement/removal is service-owned and uses `EVENTS_EDIT`.
+Each mutation locks the Speaker first and the existing photo second, rechecks the
+capability, requires the current Speaker `expected_revision`, rejects archived
+Speakers, increments the Speaker revision, and writes a mandatory operational audit
+event. New assets are deleted on transaction failure; the previous replacement asset
+is deleted only after commit. Removal deletes the association while retaining the
+Speaker and all assignments. Privacy restriction does not create a public delivery
+path; authorized staff `EVENTS_READ` access remains server-side and archived photos
+are retained.
+
+The staff routes are:
+
+- `POST`/`DELETE` `/api/v1/speakers/{id}/photo/` (multipart upload/replacement or
+  removal; removal supplies `expected_revision`)
+- `GET` `/api/v1/speakers/{id}/photo/preview/` (authenticated native-image API stream)
+- `GET` `/api/v1/speakers/{id}/photo/access/` (revocation-aware API-stream
+  descriptor for the same protected image route; no direct S3 browser fetch)
+
+Ordinary Speaker directory/detail responses contain only safe photo metadata and a
+relative preview route; they never expose storage keys, photograph bytes, or signed
+URLs. Preview responses use `private, no-store` and `no-referrer`. Exact-origin
+credentialed CORS and deployed cookie/storage behavior remain deployment acceptance
+gates under `docs/MEDIA_DELIVERY.md` and `docs/DEPLOYMENT.md`. No frontend or
+consumer-facing Speaker photograph API was added.
 
 ## Venue and location foundation
 
@@ -60,7 +217,8 @@ source.
 ### Venue catalogue foundation
 
 **Implemented / applied and verified on the authorized local development database;
-the final supplied API suite passed 1,735/1,735.** Operational migration and
+the historical H1-H4 supplied API suite passed 1,735/1,735.** The current H7
+supplied baseline is 1,812/1,812. Operational migration and
 runtime verification remain separate acceptance gates.
 The Events bounded context now contains protected `FacilityCategory` and
 `LayoutType` catalogues. Facility definitions use normalized backend-owned
@@ -177,8 +335,9 @@ uses CRM session authentication with capability checks on every request.
 
 ## Event and EventSeries location integration
 
-**Implemented / source-inspected; final supplied API and CRM suites passed
-1,735/1,735 and 795/795.** Runtime authorization, browser/UAT, operational
+**Implemented / source-inspected; historical H1-H4 supplied API and CRM suites
+passed 1,735/1,735 and 795/795; current H7 supplied baseline is 1,812/1,812
+and 885/885.** Runtime authorization, browser/UAT, operational
 migration and deployment verification remain unverified. Event and EventSeries
 accept the four approved location sources through the existing JSON persistence
 fields. Reusable Venue and optional Space assignments are validated and locked
@@ -418,7 +577,11 @@ Archive is an overlay and does not rewrite lifecycle or publication state.
 Publication scheduling uses an idempotency key, bounded processing, and up to
 three attempts through `process_event_publication_schedules`; the command must
 be invoked by the existing operational scheduler. Schedule execution and
-recovery are implemented in source but remain untested at runtime.
+recovery are implemented in source but remain untested at runtime. Lifecycle,
+scheduling, postponement and worker paths acquire the Event lock before
+publication-schedule locks; cancellation follows the same order so concurrent
+schedule cancellation cannot introduce the previously identified inverse lock
+ordering.
 
 Recurrence rules are JSON objects with `frequency` (`WEEKLY`, `MONTHLY`, or
 `ANNUALLY`) and a positive `interval`. Finite series use `generation_until`;
@@ -804,7 +967,7 @@ and remain subject to the normal migration approval gate.
 
 The last committed API source reference is `47eb1ea`; the current working tree
 contains additional API and test-source changes beyond that commit. Final
-supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
+historical supplied validation passed **1,735/1,735 API tests**, with TypeScript, build and
 diff validation also passing for the reviewed changes. Operational migration,
 live runtime, browser, and deployment verification are not established by those
 results and remain unverified.
@@ -866,3 +1029,26 @@ controlled preview/apply refresh, atomic bulk refresh, future-series updates,
 recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
 never client-writable; response projection remains capability-aware and legacy
 free-text records remain readable through compatibility readers.
+
+## Postponement and rescheduling
+
+`POST /api/v1/events/{id}/postpone/` is an authenticated `EVENTS_CANCEL`
+operation from `SCHEDULED` only and requires a non-empty staff reason. It
+preserves the Event record, schedule, publication state, assignments and
+content. Pending automatic `PUBLISH` schedules are cancelled atomically;
+pending `UNPUBLISH` schedules are preserved. The reason and automatic schedule
+actions are recorded in the staff-only Event activity projection.
+
+`POST /api/v1/events/{id}/reschedule/` requires both `EVENTS_EDIT` and
+`EVENTS_CANCEL`, accepts a future replacement `start_at`, optional `end_at`,
+an IANA `timezone`, and a mandatory reason, and is valid from `POSTPONED` only.
+It returns the Event to `SCHEDULED`, preserves publication state and does not
+reinstate cancelled publication schedules. Venue and Space activity and
+location validation are rechecked inside the transaction.
+
+Ordinary Event updates reject scheduling-field changes while an Event is
+postponed; callers must use the reschedule workflow. Event revision tokens and
+stale-form conflict responses remain deferred to final Events Foundation
+hardening, so row locking and state revalidation are the current concurrency
+controls. Date-based venue/space availability and booking conflict management
+remain Future Enhancements.

@@ -1,4 +1,17 @@
 # Elevate MK Database
+
+## H7 current-source reconciliation
+
+The current Events schema includes Event and Event Series lifecycle,
+publication/scheduling, venue and VenueSpace references with server-owned
+historical snapshots, protected EventMedia, Speaker, SpeakerSkill,
+EventSpeaker and EventSeriesSpeaker relationships, audit projections and the
+catalogue foundations documented below. Historical snapshots are not rewritten
+when reusable Venues change. Soft removal preserves historical identity and
+auditability; protected media cleanup and shared-reference safeguards remain
+service-owned. The database document records source/schema history separately
+from operational migration status and does not claim that a live operational
+database was migrated by H7.
 Status: Living Documentation
 Last Updated: 2026-12-05
 
@@ -1835,3 +1848,42 @@ without provider data or protected location values.
 ## Events V1 photograph database impact
 
 The unexecuted additive photograph migration adds opaque per-Venue and per-Space photo namespaces; photo caption, file size, width, height, and updated-by metadata; and active-gallery ordering constraints for `VenuePhoto` and `VenueSpacePhoto`. Existing namespace values are generated per row before the fields become non-null and unique. Existing IDs, parent relationships, timestamps, snapshots, and provenance are preserved. Active non-cover gallery rows are deterministically normalized by owner. Reverse migration is schema-only for the added fields and constraints; it does not restore pre-normalization order or remove storage objects. No operational database was accessed and no migration was executed.
+
+## Events V1 Speaker foundation
+
+The additive `events.0012_speaker_foundation` migration defines the independent
+Events-owned `Speaker` record and `SpeakerSkill` through model. Speaker stores
+required name fields, optional professional profile fields, protected Industry
+and Skill catalogue relations, archive/privacy state, responsible staff
+references, timestamps, and a monotonic revision. It has no Person identity,
+Membership, or ProfessionalProfile relation; User relations are limited to
+nullable staff attribution fields. The migration has not been
+applied; no operational database was accessed.
+
+Phase 2 adds no model or migration changes. The API uses the existing Speaker
+indexes and `SpeakerSkill` relation, applies `distinct()` for skill-filtered
+directory queries, and keeps duplicate review as a signed service-level
+confirmation rather than a uniqueness constraint. Operational migration,
+database locking behavior, and endpoint runtime evidence remain deferred to
+final hardening.
+
+## Events V1 Speaker assignment database impact
+
+Migration `events.0013_eventseriesspeaker_eventspeaker` adds independent
+`EventSpeaker` and `EventSeriesSpeaker` records. Each uses protected parent and
+Speaker foreign keys, a controlled `SpeakerAssignmentRole`, soft-removal
+metadata, actor attribution, a monotonic revision and timestamps. A database
+uniqueness constraint preserves one assignment identity per parent/Speaker pair,
+including removed rows; active/history indexes support parent and Speaker
+queries. Reinstatement reuses the existing row rather than creating a duplicate.
+Event and Event Series assignments do not inherit or propagate to one another.
+The migration is source-present but operational application and runtime locking
+evidence remain unverified.
+
+## Events V1 Speaker photograph database impact
+
+The additive `events.0014_speaker_photo` migration creates `SpeakerPhoto` with a
+database-enforced one-to-one `PROTECT` ownership relation to `Speaker`, unique
+opaque storage namespace and storage key, image metadata, independent photo
+revision, attribution, and timestamps. Zero or one photo is valid for each
+Speaker. The migration has not been applied; no operational database was accessed.

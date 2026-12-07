@@ -181,11 +181,22 @@ remain subject to their separate approvals.
 
 ### Final current-source validation reconciliation
 
-The final supplied API validation passed **1,735/1,735 tests**. TypeScript,
+The H7 supplied final-hardening evidence records the current API validation as
+**1,812 passed, 0 failed, 0 errors, 0 skipped**. This is stakeholder-supplied
+acceptance evidence for the current source scope; it was not rerun during the
+documentation-only H7 reconciliation. TypeScript,
 build, and diff validation also passed for the reviewed changes. This establishes
 successful supplied validation for the recorded source scope; it does not verify
 operational migration application, live runtime authorization, browser behavior,
 or deployment.
+
+The earlier **1,735/1,735** result remains historical evidence for its tested
+source scope and is not the current baseline.
+
+The supplied cross-repository total is **2,697 passed** (API 1,812 plus CRM
+885), with zero reported failures, errors, or skips. This aggregate is a
+reporting summary, not a replacement for repository-specific commands or CI
+evidence.
 
 The earlier 1,721-test result with 1 failure and 4 errors is retained in the
 Events evidence record as superseded historical evidence.

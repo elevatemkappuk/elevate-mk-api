@@ -1,11 +1,35 @@
 from django.urls import path
 
-from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagActivityView, EventTagDetailView, EventTagImpactView, EventTagLifecycleView, EventTagView, EventTaxonomyActivityView, EventTaxonomyDetailView, EventTaxonomyImpactView, EventTaxonomyLifecycleView, EventTaxonomyView, EventTransitionView, EventLocationNavigationView, EventLocationFreshnessView, EventLocationRefreshView, EventSeriesLocationNavigationView, EventSeriesLocationFreshnessView, EventSeriesLocationRefreshView, EventSeriesRecoveryView, LocationBulkRefreshView
+from events.views import EventActivityView, EventDeleteView, EventDetailView, EventListCreateView, EventMediaAccessView, EventMediaDetailView, EventMediaListCreateView, EventMediaPreviewView, EventPublicationScheduleCancelView, EventPublicationScheduleView, EventRecurrenceGenerateView, EventRecurrencePreviewView, EventSeriesActivityView, EventSeriesDetailView, EventSeriesFutureUpdateView, EventSeriesListCreateView, EventSeriesMediaAccessView, EventSeriesMediaDetailView, EventSeriesMediaListCreateView, EventSeriesMediaPreviewView, EventTagActivityView, EventTagDetailView, EventTagImpactView, EventTagLifecycleView, EventTagView, EventTaxonomyActivityView, EventTaxonomyDetailView, EventTaxonomyImpactView, EventTaxonomyLifecycleView, EventTaxonomyView, EventTransitionView, EventRescheduleView, EventLocationNavigationView, EventLocationFreshnessView, EventLocationRefreshView, EventSeriesLocationNavigationView, EventSeriesLocationFreshnessView, EventSeriesLocationRefreshView, EventSeriesRecoveryView, LocationBulkRefreshView
 from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionView, VenueActivityView, VenueAssociationsView, VenueContactDetailView, VenueContactView, VenueDependenciesView, VenueDetailView, VenueDirectoryView, VenueDuplicateView, VenueFacilityDetailView, VenueFacilityView, VenueLayoutDetailView, VenueLayoutView, VenueLifecycleView, VenueRateDetailView, VenueRateView, VenueSpaceActivityView, VenueSpaceDependenciesView, VenueSpaceDetailView, VenueSpaceFacilityDetailView, VenueSpaceFacilityView, VenueSpaceLayoutDetailView, VenueSpaceLayoutView, VenueSpaceLifecycleView, VenueSpaceListCreateView, VenueSpaceRateDetailView, VenueSpaceRateView
 from events.catalogue_views import CatalogueActivityView, CatalogueImpactView, CatalogueLifecycleView, FacilityBulkAssignmentView, FacilityBulkImpactView, FacilityCategoryCatalogueDetailView, FacilityCategoryCatalogueView, FacilityCategoryReorderView, FacilityDefinitionCatalogueDetailView, FacilityDefinitionCatalogueView, LayoutTypeCatalogueDetailView, LayoutTypeCatalogueView, LayoutTypeReorderView, SpaceFacilityBulkAssignmentView, SpaceFacilityBulkImpactView
 from events.photo_views import VenuePhotoAccessView, VenuePhotoDetailView, VenuePhotoListCreateView, VenuePhotoPreviewView, VenuePhotoReorderView, VenueSpacePhotoAccessView, VenueSpacePhotoDetailView, VenueSpacePhotoListCreateView, VenueSpacePhotoPreviewView, VenueSpacePhotoReorderView
+from events.speaker_views import SpeakerActivityView, SpeakerDetailView, SpeakerDirectoryView, SpeakerLifecycleView, SpeakerPrivacyActivityView, SpeakerPrivacyView
+from events.speaker_photo_views import SpeakerPhotoAccessView, SpeakerPhotoPreviewView, SpeakerPhotoView
+from events.assignment_views import (
+    EventSeriesSpeakerAssignmentDetailView, EventSeriesSpeakerAssignmentListView,
+    EventSeriesSpeakerAssignmentReinstateView, EventSpeakerAssignmentDetailView,
+    EventSpeakerAssignmentListView, EventSpeakerAssignmentReinstateView,
+    SpeakerAssignmentHistoryView,
+)
 
 urlpatterns = [
+    path("events/<int:parent_id>/speakers/", EventSpeakerAssignmentListView.as_view(), name="event-speaker-assignment-list"),
+    path("events/<int:parent_id>/speakers/<int:assignment_id>/reinstate/", EventSpeakerAssignmentReinstateView.as_view(), name="event-speaker-assignment-reinstate"),
+    path("events/<int:parent_id>/speakers/<int:assignment_id>/", EventSpeakerAssignmentDetailView.as_view(), name="event-speaker-assignment-detail"),
+    path("event-series/<int:parent_id>/speakers/", EventSeriesSpeakerAssignmentListView.as_view(), name="event-series-speaker-assignment-list"),
+    path("event-series/<int:parent_id>/speakers/<int:assignment_id>/reinstate/", EventSeriesSpeakerAssignmentReinstateView.as_view(), name="event-series-speaker-assignment-reinstate"),
+    path("event-series/<int:parent_id>/speakers/<int:assignment_id>/", EventSeriesSpeakerAssignmentDetailView.as_view(), name="event-series-speaker-assignment-detail"),
+    path("speakers/", SpeakerDirectoryView.as_view(), name="speaker-list-create"),
+    path("speakers/<int:pk>/", SpeakerDetailView.as_view(), name="speaker-detail"),
+    path("speakers/<int:pk>/assignments/", SpeakerAssignmentHistoryView.as_view(), name="speaker-assignment-history"),
+    path("speakers/<int:pk>/lifecycle/", SpeakerLifecycleView.as_view(), name="speaker-lifecycle"),
+    path("speakers/<int:pk>/privacy/activity/", SpeakerPrivacyActivityView.as_view(), name="speaker-privacy-activity"),
+    path("speakers/<int:pk>/privacy/<str:action>/", SpeakerPrivacyView.as_view(), name="speaker-privacy"),
+    path("speakers/<int:pk>/activity/", SpeakerActivityView.as_view(), name="speaker-activity"),
+    path("speakers/<int:pk>/photo/", SpeakerPhotoView.as_view(), name="speaker-photo"),
+    path("speakers/<int:pk>/photo/access/", SpeakerPhotoAccessView.as_view(), name="speaker-photo-access"),
+    path("speakers/<int:pk>/photo/preview/", SpeakerPhotoPreviewView.as_view(), name="speaker-photo-preview"),
     path("events/", EventListCreateView.as_view(), name="event-list-create"),
     path("events/<int:pk>/", EventDetailView.as_view(), name="event-detail"),
     path("events/<int:pk>/location/navigation/", EventLocationNavigationView.as_view(), name="event-location-navigation"),
@@ -19,6 +43,7 @@ urlpatterns = [
     path("events/<int:pk>/media/<int:media_id>/preview/", EventMediaPreviewView.as_view(), name="event-media-preview"),
     path("events/<int:pk>/media/<int:media_id>/access/", EventMediaAccessView.as_view(), name="event-media-access"),
     path("events/<int:pk>/delete/", EventDeleteView.as_view(), name="event-delete"),
+    path("events/<int:pk>/reschedule/", EventRescheduleView.as_view(), name="event-reschedule"),
     path("events/<int:pk>/<str:transition>/", EventTransitionView.as_view(), name="event-transition"),
     path("event-series/", EventSeriesListCreateView.as_view(), name="event-series-list-create"),
     path("event-series/<int:pk>/", EventSeriesDetailView.as_view(), name="event-series-detail"),

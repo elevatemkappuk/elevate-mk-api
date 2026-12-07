@@ -6,6 +6,16 @@ This document tracks approved future enhancements that are intentionally exclude
 
 An enhancement recorded here does not constitute authorization to implement it. Each enhancement requires separate requirements review, architectural assessment and explicit implementation approval.
 
+## H7 deferral reconciliation
+
+These entries remain open deferrals, not resolved findings or permanent risk
+acceptance. Their detailed sections retain the original evidence,
+severity/confidence, mitigations, future requirements, regression expectations,
+release-blocker assessment and re-evaluation conditions. H7 also preserves the
+separately tracked Event Series revision enhancement, Venue booking-conflict or
+reservation behavior, and incomplete legacy CRM shared-component adoption.
+None is implemented or silently reclassified by the documentation stage.
+
 ## Enhancement Register
 
 | ID     | Enhancement                                 | Status   | Target  |
@@ -13,6 +23,11 @@ An enhancement recorded here does not constitute authorization to implement it. 
 | FE-001 | Unified Physical Identity & Account Linking | Deferred | Post V1 |
 | FE-002 | Exceptional Account Recovery                | Deferred | Post V1 |
 | FE-003 | Django Admin Password Security Hardening    | Deferred | Post V1 |
+| EVENTS-AUDIT-001 | Protected denial-audit durability during audit persistence failure | Deferred | Final Events Foundation hardening |
+| EVENTS-MEDIA-001 | Server-authoritative media content validation | Deferred — stakeholder-approved open Medium risk | H8 explicit risk review / separately authorized remediation |
+| EVENTS-MEDIA-002 | Media concurrency and stale-update protection | Deferred — stakeholder-approved open Medium risk | H8 explicit risk review / separately authorized remediation |
+| EVENTS-MEDIA-003 | Audience-based media authorization | Deferred - stakeholder-approved open risk | Future Events media authorization phase / H8 risk review |
+| EVENTS-REVISION-001 | General Event optimistic revision protection | Deferred | Separately authorized future Events hardening |
 
 ## FE-001 — Unified Physical Identity & Account Linking
 
@@ -213,6 +228,293 @@ final security review.
 
 Deferral does not constitute security remediation or acceptance of residual
 risk for production release.
+
+---
+
+## EVENTS-MEDIA-001 — Server-authoritative media content validation
+
+### Status, severity and confidence
+
+- Status: Deferred — stakeholder-approved open risk; remediation pending.
+- Severity: Medium.
+- Confidence: High; confirmed by independent H3A OWASP source inspection.
+- Target: H8 explicit risk review and separately authorized Events hardening.
+- Deferral is not remediation or permanent risk acceptance.
+
+### Original finding and OWASP evidence
+
+The original OWASP finding is that Event and Event Series upload validation
+relies on client-declared MIME values without independently verifying file
+contents. H3A confirmed the current implementation at:
+
+- `elevate-mk-api/events/services.py:1364-1376`, where the allowlist, format
+  checks and size decisions use `uploaded_file.content_type`.
+- `elevate-mk-api/events/services.py:1449-1452`, where that value is persisted
+  as `media.mime_type`.
+- `elevate-mk-api/events/views.py:663-670`, where protected preview responses
+  use the persisted media type.
+
+Runtime exploitability, deployed browser interpretation and storage behaviour
+were not verified. The finding remains open and has not been remediated.
+
+### Current behaviour and mitigating controls
+
+Current Event/Event Series media uploads enforce an allowed declared MIME
+allowlist, media-kind compatibility and file-size limits. Event and Series
+ownership, active-cover uniqueness and creation transactions provide additional
+database and transaction controls. Protected delivery checks authentication,
+capability, parent ownership and active media state, and uses private response
+headers. Existing Speaker photograph and Venue/Space image paths independently
+parse and re-encode supported images through the existing Pillow-based
+infrastructure; those safeguards remain preserved and are not deferred here.
+
+These controls do not establish that Event/Event Series bytes match the
+declared type, reject every malformed file, or make a verified type authoritative.
+The remaining risks include content confusion, unsafe downstream handling,
+incorrect browser interpretation and resource-consumption exposure.
+
+### Stakeholder-approved deferral and future approach
+
+The stakeholder explicitly deferred implementation until H8. The future change
+must reuse the existing validated image infrastructure where appropriate and
+must:
+
+- Validate file contents server-side and persist only the verified content type.
+- Validate JPEG, PNG and WebP using the existing image validation/re-encoding
+  infrastructure.
+- Add safe MP4 and PDF content validation appropriate to their supported formats.
+- Reject malformed files, unsupported formats and declared/content mismatches.
+- Preserve JPEG, PNG, WebP, MP4 and PDF support restrictions.
+- Preserve file-size, dimension, decompression and other resource-consumption
+  safeguards.
+- Preserve compatibility with legitimate existing uploads.
+
+No migration is expected if the existing media metadata fields remain sufficient,
+but storage metadata, backfill or contract changes must be assessed before
+implementation. Separate implementation authorization is required.
+
+### Required verification and earlier reassessment
+
+H8 must include targeted security and regression tests for valid uploads,
+malformed files, MIME spoofing, content mismatch, MP4/PDF handling, size and
+resource limits, detected-type persistence and protected delivery. Reassess
+earlier if media becomes publicly or member accessible, a content-handling
+incident occurs, storage or preview behaviour changes, or new upload formats
+are introduced.
+
+---
+
+## EVENTS-MEDIA-002 — Media concurrency and stale-update protection
+
+### Status, severity and confidence
+
+- Status: Deferred — stakeholder-approved open risk; remediation pending.
+- Severity: Medium.
+- Confidence: High; confirmed by independent H3A OWASP source inspection.
+- Target: H8 explicit risk review and separately authorized Events hardening.
+- Deferral is not remediation or permanent risk acceptance.
+
+### Original finding and OWASP evidence
+
+The original OWASP finding is that ordinary Event/Event Series media mutations
+do not consistently use target-row locking or stale-revision protection. H3A
+confirmed the current implementation at:
+
+- `elevate-mk-api/events/services.py:1482-1511`, where ordinary media updates
+  operate on a passed row without an expected media revision or initial target
+  lock.
+- `elevate-mk-api/events/services.py:1580-1590`, where removal lacks target-row
+  locking and stale-state protection.
+- `elevate-mk-api/events/views.py:581-590`, where the target is first obtained
+  through an ordinary read.
+
+Runtime PostgreSQL race behaviour and storage failure behaviour were not
+verified. The finding remains open and has not been remediated.
+
+### Current behaviour and mitigating controls
+
+Media creation and selected cover/reorder operations use transactions and owner
+or sibling locking. Active-cover database constraints, parent ownership filters,
+transactionally coupled audit writes and some post-commit storage cleanup reduce
+the risk. Existing Speaker photograph and Venue/Space image mutation paths retain
+their established Speaker revision, row-locking, image validation and cleanup
+safeguards; this deferral does not weaken them.
+
+The remaining risks are stale metadata overwrites, unintended concurrent removal
+or restoration, cover-state conflicts, inconsistent database/storage state and
+cleanup of an object changed by another operation.
+
+### Stakeholder-approved deferral and future approach
+
+The stakeholder explicitly deferred implementation until H8. The future change
+must assess the shared media mutation boundary and should:
+
+- Apply consistent media-row locking for update, replacement, removal,
+  restoration and related cleanup operations.
+- Define and document a standardized lock acquisition order across parent,
+  media and related cover rows.
+- Introduce independent media revision protection where required.
+- Reject stale mutations with controlled conflict responses using existing API
+  conventions.
+- Preserve active-cover consistency under concurrent replacement/removal.
+- Use transaction-aware storage cleanup, including post-commit deletion and
+  safe handling of cleanup failures.
+- Preserve audit rollback when database or audit persistence fails.
+
+Independent media revisions would likely require a database migration, API
+expected-revision contract, CRM compatibility work and a controlled rollout.
+Those dependencies must be designed and authorized separately; no migration or
+contract change is included in this deferral.
+
+### Required verification and earlier reassessment
+
+H8 must include PostgreSQL concurrency tests for simultaneous media update,
+replacement, removal, restoration, cover replacement and reorder operations;
+stale-revision conflict tests; storage cleanup failure tests; audit rollback
+tests; and database/storage consistency checks. Reassess earlier if a stale
+mutation, unintended removal, cover inconsistency, storage cleanup incident or
+related data-integrity defect is observed.
+
+---
+
+## EVENTS-MEDIA-003 — Audience-based media authorization
+
+### Status and evidence
+
+- Status: Deferred — stakeholder-approved future backend enforcement; not
+  remediated.
+- Severity/confidence: Severity remains to be assigned during the explicit H8
+  risk review; confidence is unverified because the exact future audience
+  policy has not been approved.
+- Original audit concern: `EventMedia.access_mode` may be presented as an
+  audience boundary without a corresponding audience-specific authorization
+  decision.
+- Current implementation: `access_mode` is descriptive metadata. Existing
+  protected media access continues to use the current authenticated staff,
+  capability and parent-resource authorization rules; `access_mode` is not
+  currently an independent audience authorization boundary.
+
+### Future requirements and controls
+
+The future phase must approve a complete audience matrix before implementation,
+covering supported audiences, staff, members, public access, parent-resource
+visibility, publication and lifecycle interaction, protected delivery, signed
+URLs, cache and permission invalidation, and permission-aware API projections.
+Backend-authoritative eligibility and authorization regression tests are
+required. Existing protected delivery controls and current media visibility are
+preserved until that separate authorization is approved.
+
+The exact `access_mode` values must not be treated as a complete permission
+policy. Earlier reassessment is required if UI wording implies audience
+enforcement, a public/member-facing media workflow is introduced, or an
+access-mode mismatch exposes media outside the current protected delivery
+policy. No migration is currently required by this documentation-only
+deferral; future persistence or projection changes may require a separately
+reviewed migration.
+
+---
+
+## EVENTS-AUDIT-001 — Protected denial-audit durability during audit persistence failure
+
+### Status
+
+Deferred — remediation pending.
+
+### Severity and target
+
+- Severity: Medium.
+- Target: Final Events Foundation hardening.
+- Separate implementation authorization is required before remediation.
+
+### Finding and verified source evidence
+
+The original OWASP finding is that denial-audit evidence may not remain durable
+when audit persistence fails. The Phase 2 source review verified the following:
+
+- `elevate-mk-api/events/speaker_services.py:107-126` re-raises
+  `PermissionDenied` after attempting the denial audit.
+- `elevate-mk-api/events/speaker_views.py:34-54` uses the corresponding safe
+  helper for API admission and capability denials.
+- Unauthorized operations remain denied, no protected mutation is committed,
+  and no protected data is returned by the denial path.
+- Privacy-safe operational diagnostics are emitted without request bodies,
+  credentials, justifications, or unnecessary personal data.
+- Successful protected privacy mutations remain transactionally dependent on
+  their privacy audit write; the write and state change are handled together at
+  `elevate-mk-api/events/speaker_services.py:326-341`.
+
+The authorization decision is fail-closed, but durable denial-audit evidence is
+not guaranteed when the shared audit store is unavailable. Runtime exploitability
+has not been verified and the finding has not been remediated.
+
+### Deferral conditions
+
+- The finding was identified through read-only OWASP source inspection.
+- The user approved deferral until final Events Foundation hardening.
+- Deferral is not permanent risk acceptance.
+- The finding must be revisited before final Events Foundation acceptance.
+- Future remediation must assess the shared audit infrastructure rather than
+  introduce a Speaker-specific queue, retry system, or fallback store.
+- Future work must define durable denial handling, privacy-safe diagnostics,
+  outage behavior, and targeted denial-audit failure and successful-mutation
+  rollback tests.
+
+The corrected behavior is consistent with `docs/AUTHORIZATION.md`: anonymous
+admission denials remain denied without persistent audit records, while
+authenticated admission and capability denials remain audited. Audit failure
+does not permit the protected action.
+
+---
+
+## EVENTS-REVISION-001 -- General Event optimistic revision protection
+
+### Status
+
+Deferred -- stakeholder-approved scope amendment; not authorized for current
+hardening implementation.
+
+### Background and verified limitation
+
+The H2A Event revision architecture investigation is complete and remains an
+accepted architecture investigation. Current Event ordinary updates,
+lifecycle transitions, rescheduling and publication-worker processing use
+transactional row locking and state validation, but the Event model has no
+revision field and the API has no client-supplied `expected_revision` contract
+or Event-specific stale-write conflict response.
+
+Consequently, transactional locking reduces concurrent write races but does not
+provide general optimistic stale-form detection for every Event mutation. A
+stale authorized request may still overwrite a newer compatible Event state in
+workflows that do not otherwise reject the transition. This limitation is
+documented, not remediated, and runtime concurrency exploitability has not
+been independently verified in this documentation update.
+
+### Explicit deferral boundary
+
+The following are intentionally excluded from the current hardening scope:
+
+- Event revision fields or migrations.
+- Mandatory Event `expected_revision` request contracts.
+- Event-specific HTTP 409 revision conflicts.
+- CRM Event revision integration or compatibility rollout.
+- General Event Series revision protection.
+
+Existing Speaker, Speaker assignment and Speaker photograph revision
+protection remains in scope and must not be weakened.
+
+This deferral is not permanent risk acceptance and is not a completed
+concurrency control. Separate requirements review, architecture assessment,
+API/CRM compatibility planning, migration authorization and targeted
+concurrency validation are required before implementation.
+
+### Future implementation considerations
+
+Any separately authorized implementation should preserve current lifecycle
+integrity, transactional audit behavior, publication-worker coordination,
+Speaker assignment integrity and existing API compatibility. It should define
+the Event/Series compatibility rollout and controlled stale-write response
+before changing the contract. No new revision mechanism should be introduced
+as part of unrelated final-hardening work.
 
 ---
 

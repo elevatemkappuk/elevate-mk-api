@@ -109,6 +109,7 @@ class CapabilityFoundationTests(TestCase):
                     CapabilityDefinition.PERSON_RESTRICTED_ACCESS,
                     CapabilityDefinition.PRIVACY_AUDIT_READ,
                     CapabilityDefinition.LEGAL_HOLD_ADMIN,
+                    CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
                 },
             },
         )
@@ -180,6 +181,7 @@ class CapabilityFoundationTests(TestCase):
                     CapabilityDefinition.PERSON_RESTRICTED_ACCESS,
                     CapabilityDefinition.PRIVACY_AUDIT_READ,
                     CapabilityDefinition.LEGAL_HOLD_ADMIN,
+                    CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
                 },
             },
         )

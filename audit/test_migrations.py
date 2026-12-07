@@ -3,6 +3,7 @@ from importlib import import_module
 from django.apps import apps
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
 
 from accounts.models import User
@@ -106,6 +107,7 @@ class LegalHoldReleaseRejectionMigrationTests(TransactionTestCase):
     @classmethod
     def tearDownClass(cls):
         cls.executor.migrate(cls.executor.loader.graph.leaf_nodes())
+        call_command("migrate", interactive=False, verbosity=0)
         connection.close()
         super().tearDownClass()
 

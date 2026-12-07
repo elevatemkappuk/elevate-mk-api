@@ -19,6 +19,7 @@ PRIVACY_CAPABILITY_CODES = frozenset(CapabilityDefinition.canonical_codes())
 CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST = frozenset({
     CapabilityDefinition.STAFF_CAPABILITY_ADMIN,
     CapabilityDefinition.PRIVACY_AUDIT_READ,
+    CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
     CapabilityDefinition.LEGAL_HOLD_ADMIN,
     CapabilityDefinition.PERSON_CONTACT_READ,
     CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
