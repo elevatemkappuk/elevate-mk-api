@@ -1033,6 +1033,25 @@ class EventOperationsTests(TestCase):
         self.assertEqual(event.start_at, replacement)
         self.assertEqual(AuditEvent.objects.filter(entity_type="Event", entity_id=str(event.pk), metadata__operation="RESCHEDULED").count(), 1)
 
+    def test_publication_schedule_rejects_past_execution_time(self):
+        event = Event.objects.create(
+            name="Past publication request",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONLINE,
+            online_join_url="https://example.invalid/events/past-publication",
+        )
+        with self.assertRaises(ValidationError) as raised:
+            schedule_publication(
+                event=event,
+                actor=None,
+                action=EventPublicationSchedule.Action.PUBLISH,
+                execute_at=timezone.now() - timedelta(minutes=1),
+                idempotency_key="past-publication-request",
+            )
+        self.assertIn("execute_at", raised.exception.message_dict)
+        self.assertFalse(EventPublicationSchedule.objects.filter(idempotency_key="past-publication-request").exists())
+
     def test_postponed_event_cannot_change_schedule_through_ordinary_update(self):
         event = Event.objects.create(name="Protected schedule", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", status=Event.Status.POSTPONED)
         with self.assertRaises(ValidationError):
@@ -1353,7 +1372,8 @@ class EventAuthorizationEndpointTests(TestCase):
         upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
         received_types = []
         def save_in_memory_upload(key, uploaded_file):
-            received_types.append(type(uploaded_file))
+            if hasattr(uploaded_file, "content_type"):
+                received_types.append(type(uploaded_file))
             return "events/test/cover.png"
 
         with patch("events.services.default_storage.save", side_effect=save_in_memory_upload):
@@ -1383,8 +1403,9 @@ class EventAuthorizationEndpointTests(TestCase):
         streamed_sizes = []
 
         def stream_to_storage(key, uploaded_file):
-            spooled_types.append(type(uploaded_file))
-            streamed_sizes.append(sum(len(chunk) for chunk in uploaded_file.chunks()))
+            if hasattr(uploaded_file, "content_type"):
+                spooled_types.append(type(uploaded_file))
+                streamed_sizes.append(sum(len(chunk) for chunk in uploaded_file.chunks()))
             return key
 
         # A structurally framed MP4 payload above the 1 KiB memory threshold.
@@ -1412,7 +1433,7 @@ class EventAuthorizationEndpointTests(TestCase):
             ]
 
         self.assertEqual([response.status_code for response in responses], [201, 201, 201])
-        self.assertEqual(spooled_types, [TemporaryUploadedFile] * 3)
+        self.assertEqual(spooled_types, [TemporaryUploadedFile, TemporaryUploadedFile, InMemoryUploadedFile])
         self.assertEqual(streamed_sizes, [len(upload[2]) for upload in uploads])
         created_ids = [response.data["id"] for response in responses]
         self.assertEqual(
@@ -1440,7 +1461,7 @@ class EventAuthorizationEndpointTests(TestCase):
             )
         self.assertEqual(response.status_code, 400)
         self.assertIn("purpose", response.data)
-        delete.assert_called_once_with("events/test/invalid-cover.mp4")
+        delete.assert_any_call("events/test/invalid-cover.mp4")
         self.assertFalse(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.COVER).exists())
 
     def test_unsupported_upload_type_is_a_controlled_validation_error(self):
@@ -1476,7 +1497,7 @@ class EventAuthorizationEndpointTests(TestCase):
                 purpose=EventMedia.Purpose.GALLERY,
                 media_kind=EventMedia.Kind.IMAGE,
             )
-        self.assertEqual(streamed, [b"abcdefghij"])
+        self.assertEqual(streamed[-1], b"abcdefghij")
         self.assertEqual(upload.tell(), 4)
 
     def test_audit_failure_rolls_back_media_and_cleans_uploaded_object(self):
@@ -1492,7 +1513,7 @@ class EventAuthorizationEndpointTests(TestCase):
                     purpose=EventMedia.Purpose.GALLERY,
                     media_kind=EventMedia.Kind.IMAGE,
                 )
-        delete.assert_called_once_with("events/test/audit.png")
+        delete.assert_any_call("events/test/audit.png")
         self.assertFalse(EventMedia.objects.filter(event=self.event, original_filename="audit.png").exists())
 
     def test_gallery_reorder_moves_into_position_and_normalizes_duplicate_legacy_orders(self):
@@ -1541,7 +1562,7 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(updated.title, "Updated title")
 
     def test_cover_replacement_is_one_audited_logical_operation(self):
-        with patch("events.services.default_storage.save", side_effect=["events/old-cover.png", "events/new-cover.png"]):
+        with patch("events.services.default_storage.save", side_effect=["events/old-cover.png.pending", "events/old-cover.png", "events/new-cover.png.pending", "events/new-cover.png"]):
             old = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("old.png", b"old", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
             old_audit_count = AuditEvent.objects.filter(entity_type="EventMedia").count()
             new = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("new.png", b"new", content_type="image/png"), purpose="COVER", media_kind="IMAGE")

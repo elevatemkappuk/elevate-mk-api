@@ -21,11 +21,12 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     event_taxonomy_impact, recurrence_preview, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
+from sponsors.recognition_services import complete_event
 
 
 logger = logging.getLogger(__name__)
@@ -508,6 +509,32 @@ class EventRescheduleView(EventsBaseView, APIView):
         serializer.is_valid(raise_exception=True)
         try:
             event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(EventSerializer(event, context={"request": request}).data)
+
+
+class EventCompletionView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request):
+            try:
+                from audit.services import record_audit_event
+                record_audit_event(
+                    action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+                    actor_user=request.user if getattr(request.user, "is_authenticated", False) else None,
+                    entity_type="EventAuthorization",
+                    entity_id=str(pk),
+                    metadata={"operation": "EVENT_COMPLETE", "outcome": "DENIED", "reason_code": "EVENTS_EDIT_REQUIRED"},
+                    request_id=getattr(request, "request_id", None),
+                )
+            except Exception:
+                logger.exception("Unable to persist Event completion denial audit event.")
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        serializer = EventCompletionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            event = complete_event(event=get_object_or_404(Event, pk=pk), actor=request.user, request=request, **serializer.validated_data)
         except DjangoValidationError as exc:
             detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
             raise serializers.ValidationError(detail) from exc

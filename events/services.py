@@ -24,6 +24,7 @@ from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
     SERVER_MANAGED_LOCATION_FIELDS,
@@ -891,6 +892,8 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
 def transition_event(*, event, actor, transition, reason="", administrative_override=False):
     event = Event.objects.select_for_update().get(pk=event.pk)
     venue, space = _lock_event_location(event)
+    if event.status == Event.Status.COMPLETED and transition in {"cancel", "postpone"}:
+        raise ValidationError({"event": "Completed Events cannot be cancelled or postponed."})
     before = {
         "status": event.status,
         "publication_status": event.publication_status,
@@ -1031,6 +1034,8 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     parsed_execute_at = execute_at if isinstance(execute_at, datetime) else parse_datetime(str(execute_at))
     if not idempotency_key or parsed_execute_at is None or timezone.is_naive(parsed_execute_at):
         raise ValidationError({"execute_at": "A valid ISO datetime and idempotency key are required."})
+    if parsed_execute_at <= timezone.now():
+        raise ValidationError({"execute_at": "Publication actions must be scheduled for a future time."})
     event = Event.objects.select_for_update().get(pk=event.pk)
     venue, space = _lock_event_location(event)
     if action == EventPublicationSchedule.Action.PUBLISH and venue and not venue.is_active:
@@ -1444,7 +1449,11 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
             original_position = 0
         try:
             uploaded_file.seek(0)
-            key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}", uploaded_file)
+            key, marker_key = save_new_object(
+                f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}",
+                uploaded_file,
+                operation="EVENT_MEDIA_UPLOAD",
+            )
         finally:
             try:
                 uploaded_file.seek(original_position)
@@ -1478,7 +1487,7 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         )
     except Exception:
         if key:
-            default_storage.delete(key)
+            cleanup_new_object(key, marker_key, operation="EVENT_MEDIA_UPLOAD_COMPENSATION")
         raise
     return media
 

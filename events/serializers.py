@@ -146,13 +146,13 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
             "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
-            "publication_status", "first_published_at", "publication_at", "is_archived",
+            "publication_status", "first_published_at", "publication_at", "is_archived", "completed_at", "completed_by",
             "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
             "venue_snapshot", "status", "publication_status", "first_published_at", "publication_at",
-            "is_archived", "cancelled_at", "cancellation_reason", "created_at", "updated_at",
+            "is_archived", "cancelled_at", "cancellation_reason", "completed_at", "completed_by", "created_at", "updated_at",
         ]
 
     def validate_description_html(self, value):
@@ -352,6 +352,17 @@ class EventRescheduleSerializer(serializers.Serializer):
         if attrs.get("end_at") is not None and attrs["end_at"] <= attrs["start_at"]:
             raise serializers.ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         return attrs
+
+
+class EventCompletionSerializer(serializers.Serializer):
+    confirm_completion = serializers.BooleanField()
+    justification = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)
+    actual_end_at = serializers.DateTimeField(required=False, allow_null=True)
+
+    def validate_actual_end_at(self, value):
+        if value is not None and value.tzinfo is None:
+            raise serializers.ValidationError("A timezone-aware datetime is required.")
+        return value
 
 
 class EventMediaCreateSerializer(serializers.Serializer):

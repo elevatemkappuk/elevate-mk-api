@@ -1,11 +1,13 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from django.utils import timezone as django_timezone
 
 from events.models import Event, EventSeries
+from accounts.models import User
 from sponsors.models import (
     ArrangementScope,
     ArrangementStatus,
@@ -24,6 +26,11 @@ from sponsors.models import (
     SponsorshipContribution,
     SponsorType,
 )
+from sponsors.recognition_services import (
+    complete_event, resolve_event_recognition, set_inheritance_exclusion,
+    set_recognition_suppression, update_historical_recognition,
+)
+from staff_access.models import StaffRole, StaffRoleAssignment
 
 
 class SponsorModelTests(TestCase):
@@ -197,3 +204,93 @@ class SponsorModelTests(TestCase):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 EventRecognitionSuppression.objects.bulk_create([EventRecognitionSuppression(arrangement=arrangement, event=event, reason="Duplicate")])
+
+    def test_event_recognition_uses_event_local_date_and_exclusions(self):
+        series = EventSeries.objects.create(
+            title="Recognition series",
+            timezone="Europe/London",
+            first_start_at=datetime(2026, 12, 7, 0, tzinfo=timezone.utc),
+            generation_until=datetime(2026, 12, 31, 0, tzinfo=timezone.utc),
+            recurrence_rule='{"frequency":"WEEKLY","interval":1}',
+        )
+        event = Event.objects.create(
+            name="Recognition event",
+            series=series,
+            start_at=datetime(2026, 12, 7, 0, tzinfo=timezone.utc),
+            end_at=datetime(2026, 12, 7, 1, tzinfo=timezone.utc),
+            timezone="Europe/London",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT_SERIES,
+            event_series=series,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=datetime(2026, 12, 7, tzinfo=timezone.utc).date(),
+        )
+        rows = resolve_event_recognition(event)
+        self.assertEqual([row["sponsor"].pk for row in rows], [self.organization.pk])
+        EventSponsorshipExclusion.objects.create(
+            arrangement=arrangement,
+            event=event,
+            reason="Not recognised at this event",
+        )
+        self.assertEqual(resolve_event_recognition(event), [])
+
+    def test_event_completion_is_idempotent_and_captures_sources(self):
+        now = django_timezone.now()
+        event = Event.objects.create(
+            name="Completed recognition event",
+            start_at=now - timedelta(hours=3),
+            end_at=now - timedelta(hours=1),
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=(now - timedelta(days=1)).date(),
+            publication_authorized=True,
+        )
+        branding = SponsorBranding.objects.create(sponsor=self.organization, storage_object_key="branding/history.png")
+        actor = User.objects.create_superuser(email="completion@example.invalid", password="testpass123", person_first_name="Completion", person_last_name="Actor")
+        completed = complete_event(event=event, actor=actor, confirm_completion=True, justification="The event ended normally")
+        self.assertEqual(completed.status, Event.Status.COMPLETED)
+        snapshot = EventSponsorRecognitionSnapshot.objects.get(event=event)
+        recognition = snapshot.recognitions.get()
+        self.assertEqual(recognition.historical_branding_storage_object_key, f"sponsor-branding:{branding.pk}")
+        self.assertEqual(recognition.source_arrangements.get().arrangement_id, arrangement.pk)
+        self.assertEqual(complete_event(event=completed, actor=actor, confirm_completion=True, justification="Duplicate request").pk, completed.pk)
+        self.assertEqual(EventSponsorRecognitionSnapshot.objects.filter(event=event).count(), 1)
+
+    def test_inherited_exclusion_and_suppression_can_be_restored_with_revision_audit(self):
+        now = django_timezone.now()
+        series = EventSeries.objects.create(title="Mutation series", timezone="UTC", first_start_at=now, generation_until=now + timedelta(days=10), recurrence_rule='{"frequency":"WEEKLY","interval":1}')
+        event = Event.objects.create(name="Mutation event", series=series, start_at=now + timedelta(days=1), timezone="UTC")
+        arrangement = SponsorshipArrangement.objects.create(sponsor=self.organization, scope=ArrangementScope.EVENT_SERIES, event_series=series, contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED, start_date=now.date())
+        actor = User.objects.create_superuser(email="recognition-admin@example.invalid", password="testpass123", person_first_name="Recognition", person_last_name="Admin")
+        StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER), assigned_by=actor)
+        exclusion = set_inheritance_exclusion(event_id=event.pk, arrangement_id=arrangement.pk, actor=actor, expected_revision=1, reason="No recognition at this occurrence")
+        self.assertTrue(exclusion.is_active)
+        exclusion = set_inheritance_exclusion(event_id=event.pk, arrangement_id=arrangement.pk, actor=actor, expected_revision=exclusion.revision, reason="Restored relationship", active=False)
+        self.assertFalse(exclusion.is_active)
+        suppression = set_recognition_suppression(event_id=event.pk, arrangement_id=arrangement.pk, actor=actor, expected_revision=1, reason="Suppress public recognition")
+        self.assertTrue(suppression.is_active)
+        suppression = set_recognition_suppression(event_id=event.pk, arrangement_id=arrangement.pk, actor=actor, expected_revision=suppression.revision, reason="Restore public recognition", active=False)
+        self.assertFalse(suppression.is_active)
+        self.assertEqual(SponsorshipArrangement.objects.get(pk=arrangement.pk).status, ArrangementStatus.CONFIRMED)
+
+    def test_historical_recognition_correction_requires_admin_revision_and_preserves_provenance(self):
+        now = django_timezone.now()
+        event = Event.objects.create(name="Correction event", start_at=now - timedelta(days=2), end_at=now - timedelta(days=1), timezone="UTC")
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(event=event, historical_cutoff_at=now, source_event_start_at=event.start_at, source_event_end_at=event.end_at, source_event_status=Event.Status.COMPLETED, source_event_updated_at=event.updated_at)
+        recognition = HistoricalEventSponsorRecognition.objects.create(snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=now - timedelta(days=1))
+        actor = User.objects.create_superuser(email="correction-admin@example.invalid", password="testpass123", person_first_name="Correction", person_last_name="Admin")
+        StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN), assigned_by=actor)
+        corrected = update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Approved withdrawal", recognition_withdrawn=True)
+        self.assertTrue(corrected.recognition_withdrawn)
+        self.assertEqual(corrected.historical_display_name, "Historical sponsor")
+        self.assertEqual(corrected.correction_reason, "Approved withdrawal")
+        self.assertEqual(corrected.corrected_by_id, actor.pk)

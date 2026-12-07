@@ -51,8 +51,13 @@ database rollback and outer-transaction rollback paths. Recovery operators
 must inspect pending markers under the Sponsor media prefixes and invoke the
 reference-safe recovery routine only after confirming that no
 `SponsorBranding` or `SponsorshipAgreementDocument` row references the object.
-Pending markers and orphaned objects can remain after an infrastructure crash;
-database transactions cannot provide atomicity across external storage.
+Production PostgreSQL upload and recovery operations coordinate on a stable
+per-object transaction advisory lock before checking references or deleting
+objects, including historical branding and agreement-document rows. Pending
+markers and orphaned objects can remain after an infrastructure crash;
+provider deletion failures are logged with hashed references and remain
+recoverable. Database transactions cannot provide atomicity across external
+storage.
 
 PDF structural validation is implemented through the shared validator and is
 used by Sponsor agreement upload and replacement. The same validator is also
@@ -121,6 +126,57 @@ Financial amounts use exact GBP decimal storage. Zero-valued draft arrangements 
 ## Migration and verification
 
 Migration: `sponsors.0001_initial`, dependent on the existing Event and Event Series schema and user model. No Phase 2 migration was required. Django checks, migration-drift checks and 12 Sponsor model/API tests were run against a disposable PostgreSQL test database with process-scoped test settings.
+
+## Phase 5 Event completion and historical recognition
+
+`POST /api/v1/events/{id}/complete/` is implemented as an explicit manual
+completion command protected by `EVENTS_EDIT`. It requires confirmation,
+justification and a bounded actual end time, is valid for non-archived
+scheduled Events whose end has passed, and is idempotent for an already
+completed Event. Completion and historical capture share one transaction and
+retain the completion actor/time, Event source facts, historical Sponsor
+display name, an opaque branding reference, recognition ordering, direct or
+inherited arrangement sources, publication authorization, suppression and
+effective timestamps. Financial amounts, private contact data and agreement
+content are not copied.
+
+Recognition is resolved as of the Event's local scheduled date, rather than
+using the arrangement's current date-derived status. Event-targeted and Event
+Series arrangements, organization-wide arrangements, active exclusions and
+active recognition suppressions are revalidated after Event Series (when
+present), Event, Sponsor and arrangement locks are acquired. Target-scoped arrangement creation and
+amendment use the compatible target-first lock order; this prevents an
+arrangement inserted concurrently with completion from being missed. The
+general Event optimistic revision enhancement remains deferred as
+`EVENTS-REVISION-001`.
+
+Staff recognition relationship mutations are available at the following
+authenticated API routes:
+
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/exclusion/`
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/exclusion/restore/`
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/suppression/`
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/suppression/restore/`
+
+These operations require Sponsor Manager/Admin access, a justification and the
+current relationship revision. They lock the Event, its Series and the
+arrangement, preserve the underlying commercial relationship, and write an
+audit event transactionally. Historical recognition authorization and
+withdrawal are represented by the protected historical correction route:
+`POST /api/v1/historical-sponsor-recognitions/{recognition_id}/correct/`.
+That route is CRM_ADMIN-only and preserves the original display facts while
+recording correction actor, timestamp, reason and revision.
+
+Retrospective publication remains constrained by available historical facts;
+the service must not substitute current Sponsor names or branding for missing
+historical evidence. Requests requiring unavailable historical facts remain a
+controlled follow-up rather than an implicit data rewrite.
+
+Event and Event Series media uploads now use pending storage markers and
+reference-safe compensation on database or audit failure. A marker may remain
+after an infrastructure crash; recovery must inspect the marker age and verify
+that no `EventMedia` row references the object before cleanup. This does not
+make external storage atomic with the database.
 
 ## Deferred lifecycle enhancement
 

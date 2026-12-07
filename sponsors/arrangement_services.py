@@ -155,11 +155,12 @@ def _save_arrangement(arrangement, *, actor, fields):
 @transaction.atomic
 def create_arrangement(*, actor, request=None, **values):
     _require_manager(actor)
-    sponsor = _lock_sponsor(values.pop("sponsor_id"))
+    sponsor_id = values.pop("sponsor_id")
     scope = values.pop("scope")
     event_id = values.pop("event_id", None)
     event_series_id = values.pop("event_series_id", None)
     target = _lock_target(scope=scope, event_id=event_id, event_series_id=event_series_id)
+    sponsor = _lock_sponsor(sponsor_id)
     arrangement = SponsorshipArrangement(
         sponsor=sponsor,
         scope=scope,
@@ -200,11 +201,14 @@ def _apply_target(arrangement, values):
 @transaction.atomic
 def update_draft(*, arrangement_id, actor, expected_revision, request=None, **values):
     _require_manager(actor)
+    reference = SponsorshipArrangement.objects.get(pk=arrangement_id)
+    target = _lock_target(scope=values.get("scope", reference.scope), event_id=values.get("event_id", reference.event_id), event_series_id=values.get("event_series_id", reference.event_series_id))
+    sponsor = _lock_sponsor(reference.sponsor_id)
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.DRAFT:
         raise ValidationError({"status": "Only draft arrangements can be edited directly; use amendment for confirmed arrangements."})
-    if arrangement.sponsor.is_archived:
+    if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot have arrangements edited."})
     fields = _apply_target(arrangement, values)
     for field, value in values.items():
@@ -222,6 +226,9 @@ def update_draft(*, arrangement_id, actor, expected_revision, request=None, **va
 @transaction.atomic
 def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=None):
     _require_manager(actor)
+    reference = SponsorshipArrangement.objects.get(pk=arrangement_id)
+    _lock_target(scope=reference.scope, event_id=reference.event_id, event_series_id=reference.event_series_id)
+    _lock_sponsor(reference.sponsor_id)
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.DRAFT:
@@ -243,11 +250,14 @@ def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=Non
 @transaction.atomic
 def amend_arrangement(*, arrangement_id, actor, expected_revision, request=None, **values):
     _require_manager(actor)
+    reference = SponsorshipArrangement.objects.get(pk=arrangement_id)
+    target = _lock_target(scope=reference.scope, event_id=reference.event_id, event_series_id=reference.event_series_id)
+    sponsor = _lock_sponsor(reference.sponsor_id)
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.CONFIRMED:
         raise ValidationError({"status": "Only confirmed arrangements can be amended."})
-    if arrangement.sponsor.is_archived:
+    if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be amended."})
     fields = set()
     for field, value in values.items():

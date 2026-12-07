@@ -1,22 +1,20 @@
 """Transactional Sponsor branding and agreement-document media workflows."""
 
 import hashlib
-import json
 import logging
 import uuid
 from pathlib import PurePosixPath
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
-from django.utils import timezone
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.media_access import api_stream_payload, private_storage_payload
 from events.photo_services import PHOTO_MAX_BYTES, PHOTO_MAX_DIMENSION, PHOTO_MAX_PIXELS, _prepare_image
 from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, safe_pdf_filename, validate_pdf_upload
+from events.storage_consistency import pending_marker_key, recover_orphaned_object, save_new_object
 from sponsors.models import ArrangementStatus, Sponsor, SponsorBranding, SponsorshipAgreementDocument, SponsorshipArrangement
 from sponsors.services import can_manage
 
@@ -91,10 +89,6 @@ def _delete_if_unreferenced(model, storage_key):
         logger.exception("Unable to clean up an unreferenced Sponsor media object.")
 
 
-def _pending_marker_key(storage_key):
-    return f"{storage_key}.pending"
-
-
 def _cleanup_new_object(storage_key, marker_key, *, operation):
     success = True
     for key in (storage_key, marker_key):
@@ -109,54 +103,21 @@ def _cleanup_new_object(storage_key, marker_key, *, operation):
     return success
 
 
-def _finalize_new_object(marker_key, *, operation):
-    try:
-        default_storage.delete(marker_key)
-        return True
-    except Exception:
-        # The marker is intentionally recoverable. It contains no personal
-        # data and identifies only an opaque storage object.
-        logger.exception("Sponsor media pending marker cleanup failed.", extra={
-            "operation": operation,
-            "storage_reference_hash": hashlib.sha256(str(marker_key).encode()).hexdigest(),
-        })
-        return False
-
-
 def _save_new_object(storage_key, content, *, operation):
-    marker_key = _pending_marker_key(storage_key)
-    try:
-        marker = json.dumps({"created_at": timezone.now().isoformat()}).encode()
-        marker_key = default_storage.save(marker_key, ContentFile(marker))
-        stored_key = default_storage.save(storage_key, content)
-    except Exception:
-        raise
-    transaction.on_commit(lambda marker_key=marker_key: _finalize_new_object(marker_key, operation=operation))
-    return stored_key, marker_key
+    return save_new_object(storage_key, content, operation=operation)
 
 
 def recover_orphaned_media(storage_key, *, min_age_seconds=3600):
     """Remove a pending object only when no Sponsor media row references it."""
-    if not storage_key:
-        return False
-    referenced = (
-        SponsorBranding.objects.filter(storage_object_key=storage_key).exists()
-        or SponsorshipAgreementDocument.objects.filter(storage_object_key=storage_key).exists()
+    return recover_orphaned_object(
+        storage_key,
+        reference_exists=lambda: (
+            SponsorBranding.objects.filter(storage_object_key=storage_key).exists()
+            or SponsorshipAgreementDocument.objects.filter(storage_object_key=storage_key).exists()
+        ),
+        operation="SPONSOR_MEDIA_ORPHAN_RECOVERY",
+        min_age_seconds=min_age_seconds,
     )
-    if referenced:
-        return False
-    marker_key = _pending_marker_key(storage_key)
-    try:
-        with default_storage.open(marker_key, "rb") as marker_file:
-            marker = json.loads(marker_file.read().decode())
-        created_at = timezone.datetime.fromisoformat(marker["created_at"])
-        if timezone.is_naive(created_at):
-            created_at = timezone.make_aware(created_at, timezone.get_current_timezone())
-        if (timezone.now() - created_at).total_seconds() < min_age_seconds:
-            return False
-    except (FileNotFoundError, OSError, KeyError, TypeError, ValueError):
-        return False
-    return _cleanup_new_object(storage_key, marker_key, operation="SPONSOR_MEDIA_ORPHAN_RECOVERY")
 
 
 def _audit(*, entity_type, entity_id, actor, operation, sponsor_id, arrangement_id=None, changes=None, **metadata):
@@ -218,7 +179,7 @@ def upload_branding(*, sponsor_id, actor, expected_revision, uploaded_file, requ
     previous = SponsorBranding.objects.select_for_update().filter(sponsor=sponsor, is_active=True).first()
     key = _branding_key(sponsor.pk, extension)
     stored_key = key
-    marker_key = _pending_marker_key(key)
+    marker_key = pending_marker_key(key)
     try:
         stored_key, marker_key = _save_new_object(key, output, operation="SPONSOR_BRANDING_UPLOAD")
         branding = SponsorBranding(
@@ -324,7 +285,7 @@ def upload_agreement_document(*, arrangement_id, actor, expected_revision, uploa
     uploaded_file, original_name = _validate_document_upload(uploaded_file)
     key = _document_key(sponsor.pk, arrangement.pk)
     stored_key = key
-    marker_key = _pending_marker_key(key)
+    marker_key = pending_marker_key(key)
     try:
         uploaded_file.seek(0)
         stored_key, marker_key = _save_new_object(key, uploaded_file, operation="SPONSOR_AGREEMENT_DOCUMENT_UPLOAD")
@@ -367,7 +328,7 @@ def update_agreement_document(*, arrangement_id, document_id, actor, expected_re
         uploaded_file, original_name = _validate_document_upload(uploaded_file)
         new_key = _document_key(sponsor.pk, arrangement.pk)
         stored_key = new_key
-        marker_key = _pending_marker_key(new_key)
+        marker_key = pending_marker_key(new_key)
         try:
             uploaded_file.seek(0)
             stored_key, marker_key = _save_new_object(new_key, uploaded_file, operation="SPONSOR_AGREEMENT_DOCUMENT_REPLACEMENT")

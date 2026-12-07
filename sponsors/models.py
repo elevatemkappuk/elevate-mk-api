@@ -294,6 +294,7 @@ class EventSponsorRecognitionSnapshot(models.Model):
     source_event_updated_at = models.DateTimeField()
     capture_reason = models.CharField(max_length=16, choices=SnapshotCaptureReason.choices, default=SnapshotCaptureReason.COMPLETION)
     is_final = models.BooleanField(default=True)
+    historical_facts = models.JSONField(default=dict, blank=True, editable=False)
     revision = models.PositiveBigIntegerField(default=1, editable=False)
     recorded_at = models.DateTimeField(auto_now_add=True)
     class Meta:
@@ -314,6 +315,7 @@ class HistoricalEventSponsorRecognition(models.Model):
     effective_at = models.DateTimeField()
     revision = models.PositiveBigIntegerField(default=1, editable=False)
     corrected_at = models.DateTimeField(null=True, blank=True)
+    corrected_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="historical_sponsor_recognition_corrections")
     correction_reason = models.TextField(blank=True)
     recorded_at = models.DateTimeField(auto_now_add=True)
     class Meta:
