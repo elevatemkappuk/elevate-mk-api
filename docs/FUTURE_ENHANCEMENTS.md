@@ -29,6 +29,7 @@ None is implemented or silently reclassified by the documentation stage.
 | EVENTS-MEDIA-002 | Media concurrency and stale-update protection | Deferred — stakeholder-approved open Medium risk | H8 explicit risk review / separately authorized remediation |
 | EVENTS-MEDIA-003 | Audience-based media authorization | Deferred - stakeholder-approved open risk | Future Events media authorization phase / H8 risk review |
 | EVENTS-REVISION-001 | General Event optimistic revision protection | Deferred | Separately authorized future Events hardening |
+| EVENTS-AUTO-COMPLETION-001 | Automatic completion of eligible Events | Deferred | Separately authorized Events lifecycle enhancement |
 
 ## FE-001 — Unified Physical Identity & Account Linking
 
@@ -588,6 +589,31 @@ Speaker assignment integrity and existing API compatibility. It should define
 the Event/Series compatibility rollout and controlled stale-write response
 before changing the contract. No new revision mechanism should be introduced
 as part of unrelated final-hardening work.
+
+---
+
+## EVENTS-AUTO-COMPLETION-001 -- Automatic completion of eligible Events
+
+### Status
+
+Deferred. Automatic Event completion is not implemented and is not authorized
+by the Sponsor Management V1 database-foundation phase.
+
+### Future scope
+
+Assess automatic or hybrid completion of eligible Events using the existing
+`COMPLETED` lifecycle state. Any implementation must preserve manual completion,
+idempotency, recovery after worker failure, timezone-aware scheduling, explicit
+authorization boundaries, transactional audit behavior and the historical
+Sponsor recognition capture requirements. It must not silently rewrite Speaker
+assignments, publication state or historical sponsorship facts.
+
+### Dependencies and reassessment
+
+This enhancement depends on an approved Event completion command, historical
+recognition capture service, publication-worker coordination and PostgreSQL
+concurrency verification. It requires separate product, architecture, security
+and implementation authorization before work begins.
 
 ---
 

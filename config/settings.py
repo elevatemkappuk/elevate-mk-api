@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     'brevo_marketing',
     'data_imports',
     'events',
+    'sponsors',
     'external_references',
     'mailchimp',
     'marketing_preferences',
