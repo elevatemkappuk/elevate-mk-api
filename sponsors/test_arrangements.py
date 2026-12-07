@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from people.models import Person
-from sponsors.models import Sponsor, SponsorType
+from sponsors.models import ArrangementStatus, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
 from staff_access.models import StaffRole, StaffRoleAssignment
 from config.test_utils import test_actor
 
@@ -91,3 +91,26 @@ class SponsorshipArrangementAPITests(TestCase):
         arrangement_id = response.data["id"]
         response = self.client.post(f"{self.url}{arrangement_id}/confirm/", {"expected_revision": 99}, format="json")
         self.assertEqual(response.status_code, 409)
+
+    def test_viewer_search_does_not_match_private_terms(self):
+        self.client.force_authenticate(self.admin)
+        self.client.post(self.url, {"sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "NON_FINANCIAL", "agreement_summary": "TOP-SECRET-TERM"}, format="json")
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"{self.url}?q=TOP-SECRET-TERM")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(f"{self.url}?q=TOP-SECRET-TERM")
+        self.assertEqual(response.data["count"], 1)
+
+    def test_historical_child_status_update_survives_closed_arrangement_but_new_child_is_rejected(self):
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CANCELLED,
+        )
+        self.client.force_authenticate(self.admin)
+        child = arrangement.contributions.create(description="Existing obligation")
+        response = self.client.patch(f"{self.url}{arrangement.pk}/contributions/{child.pk}/", {"expected_revision": 1, "status": "FULFILLED"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        response = self.client.post(f"{self.url}{arrangement.pk}/contributions/", {"expected_revision": 2, "description": "New obligation"}, format="json")
+        self.assertEqual(response.status_code, 400)

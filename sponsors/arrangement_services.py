@@ -337,8 +337,10 @@ def create_child(*, arrangement_id, kind, actor, expected_revision, request=None
     _require_manager(actor)
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
-    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
-        raise ValidationError({"status": "Closed arrangements cannot receive child records."})
+    if arrangement.sponsor.is_archived:
+        raise ValidationError({"sponsor": "Archived Sponsors cannot receive new obligations."})
+    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED} or arrangement.effective_status == "ENDED":
+        raise ValidationError({"status": "Ended or closed arrangements cannot receive new obligations."})
     model, entity_type = _child_model(kind)
     child = model(arrangement=arrangement, **values)
     child.full_clean()
@@ -359,14 +361,15 @@ def update_child(*, arrangement_id, child_id, kind, actor, expected_revision,
     arrangement = _lock_arrangement(arrangement_id)
     if expected_arrangement_revision is not None:
         _require_revision(arrangement, expected_arrangement_revision, "expected_arrangement_revision")
-    if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
-        raise ValidationError({"status": "Closed arrangements cannot have child records edited."})
     model, entity_type = _child_model(kind)
     try:
         child = model.objects.select_for_update().get(pk=child_id, arrangement_id=arrangement.pk)
     except model.DoesNotExist as exc:
         raise ValidationError({kind: "The child record does not belong to this arrangement."}) from exc
     _require_revision(child, expected_revision)
+    historical_only = arrangement.sponsor.is_archived or arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED} or arrangement.effective_status == "ENDED"
+    if historical_only and set(values) - {"status"}:
+        raise ValidationError({"status": "Only fulfilment status updates are permitted for historical obligations."})
     for field, value in values.items():
         setattr(child, field, value)
     if values:

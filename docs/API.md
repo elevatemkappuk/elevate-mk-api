@@ -328,6 +328,12 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/contributions/{child_id}/` | Parent-scoped CRM access |
 | `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/{child_id}/` | Parent-scoped CRM access |
+
+Viewer arrangement searches exclude private agreement terms and other
+restricted fields from predicates, counts, ordering and pagination. Existing
+contribution and commitment records remain available for authorized historical
+fulfilment-status management after arrangement expiry or closure; creation of
+new obligations and non-status historical rewriting are lifecycle restricted.
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |

@@ -118,8 +118,9 @@ class ArrangementDirectoryView(ArrangementBaseView):
             queryset = queryset.filter(event_series_id=params["event_series_id"])
         if params.get("q"):
             term = params["q"].strip()
-            filters = Q(sponsor__organization_name__icontains=term) | Q(agreement_summary__icontains=term)
+            filters = Q(sponsor__organization_name__icontains=term)
             if private_projection(request.user):
+                filters |= Q(agreement_summary__icontains=term)
                 filters |= Q(sponsor__first_name__icontains=term) | Q(sponsor__last_name__icontains=term)
             queryset = queryset.filter(filters)
         ordering = params["ordering"]

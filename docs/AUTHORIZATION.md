@@ -873,3 +873,12 @@ restricted fields are rejected rather than silently accepted. Cross-arrangement
 child identifiers are parent-scoped. Arrangement denials use the same safe,
 duplicate-guarded audit pattern and all arrangement responses are private and
 non-cacheable.
+
+Arrangement directory search is role-projected: CRM Viewers cannot search or
+infer agreement summaries, private commercial notes or restricted fields;
+Admins and Managers retain authorized private-term search. Nested arrangement
+mutations distinguish new obligations from historical fulfilment. New child
+records are denied for archived Sponsors, naturally ended arrangements and
+terminated or cancelled arrangements. Existing obligations may receive
+authorized fulfilment-status updates after expiry or closure, with parent and
+child revision checks; ordinary historical rewriting remains restricted.

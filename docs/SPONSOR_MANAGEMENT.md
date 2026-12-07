@@ -8,6 +8,10 @@ Staff CRM arrangement endpoints are available under `/api/v1/sponsors/arrangemen
 
 Financial amounts are exact GBP decimal strings in the private management projection. Outstanding balance, financial status and overdue handling are derived; termination and cancellation preserve financial facts. CRM Viewers receive non-confidential read-only projections and cannot mutate arrangements or access commercial terms and amounts. Admins and Managers require the current arrangement or child revision for protected mutations. All arrangement endpoints use private no-store responses, privacy-safe denial auditing, ordered row locking and transactional audit persistence. Public recognition, inheritance resolution, attachments and payment workflows remain out of scope.
 
+Arrangement search uses role-specific allowlists: Viewers may search non-confidential Sponsor identity fields only, while Admins and Managers may search authorized private agreement terms. New contributions and commitments are ordinary commercial mutations and are blocked for archived Sponsors, naturally ended arrangements, and terminated or cancelled arrangements. Existing child obligations remain historically manageable after expiry or closure for fulfilment-status updates; non-status rewriting requires an active, authorized arrangement context and current revisions.
+
+Phase 3 findings `SPONSOR-P3-001` and `SPONSOR-P3-002` were remediated with these controls and independently reassessed by the OWASP auditor. No public recognition or payment workflow is activated by this phase.
+
 ## Phase 2 profile API
 
 The backend exposes:
