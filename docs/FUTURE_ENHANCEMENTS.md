@@ -21,6 +21,7 @@ None is implemented or silently reclassified by the documentation stage.
 | ID     | Enhancement                                 | Status   | Target  |
 | ------ | ------------------------------------------- | -------- | ------- |
 | FE-001 | Unified Physical Identity & Account Linking | Deferred | Post V1 |
+| SPONSOR-IDENTITY-001 | Optional cross-domain identity linkage | Deferred — not authorized for Sponsor Management V1 | Future separately approved identity-integration phase |
 | FE-002 | Exceptional Account Recovery                | Deferred | Post V1 |
 | FE-003 | Django Admin Password Security Hardening    | Deferred | Post V1 |
 | EVENTS-AUDIT-001 | Protected denial-audit durability during audit persistence failure | Deferred | Final Events Foundation hardening |
@@ -99,6 +100,78 @@ Before implementation, assess:
 Not authorized.
 
 This enhancement does not block current Staff Management or Community development.
+
+### Scope boundary
+
+FE-001 covers future linking of existing Staff and Community identities. It
+does not authorize or require linkage for Speakers or Sponsors. Optional
+Speaker-to-Person and individual-Sponsor-to-Person linkage is tracked
+separately under `SPONSOR-IDENTITY-001`.
+
+## SPONSOR-IDENTITY-001 — Optional cross-domain identity linkage
+
+### Status
+
+Deferred — not authorized for Sponsor Management V1.
+
+### Background
+
+People, Speakers and Sponsors maintain independent domain identities where
+appropriate. External Speakers and individual Sponsors must not be required to
+register as Community Members or create canonical Person records solely to
+participate in their respective domains.
+
+The same individual may independently exist across multiple domains, creating
+potential opportunities for future identity reconciliation. This enhancement
+is separate from `FE-001`, which concerns future Staff and Community identity
+linking.
+
+### Proposed capabilities
+
+- Optional Speaker-to-Person linkage.
+- Optional individual Sponsor-to-Person linkage.
+- Linking existing independent profiles to existing Person records.
+- Controlled identity reconciliation.
+- Permission-aware cross-domain relationship discovery.
+- Unified views of an individual's involvement with Elevate MK.
+- Improved support for personal-data access and privacy requests.
+- Audited linking and unlinking operations.
+- Independent domain-specific contact information and lifecycle management.
+
+### Architectural safeguards
+
+- Person linkage remains optional for Speakers and individual Sponsors.
+- External individuals remain registrable without Person records.
+- No automatic Person, Membership, User, staff-access or marketing-subscription creation.
+- No automatic identity matching, merging or contact synchronization.
+- Linking records do not automatically grant cross-domain access.
+- Existing authorization, privacy and publication boundaries remain effective.
+- Archiving or unlinking one record does not automatically archive unrelated domain records.
+- Organizations are not represented as Person records.
+
+### Sponsor Management V1 exclusion
+
+Sponsor Management V1 must not introduce:
+
+- Sponsor-to-Person foreign keys.
+- Representative-to-Person foreign keys.
+- Speculative nullable linkage fields.
+- Cross-domain identity-reconciliation services.
+- Automatic synchronization infrastructure.
+- Changes to the existing Speaker identity model.
+
+### Implementation prerequisites
+
+- Demonstrated business requirements.
+- Separate stakeholder approval.
+- Architecture review.
+- Security and privacy review.
+- Explicit data ownership and lifecycle rules.
+- Controlled migration and reconciliation planning.
+
+Implementation is not authorized. This entry records deferred future
+functionality and does not change the approved independent identity boundary
+for Sponsor Management V1.
 
 ## FE-002 — Exceptional Account Recovery
 
