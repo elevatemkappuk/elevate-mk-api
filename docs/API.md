@@ -2930,6 +2930,23 @@ The anonymous join throttle uses the `community_join` DRF scope. Its default rat
 `10/hour` and can be configured with the `COMMUNITY_JOIN_THROTTLE_RATE` environment
 setting.
 
+## Phase 8 Sponsor dashboard and profile readiness
+
+`GET /api/v1/sponsors/dashboard/` provides backend-authoritative CRM
+aggregates for the current calendar year, a selected year, all time or an
+inclusive custom range. Arrangement overlap is counted once without financial
+proration. Admin and Manager projections include lifecycle, financial,
+fulfilment, expiry, overdue and non-financial summaries. Viewer projections
+withhold commercial and financial aggregate sections rather than exposing
+restricted information through counts or inference; Viewer classification
+counts are also withheld. Responses are private and
+no-store. The compatibility route `/api/v1/sponsors/reporting/` uses the same
+contract.
+
+Sponsor profiles now support an optional validated `linkedin_url` through
+staff create, update, detail and public-safe recognition projections. No
+automatic LinkedIn integration or synchronization is performed.
+
 Community national and explicit international phone values are independently parsed
 with the installed `phonenumbers` library. Region and number must agree, and new
 successful Community mobile values are stored as E.164. Existing populated legacy
@@ -3633,3 +3650,23 @@ Branding accepts server-decoded JPEG, PNG and WebP content within the existing
 with a matching declared MIME type and bounded size. CRM Viewers cannot receive
 agreement-document metadata or content. Media rows are soft-retired and retain
 historical storage references; all responses are private and no-store.
+
+## Phase 7 public Sponsor recognition API readiness
+
+Dedicated unauthenticated read contracts are available for organization-wide
+recognition, published public Events, public Event Series and completed
+historical Event recognition. They do not create an unrestricted Sponsor
+directory or arbitrary Sponsor lookup. Public serializers expose only display
+name, public description, website, an explicit nullable LinkedIn field, safe
+identifier, recognition ordering and an eligibility-checked logo URL.
+
+CRM projections, personal or representative details, financial information,
+agreement terms/documents, audit data, revisions, source provenance and storage
+keys are excluded. Event and historical responses recheck publication,
+lifecycle, date, authorization, exclusion, suppression and withdrawal state.
+Historical responses preserve stored names and reject unavailable facts rather
+than substituting current Sponsor data. This is API readiness only; production
+routing, CDN/CORS configuration and public website exposure remain deployment
+and final-hardening decisions. The public surface is disabled by default and
+requires the explicit `PUBLIC_SPONSOR_RECOGNITION_API_ENABLED` deployment
+setting.

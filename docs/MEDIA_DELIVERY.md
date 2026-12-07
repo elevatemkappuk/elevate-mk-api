@@ -88,3 +88,13 @@ Native rendering may use more API bandwidth for S3-backed images because the API
 The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space/Speaker rendering, Event/Event Series media, PDF.js/download behavior, and exact-origin signed retrieval. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
 
 See [`EVENTS.md`](EVENTS.md), [`DEPLOYMENT.md`](DEPLOYMENT.md), and the CRM [`events-frontend.md`](../../elevate-mk-crm/docs/events-frontend.md) for repository-specific contracts and evidence.
+
+## Public Sponsor recognition branding
+
+Public Sponsor logos use dedicated eligibility-checked native image routes under
+`/api/v1/public/.../sponsors/{sponsor_id}/logo/` and the historical recognition
+logo route. They expose no storage key or signed URL and never expose agreement
+documents. Responses use `Cache-Control: no-store` to avoid intermediary
+retention after withdrawal or replacement. Bytes already delivered to a browser
+cannot be recalled. Production routing, CDN/CORS and public exposure remain
+deployment review items.

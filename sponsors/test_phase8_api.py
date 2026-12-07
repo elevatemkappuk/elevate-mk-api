@@ -1,0 +1,223 @@
+from datetime import date
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.core.exceptions import ValidationError
+from rest_framework.test import APIClient
+
+from accounts.models import User
+from config.test_utils import test_actor
+from people.models import Person
+from sponsors.models import (
+    ArrangementScope,
+    ArrangementStatus,
+    ContributionType,
+    ElevateCommitment,
+    FulfilmentStatus,
+    Sponsor,
+    SponsorType,
+    SponsorshipArrangement,
+    SponsorshipContribution,
+)
+from staff_access.models import StaffRole, StaffRoleAssignment
+
+
+class SponsorLinkedInAndReportingAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.manager = User.objects.create_user(
+            email="phase8-manager@example.invalid",
+            password="password",
+            person_first_name="Phase",
+            person_last_name="Manager",
+            person_record_type=Person.RecordType.STAFF,
+        )
+        self.viewer = User.objects.create_user(
+            email="phase8-viewer@example.invalid",
+            password="password",
+            person_first_name="Phase",
+            person_last_name="Viewer",
+            person_record_type=Person.RecordType.STAFF,
+        )
+        actor = test_actor()
+        StaffRoleAssignment.objects.assign_role(
+            user=self.manager,
+            role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER),
+            assigned_by=actor,
+        )
+        StaffRoleAssignment.objects.assign_role(
+            user=self.viewer,
+            role=StaffRole.objects.get(code=StaffRole.CRM_VIEWER),
+            assigned_by=actor,
+        )
+
+    def test_linkedin_is_writable_and_returned_in_private_and_public_safe_projections(self):
+        self.client.force_authenticate(self.manager)
+        create_response = self.client.post(
+            "/api/v1/sponsors/",
+            {
+                "sponsor_type": SponsorType.ORGANIZATION,
+                "organization_name": "LinkedIn Sponsor",
+                "linkedin_url": "https://www.linkedin.com/company/linkedin-sponsor",
+            },
+            format="json",
+        )
+        self.assertEqual(create_response.status_code, 201)
+        sponsor = Sponsor.objects.get(pk=create_response.data["id"])
+        self.assertEqual(sponsor.linkedin_url, "https://www.linkedin.com/company/linkedin-sponsor")
+        response = self.client.get(f"/api/v1/sponsors/{sponsor.pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["linkedin_url"], sponsor.linkedin_url)
+
+        update_response = self.client.patch(
+            f"/api/v1/sponsors/{sponsor.pk}/",
+            {"expected_revision": 1, "linkedin_url": "https://linkedin.com/in/updated-sponsor"},
+            format="json",
+        )
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual(update_response.data["linkedin_url"], "https://linkedin.com/in/updated-sponsor")
+
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"/api/v1/sponsors/{sponsor.pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["linkedin_url"], sponsor.linkedin_url)
+
+    def test_linkedin_domain_is_validated(self):
+        sponsor = Sponsor(
+            sponsor_type=SponsorType.ORGANIZATION,
+            organization_name="Invalid LinkedIn Sponsor",
+            linkedin_url="https://example.invalid/profile",
+        )
+        with self.assertRaisesMessage(ValidationError, "LinkedIn URL must use the linkedin.com domain."):
+            sponsor.full_clean()
+
+    def test_reporting_uses_inclusive_overlap_and_private_financial_projection(self):
+        first = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="First Sponsor")
+        second = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Second Sponsor")
+        SponsorshipArrangement.objects.create(
+            sponsor=first,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 3, 31),
+            end_date=date(2026, 4, 1),
+            agreed_amount=Decimal("100.00"),
+            received_amount=Decimal("25.00"),
+            payment_due_date=date(2026, 4, 1),
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=second,
+            scope=ArrangementScope.EVENT,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 5, 1),
+            end_date=date(2026, 5, 31),
+        )
+        self.client.force_authenticate(self.manager)
+        with patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 4, 15)):
+            response = self.client.get("/api/v1/sponsors/reporting/?period=custom&start_date=2026-04-01&end_date=2026-04-30")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response.data["period"]["start_date"], "2026-04-01")
+        self.assertEqual(response.data["arrangements"]["total"], 1)
+        self.assertEqual(response.data["financial"]["agreed_amount"], "100.00")
+        self.assertEqual(response.data["financial"]["outstanding_amount"], "75.00")
+        self.assertEqual(response.data["overdue"]["balance_count"], 1)
+        self.assertEqual(response.data["overdue"]["balance_amount"], "75.00")
+
+    def test_reporting_classification_expiry_overdue_and_non_financial_summary(self):
+        current = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Current Sponsor")
+        upcoming = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Upcoming Sponsor")
+        former = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Former Sponsor")
+        Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Prospective Sponsor")
+        current_arrangement = SponsorshipArrangement.objects.create(
+            sponsor=current,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 5, 1),
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=current,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=upcoming,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 7, 1),
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=former,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 12, 31),
+        )
+        SponsorshipContribution.objects.create(
+            arrangement=current_arrangement,
+            description="Equipment",
+            estimated_value_gbp=Decimal("50.00"),
+            status=FulfilmentStatus.AGREED,
+        )
+        ElevateCommitment.objects.create(
+            arrangement=current_arrangement,
+            description="Promotion",
+            estimated_value_gbp=Decimal("20.00"),
+            target_date=date(2026, 3, 1),
+            status=FulfilmentStatus.AGREED,
+        )
+        self.client.force_authenticate(self.manager)
+        with patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 4, 15)):
+            response = self.client.get("/api/v1/sponsors/dashboard/?period=selected_year&year=2026")
+        self.assertEqual(response.status_code, 200)
+        classifications = {item["value"]: item["count"] for item in response.data["sponsors"]["classification_counts"]}
+        self.assertEqual(classifications["CURRENT"], 1)
+        self.assertEqual(classifications["UPCOMING"], 1)
+        self.assertEqual(classifications["FORMER"], 1)
+        self.assertEqual(classifications["PROSPECTIVE"], 1)
+        self.assertEqual(response.data["expiry"]["within_30_days"], 1)
+        self.assertEqual(response.data["overdue"]["commitment_count"], 1)
+        self.assertEqual(response.data["non_financial"]["contribution_count"], 1)
+        self.assertEqual(response.data["non_financial"]["estimated_value_gbp"], "50.00")
+
+    def test_viewer_receives_safe_counts_without_financial_values(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Safe Sponsor")
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+            agreed_amount=Decimal("999.00"),
+        )
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get("/api/v1/sponsors/dashboard/?period=current_year")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["financial_data_available"])
+        self.assertIsNone(response.data["sponsors"]["classification_counts"])
+        self.assertIsNone(response.data["arrangements"])
+        self.assertIsNone(response.data["financial"])
+        self.assertIsNone(response.data["fulfilment"])
+        self.assertIsNone(response.data["expiry"])
+        self.assertIsNone(response.data["overdue"])
+        self.assertIsNone(response.data["non_financial"])
+
+    def test_reporting_requires_active_crm_admission(self):
+        self.assertEqual(self.client.get("/api/v1/sponsors/reporting/").status_code, 401)
+        self.client.force_authenticate(User.objects.create_user(email="phase8-no-role@example.invalid", password="password"))
+        self.assertEqual(self.client.get("/api/v1/sponsors/reporting/").status_code, 403)
+
+    def test_reporting_rejects_unapproved_month_period(self):
+        self.client.force_authenticate(self.manager)
+        response = self.client.get("/api/v1/sponsors/dashboard/?period=current_month")
+        self.assertEqual(response.status_code, 400)
+

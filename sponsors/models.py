@@ -6,6 +6,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 from django.utils import timezone
+from urllib.parse import urlsplit
 
 
 class NonDeletingQuerySet(models.QuerySet):
@@ -68,6 +69,7 @@ class Sponsor(models.Model):
     last_name = models.CharField(max_length=150, blank=True)
     organization_name = models.CharField(max_length=255, blank=True)
     website_url = models.URLField(max_length=500, blank=True)
+    linkedin_url = models.URLField(max_length=500, blank=True)
     description = models.TextField(blank=True)
     industry = models.CharField(max_length=150, blank=True)
     location = models.CharField(max_length=255, blank=True)
@@ -105,6 +107,10 @@ class Sponsor(models.Model):
             if not self.organization_name.strip(): errors["organization_name"] = "Organization name is required."
             if self.first_name.strip() or self.last_name.strip(): errors["first_name"] = "Individual names are not valid for an organization."
         else: errors["sponsor_type"] = "Choose a Sponsor type."
+        if self.linkedin_url.strip():
+            hostname = (urlsplit(self.linkedin_url.strip()).hostname or "").casefold().removeprefix("www.")
+            if hostname != "linkedin.com" and not hostname.endswith(".linkedin.com"):
+                errors["linkedin_url"] = "LinkedIn URL must use the linkedin.com domain."
         if errors: raise ValidationError(errors)
 
     def save(self, *args, **kwargs):

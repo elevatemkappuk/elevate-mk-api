@@ -184,11 +184,61 @@ Corrections preserve the original display facts and record correction actor,
 timestamp, reason and revision. Withdrawal, suppression, applicable privacy
 restrictions and Event publication policy remain authoritative.
 
+Read-only CRM sponsorship projections are available at:
+
+- `GET /api/v1/events/{event_id}/sponsorships/`
+- `GET /api/v1/event-series/{event_series_id}/sponsorships/`
+- `GET /api/v1/historical-sponsor-recognitions/` (optional `event_id` and
+  `sponsor_id` filters)
+- `GET /api/v1/historical-sponsor-recognitions/{recognition_id}/`
+
+These routes require the active CRM admission policy and `EVENTS_READ`, return
+`private, no-store` responses, deduplicate contextual Sponsor rows, and expose
+only arrangement revision/provenance, authorization and exclusion/suppression
+state. Historical projections use preserved display facts and opaque branding
+availability only; they never substitute current Sponsor identity data.
+
 Event and Event Series media uploads now use pending storage markers and
 reference-safe compensation on database or audit failure. A marker may remain
 after an infrastructure crash; recovery must inspect the marker age and verify
 that no `EventMedia` row references the object before cleanup. This does not
 make external storage atomic with the database.
+
+## Phase 7 public recognition readiness
+
+Dedicated public read routes cover organization-wide recognition, published
+public Events, public Event Series and completed historical recognition. They
+use a public-only allowlist and recheck confirmed arrangement dates, explicit
+authorization, exclusions, suppression, Sponsor lifecycle, Event publication
+and historical withdrawal. Historical display names and ordering are preserved;
+missing historical facts are not replaced with current Sponsor data.
+
+Public branding is available only through nested eligible routes. Private
+agreement documents, storage keys, revisions, provenance and commercial or
+representative fields are never exposed. Public responses and images use a
+`Cache-Control: no-store` to minimize retention after withdrawal or replacement;
+bytes already delivered to a browser cannot be recalled. The public surface is
+disabled by default and requires the explicit
+`PUBLIC_SPONSOR_RECOGNITION_API_ENABLED` deployment setting. This is API
+readiness, not production exposure; deployment routing and CDN/CORS require
+final review.
+
+## Deferred lifecycle enhancement
+
+## Phase 8 dashboard and LinkedIn support
+
+The CRM Sponsor dashboard consumes `GET /api/v1/sponsors/dashboard/` and does
+not calculate financial or lifecycle aggregates in Angular. Supported periods
+are current calendar year, selected calendar year, all time and inclusive
+custom date range. Viewer responses contain only non-sensitive Sponsor totals;
+classification, commercial, financial, expiry, overdue and contribution
+aggregates are withheld server-side. Admin and Manager responses include the authorized
+commercial projections and use private no-store responses.
+
+Sponsor records include an optional `linkedin_url`, validated to the
+`linkedin.com` domain and exposed through the existing staff profile contract
+and approved public recognition allowlist. No external synchronization is
+performed.
 
 ## Deferred lifecycle enhancement
 

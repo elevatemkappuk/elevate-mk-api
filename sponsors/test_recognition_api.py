@@ -1,0 +1,92 @@
+from datetime import date, datetime, timezone
+from unittest.mock import patch
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounts.models import User
+from events.models import Event
+from people.models import Person
+from sponsors.models import (
+    ArrangementScope, ArrangementStatus, ContributionType,
+    EventSponsorRecognitionSnapshot, HistoricalEventSponsorRecognition,
+    HistoricalEventSponsorshipSource, HistoricalSourceProvenance, Sponsor,
+    SponsorType, SponsorshipArrangement,
+)
+from staff_access.models import CapabilityDefinition, StaffRole, StaffRoleAssignment
+from config.test_utils import test_actor
+
+
+class RecognitionReadAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(email="recognition-admin@example.invalid", password="pass", person_first_name="Recognition", person_last_name="Admin", person_record_type=Person.RecordType.STAFF)
+        self.viewer = User.objects.create_user(email="recognition-viewer@example.invalid", password="pass", person_first_name="Recognition", person_last_name="Viewer", person_record_type=Person.RecordType.STAFF)
+        actor = test_actor()
+        StaffRoleAssignment.objects.assign_role(user=self.admin, role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN), assigned_by=actor)
+        StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.objects.get(code=StaffRole.CRM_VIEWER), assigned_by=actor)
+        self.sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Read Sponsor")
+        self.event = Event.objects.create(name="Read Event", start_at=datetime(2027, 1, 1, tzinfo=timezone.utc), timezone="UTC")
+        self.arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT, event=self.event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            publication_authorized=True, start_date=date(2026, 1, 1),
+        )
+
+    def test_contextual_read_is_deduplicated_and_no_store(self):
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"/api/v1/events/{self.event.pk}/sponsorships/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["sponsor"]["organization_name"], "Read Sponsor")
+        self.assertNotIn("agreed_amount", response.data[0])
+
+    def test_historical_read_is_paginated_and_viewer_safe(self):
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(
+            event=self.event, historical_cutoff_at=self.event.start_at,
+            source_event_start_at=self.event.start_at, source_event_status=Event.Status.SCHEDULED,
+            source_event_updated_at=self.event.updated_at,
+        )
+        recognition = HistoricalEventSponsorRecognition.objects.create(
+            snapshot=snapshot, event=self.event, sponsor=self.sponsor,
+            historical_display_name="Historical Read Sponsor", effective_at=self.event.start_at,
+            historical_branding_storage_object_key="opaque:branding",
+        )
+        HistoricalEventSponsorshipSource.objects.create(
+            recognition=recognition, arrangement=self.arrangement,
+            provenance=HistoricalSourceProvenance.DIRECT,
+        )
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get("/api/v1/historical-sponsor-recognitions/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("results", response.data)
+        self.assertEqual(response.data["results"][0]["historical_display_name"], "Historical Read Sponsor")
+        self.assertTrue(response.data["results"][0]["historical_branding_available"])
+        self.assertNotIn("storage_object_key", response.data["results"][0])
+
+    def test_viewer_cannot_receive_admin_correction_action(self):
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(
+            event=self.event, historical_cutoff_at=self.event.start_at,
+            source_event_start_at=self.event.start_at, source_event_status=Event.Status.SCHEDULED,
+            source_event_updated_at=self.event.updated_at,
+        )
+        HistoricalEventSponsorRecognition.objects.create(
+            snapshot=snapshot, event=self.event, sponsor=self.sponsor,
+            historical_display_name="Historical Read Sponsor", effective_at=self.event.start_at,
+        )
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get("/api/v1/historical-sponsor-recognitions/")
+        self.assertEqual(response.data["results"][0]["available_actions"], [])
+
+    @patch("sponsors.recognition_views.user_has_capability")
+    def test_event_recognition_mutation_requires_events_read(self, has_capability):
+        has_capability.side_effect = lambda user, capability, request=None: capability != CapabilityDefinition.EVENTS_READ
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/exclusion/",
+            {"expected_revision": 1, "reason": "No public recognition for this Event."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.arrangement.event_exclusions.filter(is_active=True).exists())

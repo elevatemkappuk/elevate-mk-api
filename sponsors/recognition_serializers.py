@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from sponsors.serializers import SponsorRepresentationSerializer
+
 
 class RecognitionRelationshipSerializer(serializers.Serializer):
     expected_revision = serializers.IntegerField(min_value=1)
@@ -34,3 +36,46 @@ class RetrospectiveRecognitionSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("A justification is required.")
         return value
+
+
+class RecognitionArrangementSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    scope = serializers.CharField()
+    revision = serializers.IntegerField()
+    publication_authorized = serializers.BooleanField()
+    provenance = serializers.CharField()
+    excluded = serializers.BooleanField()
+    suppressed = serializers.BooleanField()
+
+
+class ContextualRecognitionSerializer(serializers.Serializer):
+    sponsor = serializers.SerializerMethodField()
+    sponsor_id = serializers.IntegerField()
+    arrangements = RecognitionArrangementSerializer(many=True)
+    recognition_authorized = serializers.BooleanField()
+    suppressed = serializers.BooleanField()
+
+    def get_sponsor(self, instance):
+        return SponsorRepresentationSerializer(instance["sponsor"], context={
+            "request": self.context.get("request"),
+            "private_projection": self.context.get("private_projection", False),
+            "classification_getter": self.context.get("classification_getter"),
+        }).data
+
+
+class HistoricalRecognitionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    event_id = serializers.IntegerField()
+    event_name = serializers.CharField()
+    sponsor_id = serializers.IntegerField()
+    historical_display_name = serializers.CharField()
+    historical_branding_available = serializers.BooleanField()
+    recognition_order = serializers.IntegerField(allow_null=True)
+    public_recognition_authorized = serializers.BooleanField()
+    recognition_withdrawn = serializers.BooleanField()
+    effective_at = serializers.DateTimeField()
+    recorded_at = serializers.DateTimeField()
+    revision = serializers.IntegerField()
+    corrected_at = serializers.DateTimeField(allow_null=True)
+    source_arrangements = serializers.ListField()
+    available_actions = serializers.ListField()

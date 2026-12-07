@@ -2,12 +2,153 @@ from django.core.exceptions import PermissionDenied, ValidationError as DjangoVa
 from django.http import Http404
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.pagination import PageNumberPagination
+from django.db.models import Q
+from django.utils import timezone
+from zoneinfo import ZoneInfo
 
-from sponsors.recognition_serializers import HistoricalRecognitionCorrectionSerializer, RecognitionRelationshipSerializer, RetrospectiveRecognitionSerializer
-from sponsors.recognition_services import retrospectively_authorize_recognition, set_inheritance_exclusion, set_recognition_suppression, update_historical_recognition
+from sponsors.recognition_serializers import (ContextualRecognitionSerializer,
+    HistoricalRecognitionCorrectionSerializer, HistoricalRecognitionSerializer,
+    RecognitionRelationshipSerializer, RetrospectiveRecognitionSerializer)
+from sponsors.recognition_services import (resolve_event_recognition,
+    retrospectively_authorize_recognition, set_inheritance_exclusion,
+    set_recognition_suppression, update_historical_recognition)
 from sponsors.views import SponsorBaseView
-from sponsors.models import EventRecognitionSuppression, EventSponsorshipExclusion, HistoricalEventSponsorRecognition
-from sponsors.services import can_archive, can_manage
+from sponsors.models import (ArrangementScope, ArrangementStatus,
+    EventRecognitionSuppression, EventSponsorshipExclusion,
+    HistoricalEventSponsorRecognition, SponsorshipArrangement)
+from events.models import Event, EventSeries
+from staff_access.models import CapabilityDefinition
+from staff_access.permissions import user_has_capability
+from sponsors.services import can_archive, can_manage, classification
+
+
+def _event_read_allowed(request):
+    return user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request)
+
+
+def _contextual_rows_for_series(series):
+    arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
+        status=ArrangementStatus.CONFIRMED,
+    ).filter(Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=series.pk) | Q(scope=ArrangementScope.ORGANIZATION_WIDE)) \
+        .exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
+    rows = {}
+    for arrangement in arrangements:
+        row = rows.setdefault(arrangement.sponsor_id, {"sponsor": arrangement.sponsor, "arrangements": [], "suppressed": False})
+        row["arrangements"].append(arrangement)
+    return list(rows.values())
+
+
+def _contextual_rows_for_event(event):
+    local_date = timezone.localtime(event.start_at, timezone=ZoneInfo(event.timezone)).date()
+    arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
+        status=ArrangementStatus.CONFIRMED, start_date__lte=local_date,
+    ).filter(Q(end_date__isnull=True) | Q(end_date__gte=local_date)).filter(
+        Q(scope=ArrangementScope.ORGANIZATION_WIDE)
+        | Q(scope=ArrangementScope.EVENT, event_id=event.pk)
+        | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
+    ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
+    excluded = set(EventSponsorshipExclusion.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
+    suppressed = set(EventRecognitionSuppression.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
+    rows = {}
+    for arrangement in arrangements:
+        row = rows.setdefault(arrangement.sponsor_id, {"sponsor": arrangement.sponsor, "arrangements": [], "suppressed": False})
+        row["arrangements"].append({"item": arrangement, "excluded": arrangement.pk in excluded, "suppressed": arrangement.pk in suppressed})
+        row["suppressed"] = row["suppressed"] or arrangement.pk in suppressed
+    return list(rows.values())
+
+
+def _contextual_data(rows):
+    result = []
+    for row in rows:
+        arrangements = []
+        for value in row["arrangements"]:
+            item = value.get("item", value) if isinstance(value, dict) else value
+            arrangements.append({
+                "id": item.pk, "scope": item.scope, "revision": item.revision,
+                "publication_authorized": bool(item.publication_authorized),
+                "provenance": "DIRECT" if item.scope == ArrangementScope.EVENT else "INHERITED",
+                "excluded": bool(value.get("excluded", False)) if isinstance(value, dict) else False,
+                "suppressed": bool(value.get("suppressed", False)) if isinstance(value, dict) else False,
+            })
+        result.append({"sponsor": row["sponsor"], "sponsor_id": row["sponsor"].pk,
+                       "arrangements": arrangements,
+                       "recognition_authorized": any(
+                           item["publication_authorized"] and not item["excluded"] and not item["suppressed"]
+                           for item in arrangements
+                       ),
+                       "suppressed": bool(row.get("suppressed"))})
+    return result
+
+
+class ContextualEventRecognitionView(SponsorBaseView):
+    def get(self, request, event_id):
+        if not _event_read_allowed(request):
+            return self.deny(operation="API_GET_EVENT_SPONSORSHIPS", reason_code="EVENTS_READ_REQUIRED")
+        try:
+            event = Event.objects.select_related("series").get(pk=event_id)
+        except Event.DoesNotExist:
+            raise Http404
+        data = _contextual_data(_contextual_rows_for_event(event))
+        return Response(ContextualRecognitionSerializer(data, many=True, context={"request": request, "private_projection": can_manage(request.user), "classification_getter": classification}).data)
+
+
+class ContextualEventSeriesRecognitionView(SponsorBaseView):
+    def get(self, request, event_series_id):
+        if not _event_read_allowed(request):
+            return self.deny(operation="API_GET_EVENT_SERIES_SPONSORSHIPS", reason_code="EVENTS_READ_REQUIRED")
+        try:
+            series = EventSeries.objects.get(pk=event_series_id)
+        except EventSeries.DoesNotExist:
+            raise Http404
+        data = _contextual_data(_contextual_rows_for_series(series))
+        return Response(ContextualRecognitionSerializer(data, many=True, context={"request": request, "private_projection": can_manage(request.user), "classification_getter": classification}).data)
+
+
+def _historical_data(record, request):
+    return {
+        "id": record.pk, "event_id": record.event_id, "event_name": record.event.name,
+        "sponsor_id": record.sponsor_id, "historical_display_name": record.historical_display_name,
+        "historical_branding_available": bool(record.historical_branding_storage_object_key),
+        "recognition_order": record.recognition_order,
+        "public_recognition_authorized": record.public_recognition_authorized,
+        "recognition_withdrawn": record.recognition_withdrawn,
+        "effective_at": record.effective_at, "recorded_at": record.recorded_at,
+        "revision": record.revision, "corrected_at": record.corrected_at,
+        "source_arrangements": [{"id": source.arrangement_id, "provenance": source.provenance,
+                                 "source_revision": source.source_revision}
+                                for source in record.source_arrangements.all()],
+        "available_actions": ((["withdraw"] if can_manage(request.user) else [])
+                              + (["correct"] if can_archive(request.user) else [])),
+    }
+
+
+class HistoricalRecognitionListView(SponsorBaseView):
+    def get(self, request):
+        if not _event_read_allowed(request):
+            return self.deny(operation="API_GET_HISTORICAL_SPONSOR_RECOGNITIONS", reason_code="EVENTS_READ_REQUIRED")
+        queryset = HistoricalEventSponsorRecognition.objects.select_related("event").prefetch_related("source_arrangements").order_by("event_id", "recognition_order", "id")
+        if request.query_params.get("event_id"):
+            queryset = queryset.filter(event_id=request.query_params["event_id"])
+        if request.query_params.get("sponsor_id"):
+            queryset = queryset.filter(sponsor_id=request.query_params["sponsor_id"])
+        paginator = PageNumberPagination()
+        paginator.page_size = 25
+        paginator.page_size_query_param = "page_size"
+        paginator.max_page_size = 100
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        return paginator.get_paginated_response(HistoricalRecognitionSerializer([_historical_data(item, request) for item in page], many=True).data)
+
+
+class HistoricalRecognitionDetailView(SponsorBaseView):
+    def get(self, request, recognition_id):
+        if not _event_read_allowed(request):
+            return self.deny(operation="API_GET_HISTORICAL_SPONSOR_RECOGNITION", reason_code="EVENTS_READ_REQUIRED")
+        try:
+            record = HistoricalEventSponsorRecognition.objects.select_related("event").prefetch_related("source_arrangements").get(pk=recognition_id)
+        except HistoricalEventSponsorRecognition.DoesNotExist:
+            raise Http404
+        return Response(HistoricalRecognitionSerializer(_historical_data(record, request)).data)
 
 
 class RecognitionMutationView(SponsorBaseView):
@@ -15,6 +156,8 @@ class RecognitionMutationView(SponsorBaseView):
     active = True
 
     def post(self, request, event_id, arrangement_id):
+        if not _event_read_allowed(request):
+            return self.deny(operation=f"API_{self.mode.upper()}", reason_code="EVENTS_READ_REQUIRED")
         if not can_manage(request.user):
             return self.deny(operation=f"API_{self.mode.upper()}", reason_code="SPONSOR_MANAGEMENT_REQUIRED")
         serializer = RecognitionRelationshipSerializer(data=request.data)

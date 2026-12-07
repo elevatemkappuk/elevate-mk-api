@@ -891,3 +891,16 @@ soft removal. CRM Viewers do not receive agreement-document metadata or
 binary access, and cannot mutate branding. Every media route rechecks the
 Sponsor or arrangement parent scope, lifecycle restrictions and current
 session capability; denial events use privacy-safe operation and reason codes.
+
+### Public Sponsor recognition
+
+Public recognition is a separate unauthenticated read surface, not a Sponsor
+directory or arbitrary Sponsor lookup. The API rechecks public Event or Series
+visibility, publication/lifecycle state, arrangement dates, explicit
+authorization, exclusions, suppression, Sponsor lifecycle and historical
+withdrawal before returning a row or logo. Public serializers never reuse CRM
+projections or disclose private commercial, representative, audit, revision,
+provenance or storage-key data.
+Historical descriptions and websites are current public-safe Sponsor fields by
+approved contract; historical display names, branding and ordering remain
+snapshot-derived and are never reconstructed from current Sponsor data.

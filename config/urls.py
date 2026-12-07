@@ -39,6 +39,6 @@ urlpatterns = [
     path('api/v1/', include('community.urls')),
     path('api/v1/', include('staff_access.urls')),
     path('api/v1/', include('brevo_marketing.urls')),
-    path('api/v1/', include('events.urls')),
     path('api/v1/', include('sponsors.urls')),
+    path('api/v1/', include('events.urls')),
 ]

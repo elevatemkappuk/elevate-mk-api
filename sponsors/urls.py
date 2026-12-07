@@ -25,9 +25,35 @@ from sponsors.media_views import (
     SponsorBrandingListCreateView,
     SponsorBrandingPreviewView,
 )
-from sponsors.recognition_views import HistoricalRecognitionCorrectionView, HistoricalRecognitionWithdrawalView, RecognitionMutationView, RecognitionSuppressionMutationView, RestoreInheritanceExclusionView, RestoreRecognitionSuppressionView, RetrospectiveRecognitionView
+from sponsors.recognition_views import (ContextualEventRecognitionView,
+    ContextualEventSeriesRecognitionView, HistoricalRecognitionCorrectionView,
+    HistoricalRecognitionDetailView, HistoricalRecognitionListView,
+    HistoricalRecognitionWithdrawalView, RecognitionMutationView,
+    RecognitionSuppressionMutationView, RestoreInheritanceExclusionView,
+    RestoreRecognitionSuppressionView, RetrospectiveRecognitionView)
+from sponsors.public_views import (
+    PublicEventLogoView, PublicEventRecognitionView, PublicEventSeriesLogoView,
+    PublicEventSeriesRecognitionView, PublicHistoricalLogoView,
+    PublicHistoricalRecognitionView, PublicOrganizationLogoView,
+    PublicOrganizationRecognitionView,
+)
+from sponsors.reporting_views import SponsorReportingView
 
 urlpatterns = [
+    path("sponsors/dashboard/", SponsorReportingView.as_view(), name="sponsor-dashboard"),
+    path("sponsors/reporting/", SponsorReportingView.as_view(), name="sponsor-reporting"),
+    path("public/sponsor-recognition/", PublicOrganizationRecognitionView.as_view(), name="public-organization-sponsor-recognition"),
+    path("public/sponsor-recognition/<int:sponsor_id>/logo/", PublicOrganizationLogoView.as_view(), name="public-organization-sponsor-logo"),
+    path("public/events/<uuid:public_id>/sponsors/", PublicEventRecognitionView.as_view(), name="public-event-sponsor-recognition"),
+    path("public/events/<uuid:public_id>/sponsors/<int:sponsor_id>/logo/", PublicEventLogoView.as_view(), name="public-event-sponsor-logo"),
+    path("public/event-series/<uuid:public_id>/sponsors/", PublicEventSeriesRecognitionView.as_view(), name="public-event-series-sponsor-recognition"),
+    path("public/event-series/<uuid:public_id>/sponsors/<int:sponsor_id>/logo/", PublicEventSeriesLogoView.as_view(), name="public-event-series-sponsor-logo"),
+    path("public/events/<uuid:public_id>/historical-sponsors/", PublicHistoricalRecognitionView.as_view(), name="public-historical-sponsor-recognition"),
+    path("public/events/<uuid:public_id>/historical-sponsors/<int:recognition_id>/logo/", PublicHistoricalLogoView.as_view(), name="public-historical-sponsor-logo"),
+    path("events/<int:event_id>/sponsorships/", ContextualEventRecognitionView.as_view(), name="event-sponsorships"),
+    path("event-series/<int:event_series_id>/sponsorships/", ContextualEventSeriesRecognitionView.as_view(), name="event-series-sponsorships"),
+    path("historical-sponsor-recognitions/", HistoricalRecognitionListView.as_view(), name="historical-sponsor-recognition-list"),
+    path("historical-sponsor-recognitions/<int:recognition_id>/", HistoricalRecognitionDetailView.as_view(), name="historical-sponsor-recognition-detail"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/exclusion/", RecognitionMutationView.as_view(), name="event-sponsorship-exclusion"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/exclusion/restore/", RestoreInheritanceExclusionView.as_view(), name="event-sponsorship-exclusion-restore"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/suppression/", RecognitionSuppressionMutationView.as_view(), name="event-recognition-suppression"),
