@@ -68,20 +68,23 @@ def _require_revision(instance, expected_revision, field="expected_revision"):
         raise ValidationError({field: "The record changed; refresh and retry."})
 
 
-def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(), sponsor_id=None):
-    metadata = {
+def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(), sponsor_id=None, arrangement_id=None, **metadata):
+    audit_metadata = {
         "operation": operation,
         "outcome": "SUCCEEDED",
         "fields": sorted(set(fields)),
     }
     if sponsor_id is not None:
-        metadata["sponsor_id"] = sponsor_id
+        audit_metadata["sponsor_id"] = sponsor_id
+    if arrangement_id is not None:
+        audit_metadata["arrangement_id"] = arrangement_id
+    audit_metadata.update(metadata)
     return record_audit_event(
         action=AuditEvent.Action.EVENT_UPDATED,
         actor_user=actor,
         entity_type=entity_type,
         entity_id=entity_id,
-        metadata=metadata,
+        metadata=audit_metadata,
         changes={field: {"changed": True} for field in sorted(set(fields))},
         request_id=getattr(request, "request_id", None),
     )
@@ -330,7 +333,8 @@ def renew_arrangement(*, arrangement_id, actor, expected_revision, request=None,
     renewal.save()
     _audit(entity_type="SponsorshipArrangement", entity_id=renewal.pk, actor=actor,
            operation="SPONSOR_ARRANGEMENT_RENEWED", request=request,
-           fields=set(overrides) | {"renewal_of"}, sponsor_id=source.sponsor_id)
+           fields=set(overrides) | {"renewal_of"}, sponsor_id=source.sponsor_id,
+           arrangement_id=renewal.pk, renewed_from_arrangement_id=source.pk)
     return renewal
 
 
@@ -360,7 +364,7 @@ def create_child(*, arrangement_id, kind, actor, expected_revision, request=None
     arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
     _audit(entity_type=entity_type, entity_id=child.pk, actor=actor,
            operation=f"SPONSOR_ARRANGEMENT_{kind.upper()}_CREATED", request=request,
-           fields=values.keys(), sponsor_id=arrangement.sponsor_id)
+           fields=values.keys(), sponsor_id=arrangement.sponsor_id, arrangement_id=arrangement.pk)
     return child
 
 
@@ -391,5 +395,5 @@ def update_child(*, arrangement_id, child_id, kind, actor, expected_revision,
         arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
         _audit(entity_type=entity_type, entity_id=child.pk, actor=actor,
                operation=f"SPONSOR_ARRANGEMENT_{kind.upper()}_UPDATED", request=request,
-               fields=values.keys(), sponsor_id=arrangement.sponsor_id)
+               fields=values.keys(), sponsor_id=arrangement.sponsor_id, arrangement_id=arrangement.pk)
     return child

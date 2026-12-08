@@ -1,5 +1,6 @@
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import CharField, Q, Subquery
+from django.db.models.functions import Cast
 from django.db.models.functions import Lower
 from django.http import Http404
 from rest_framework import permissions, status
@@ -8,8 +9,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
+from audit.models import AuditEvent
 from sponsors.arrangement_serializers import (
     ArrangementAmendSerializer,
+    ArrangementActivitySerializer,
     ArrangementChildCreateSerializer,
     ArrangementChildPatchSerializer,
     ArrangementChildRepresentationSerializer,
@@ -32,7 +35,7 @@ from sponsors.arrangement_services import (
     update_child,
     update_draft,
 )
-from sponsors.models import ElevateCommitment, SponsorshipArrangement, SponsorshipContribution
+from sponsors.models import ElevateCommitment, HistoricalEventSponsorshipSource, SponsorshipArrangement, SponsorshipContribution
 from sponsors.services import can_manage, classification, is_crm_user, private_projection
 
 
@@ -185,6 +188,41 @@ class ArrangementDetailView(ArrangementBaseView):
         except PermissionDenied:
             return self.deny(operation="API_PATCH_SPONSOR_ARRANGEMENT", arrangement_id=pk)
         return Response(_serialize(arrangement, request))
+
+
+class ArrangementActivityView(ArrangementBaseView):
+    def get(self, request, pk):
+        if not SponsorshipArrangement.objects.filter(pk=pk).exists():
+            raise Http404
+
+        child_targets = Q(
+            entity_type="SponsorshipContribution",
+            entity_id__in=Subquery(SponsorshipContribution.objects.filter(arrangement_id=pk).annotate(audit_id=Cast("pk", CharField())).values("audit_id")),
+        ) | Q(
+            entity_type="ElevateCommitment",
+            entity_id__in=Subquery(ElevateCommitment.objects.filter(arrangement_id=pk).annotate(audit_id=Cast("pk", CharField())).values("audit_id")),
+        )
+        historical_targets = Q(
+            entity_type="HistoricalEventSponsorRecognition",
+            entity_id__in=Subquery(HistoricalEventSponsorshipSource.objects.filter(arrangement_id=pk).annotate(audit_id=Cast("recognition_id", CharField())).values("audit_id")),
+        )
+        arrangement_metadata = Q(metadata__arrangement_id=pk) | Q(metadata__arrangement_id=str(pk))
+        renewal_metadata = Q(metadata__renewed_from_arrangement_id=pk) | Q(metadata__renewed_from_arrangement_id=str(pk))
+        queryset = AuditEvent.objects.filter(
+            Q(entity_type="SponsorshipArrangement", entity_id=str(pk))
+            | child_targets
+            | historical_targets
+            | Q(entity_type="SponsorshipAgreementDocument") & arrangement_metadata
+            | Q(entity_type__in=("EventSponsorshipExclusion", "EventRecognitionSuppression")) & arrangement_metadata
+            | (Q(entity_type="SponsorshipArrangement") & renewal_metadata)
+        ).filter(audit_domain=AuditEvent.Domain.OPERATIONAL).select_related("actor_user").order_by("-occurred_at", "-id")
+        paginator = ArrangementPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        return paginator.get_paginated_response(ArrangementActivitySerializer(
+            page,
+            many=True,
+            context={"private_projection": private_projection(request.user), "request": request},
+        ).data)
 
 
 class ArrangementConfirmView(ArrangementBaseView):

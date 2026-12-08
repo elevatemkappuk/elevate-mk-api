@@ -328,6 +328,7 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/contributions/{child_id}/` | Parent-scoped CRM access |
 | `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/{child_id}/` | Parent-scoped CRM access |
+| `GET` | `/api/v1/sponsors/arrangements/{id}/activity/` | Paginated, parent-scoped arrangement audit projection; private no-store response |
 
 ### Sponsor branding and agreement documents
 

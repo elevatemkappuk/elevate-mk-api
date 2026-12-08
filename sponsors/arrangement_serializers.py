@@ -177,6 +177,63 @@ class ArrangementChildRepresentationSerializer(serializers.Serializer):
         return data
 
 
+ARRANGEMENT_ACTIVITY_LABELS = {
+    "SPONSOR_ARRANGEMENT_CREATED": "Arrangement created",
+    "SPONSOR_ARRANGEMENT_DRAFT_UPDATED": "Draft arrangement updated",
+    "SPONSOR_ARRANGEMENT_CONFIRMED": "Arrangement confirmed",
+    "SPONSOR_ARRANGEMENT_AMENDED": "Arrangement amended",
+    "SPONSOR_ARRANGEMENT_TERMINATED": "Arrangement terminated",
+    "SPONSOR_ARRANGEMENT_CANCELLED": "Arrangement cancelled",
+    "SPONSOR_ARRANGEMENT_RENEWED": "Arrangement renewed",
+    "SPONSOR_ARRANGEMENT_CONTRIBUTION_CREATED": "Non-financial contribution added",
+    "SPONSOR_ARRANGEMENT_CONTRIBUTION_UPDATED": "Non-financial contribution updated",
+    "SPONSOR_ARRANGEMENT_COMMITMENT_CREATED": "Elevate commitment added",
+    "SPONSOR_ARRANGEMENT_COMMITMENT_UPDATED": "Elevate commitment updated",
+    "SPONSOR_AGREEMENT_DOCUMENT_UPLOADED": "Agreement document uploaded",
+    "SPONSOR_AGREEMENT_DOCUMENT_REPLACED": "Agreement document replaced",
+    "SPONSOR_AGREEMENT_DOCUMENT_METADATA_UPDATED": "Agreement document details updated",
+    "SPONSOR_AGREEMENT_DOCUMENT_REMOVED": "Agreement document removed",
+    "INHERITANCE_EXCLUSION_UPDATED": "Recognition inheritance updated",
+    "RECOGNITION_SUPPRESSION_UPDATED": "Recognition suppression updated",
+    "HISTORICAL_RECOGNITION_PUBLISHED": "Historical recognition authorised",
+    "HISTORICAL_RECOGNITION_WITHDRAWN": "Historical recognition withdrawn",
+    "HISTORICAL_RECOGNITION_CORRECTED": "Historical recognition corrected",
+}
+
+
+class ArrangementActivitySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    action = serializers.CharField()
+    label = serializers.SerializerMethodField()
+    occurred_at = serializers.DateTimeField()
+    entity_type = serializers.CharField()
+    entity_id = serializers.CharField(allow_null=True)
+    actor = serializers.SerializerMethodField()
+    fields = serializers.SerializerMethodField()
+
+    def _operation(self, instance):
+        return str((instance.metadata or {}).get("operation") or "")
+
+    def get_label(self, instance):
+        operation = self._operation(instance)
+        return ARRANGEMENT_ACTIVITY_LABELS.get(operation, "Arrangement activity")
+
+    def get_actor(self, instance):
+        actor = instance.actor_user
+        if actor is None:
+            return None
+        return {"id": actor.pk, "email": actor.email if self.context.get("private_projection") else None}
+
+    def get_fields(self, instance):
+        if not self.context.get("private_projection", False):
+            return []
+        fields = (instance.metadata or {}).get("fields")
+        if not isinstance(fields, (list, tuple)):
+            fields = list((instance.changes or {}).keys())
+        hidden = {"agreed_amount", "received_amount", "estimated_value_gbp", "payment_due_date", "agreement_summary"}
+        return [str(field) for field in fields if str(field) not in hidden]
+
+
 class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     sponsor = serializers.SerializerMethodField()
     sponsor_id = serializers.IntegerField(read_only=True)

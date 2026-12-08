@@ -5,6 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounts.models import User
+from audit.models import AuditEvent
 from people.models import Person
 from sponsors.models import ArrangementStatus, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
 from staff_access.models import StaffRole, StaffRoleAssignment
@@ -114,3 +115,31 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         response = self.client.post(f"{self.url}{arrangement.pk}/contributions/", {"expected_revision": 2, "description": "New obligation"}, format="json")
         self.assertEqual(response.status_code, 400)
+
+    def test_arrangement_activity_includes_parent_children_and_documents_without_private_values(self):
+        self.client.force_authenticate(self.admin)
+        arrangement = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "MIXED",
+            "agreed_amount": "100.00",
+        }, format="json").data
+        self.client.post(f"{self.url}{arrangement['id']}/contributions/", {
+            "expected_revision": arrangement["revision"], "description": "Design support", "estimated_value_gbp": "25.00",
+        }, format="json")
+        response = self.client.get(f"{self.url}{arrangement['id']}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        labels = {entry["label"] for entry in response.data["results"]}
+        self.assertIn("Arrangement created", labels)
+        self.assertIn("Non-financial contribution added", labels)
+        self.assertTrue(all("agreed_amount" not in entry["fields"] for entry in response.data["results"]))
+
+    def test_arrangement_activity_isolation_and_viewer_actor_projection(self):
+        self.client.force_authenticate(self.admin)
+        first = self.client.post(self.url, {"sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "NON_FINANCIAL"}, format="json").data
+        other_sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Other Sponsor")
+        second = self.client.post(self.url, {"sponsor_id": other_sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "NON_FINANCIAL"}, format="json").data
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"{self.url}{first['id']}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(all(entry["entity_id"] != str(second["id"]) for entry in response.data["results"]))
+        self.assertTrue(all(entry["actor"] is None or entry["actor"]["email"] is None for entry in response.data["results"]))
