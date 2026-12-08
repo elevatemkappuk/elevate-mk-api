@@ -48,6 +48,24 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.data["status"], "CONFIRMED")
         self.assertEqual(response.data["outstanding_amount"], "100.00")
 
+    def test_payment_status_is_backend_derived_and_overdue_is_separate(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "FINANCIAL", "agreed_amount": "1250000.00",
+            "received_amount": "400.00", "payment_due_date": str(date.today()),
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["payment_status"], "PARTIALLY_PAID")
+        self.assertTrue(response.data["payment_overdue"])
+
+        response = self.client.patch(f"{self.url}{response.data['id']}/", {
+            "expected_revision": response.data["revision"], "received_amount": "1250000.00",
+        }, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["payment_status"], "PAID")
+        self.assertFalse(response.data["payment_overdue"])
+
     def test_viewer_receives_nonconfidential_projection_and_cannot_mutate(self):
         self.client.force_authenticate(self.admin)
         response = self.client.post(self.url, {

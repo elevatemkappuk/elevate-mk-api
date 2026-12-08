@@ -182,6 +182,29 @@ class SponsorshipArrangement(models.Model):
     def outstanding_amount(self): return None if self.agreed_amount is None else self.agreed_amount - self.received_amount
 
     @property
+    def payment_status(self):
+        """Backend-authoritative payment presentation for financial arrangements."""
+        if self.contribution_type == ContributionType.NON_FINANCIAL or self.agreed_amount is None:
+            return "NOT_APPLICABLE"
+        if self.received_amount >= self.agreed_amount:
+            return "PAID"
+        if self.received_amount > Decimal("0.00"):
+            return "PARTIALLY_PAID"
+        if self.payment_due_date and self.payment_due_date <= timezone.localdate():
+            return "UNPAID"
+        return "AGREED"
+
+    @property
+    def payment_overdue(self):
+        return bool(
+            self.payment_due_date
+            and self.payment_due_date <= timezone.localdate()
+            and self.outstanding_amount is not None
+            and self.outstanding_amount > Decimal("0.00")
+            and self.payment_status in {"UNPAID", "PARTIALLY_PAID"}
+        )
+
+    @property
     def effective_status(self):
         """Return the date-derived lifecycle state exposed by the arrangement API."""
         if self.status == ArrangementStatus.DRAFT:

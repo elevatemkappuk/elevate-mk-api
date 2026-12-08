@@ -239,6 +239,8 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     sponsor_id = serializers.IntegerField(read_only=True)
     display_name = serializers.SerializerMethodField()
     effective_status = serializers.CharField(read_only=True)
+    payment_status = serializers.CharField(read_only=True)
+    payment_overdue = serializers.BooleanField(read_only=True)
     outstanding_amount = serializers.SerializerMethodField()
     total_contribution_estimate = serializers.SerializerMethodField()
     total_commitment_estimate = serializers.SerializerMethodField()
@@ -254,7 +256,7 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
             "agreement_summary", "agreed_amount", "received_amount", "outstanding_amount",
             "agreement_date",
             "total_contribution_estimate", "total_commitment_estimate", "payment_due_date",
-            "start_date", "end_date", "status", "effective_status", "publication_authorized",
+            "start_date", "end_date", "status", "effective_status", "payment_status", "payment_overdue", "publication_authorized",
             "revision", "created_at", "updated_at", "is_private_projection", "contributions",
             "elevate_commitments",
         ]
