@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import struct
 import importlib
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
@@ -44,6 +45,29 @@ class VenueSnapshotFoundationTests(TestCase):
         self.starts_at = timezone.now()
         self.venue = Venue.objects.create(name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes", postcode="MK1 1AA")
         self.other_venue = Venue.objects.create(name="Gallery", address_line_1="2 High Street", town="Milton Keynes", postcode="MK2 2BB")
+
+    @patch("events.services.user_has_capability", return_value=True)
+    def test_location_freshness_locks_nullable_location_sources_without_outer_join(self, _has_capability):
+        event = Event.objects.create(name="Freshness without venue", start_at=self.starts_at + timedelta(days=2), timezone="Europe/London")
+
+        result = location_freshness(record=event, actor=Mock())
+
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["record_id"], event.pk)
+
+    @patch("events.services.user_has_capability", return_value=True)
+    def test_event_series_location_freshness_uses_the_same_nullable_safe_locking(self, _has_capability):
+        series = EventSeries.objects.create(
+            title="Freshness series without venue",
+            first_start_at=self.starts_at + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+
+        result = location_freshness(record=series, actor=Mock())
+
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["record_id"], series.pk)
 
     def test_event_and_series_serializers_reject_client_snapshots(self):
         event = Event(name="Event", start_at=self.starts_at, timezone="Europe/London")
@@ -258,6 +282,30 @@ class EventLocationContractEndpointTests(TestCase):
                 restricted_by=self.actor,
             )
         return user
+
+    def test_ineligible_location_freshness_returns_controlled_validation_for_event_and_series(self):
+        client = self._client(self.manager)
+        event = Event.objects.create(
+            name="Completed location event",
+            start_at=timezone.now() - timedelta(days=1),
+            timezone="Europe/London",
+            status=Event.Status.COMPLETED,
+        )
+        series = EventSeries.objects.create(
+            title="Inactive location series",
+            first_start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency":"WEEKLY"}',
+            is_active=False,
+        )
+
+        event_response = client.get(f"/api/v1/events/{event.pk}/location/freshness/")
+        series_response = client.get(f"/api/v1/event-series/{series.pk}/location/freshness/")
+
+        self.assertEqual(event_response.status_code, 400)
+        self.assertEqual(series_response.status_code, 400)
+        self.assertIn("record", event_response.data)
+        self.assertIn("record", series_response.data)
 
     def test_event_create_update_and_privacy_projection(self):
         manager = self._client(self.manager)

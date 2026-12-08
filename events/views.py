@@ -250,7 +250,14 @@ class EventLocationFreshnessView(EventsBaseView, APIView):
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
-        return Response(location_freshness(record=get_object_or_404(Event, pk=pk), actor=request.user, request=request))
+        try:
+            result = location_freshness(record=get_object_or_404(Event, pk=pk), actor=request.user, request=request)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(result)
 
 
 class EventLocationRefreshView(EventsBaseView, APIView):
@@ -281,7 +288,14 @@ class EventSeriesLocationFreshnessView(EventsBaseView, APIView):
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
-        return Response(location_freshness(record=get_object_or_404(EventSeries, pk=pk), actor=request.user, request=request))
+        try:
+            result = location_freshness(record=get_object_or_404(EventSeries, pk=pk), actor=request.user, request=request)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        return Response(result)
 
 
 class EventSeriesRecoveryView(EventsBaseView, APIView):

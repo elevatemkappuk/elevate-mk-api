@@ -526,8 +526,8 @@ def _general_snapshot(value):
 def location_snapshot_preview(*, record, actor, request=None):
     if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
         raise PermissionDenied("Location snapshot refresh capability is required.")
-    locked = (Event.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
-              if isinstance(record, Event) else EventSeries.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk))
+    locked = (Event.objects.select_for_update().get(pk=record.pk)
+              if isinstance(record, Event) else EventSeries.objects.select_for_update().get(pk=record.pk))
     if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
         raise ValidationError({"record": "This record is not eligible for location snapshot refresh."})
     values = _snapshot_source_values(locked)
@@ -566,7 +566,7 @@ def location_freshness(*, record, actor, request=None):
     if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
         raise PermissionDenied("Location snapshot refresh capability is required.")
     model = Event if isinstance(record, Event) else EventSeries
-    locked = model.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
+    locked = model.objects.select_for_update().get(pk=record.pk)
     if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
         raise ValidationError({"record": "This record is not eligible for location freshness inspection."})
     values = _snapshot_source_values(locked)
@@ -597,7 +597,7 @@ def location_navigation_payload(record):
 def bulk_location_snapshot_refresh(*, model, ids, actor, reason, confirm, expected_revisions=None, request=None):
     if not reason or confirm is not True or not ids:
         raise ValidationError({"records": "At least one record, a reason, and confirmation are required."})
-    records = list(model.objects.select_for_update().select_related("venue", "venue_space").filter(pk__in=ids).order_by("pk"))
+    records = list(model.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     if len(records) != len(set(ids)):
         raise ValidationError({"records": "All selected records must exist."})
     previews = [location_snapshot_preview(record=record, actor=actor, request=request) for record in records]
