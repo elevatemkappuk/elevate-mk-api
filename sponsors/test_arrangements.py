@@ -128,10 +128,21 @@ class SponsorshipArrangementAPITests(TestCase):
         response = self.client.get(f"{self.url}{arrangement['id']}/activity/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertTrue(response.data["results"])
+        self.assertTrue({"id", "action", "label", "occurred_at", "entity_type", "entity_id", "actor", "fields"}.issubset(response.data["results"][0]))
         labels = {entry["label"] for entry in response.data["results"]}
         self.assertIn("Arrangement created", labels)
         self.assertIn("Non-financial contribution added", labels)
         self.assertTrue(all("agreed_amount" not in entry["fields"] for entry in response.data["results"]))
+
+    def test_arrangement_activity_serializer_keeps_fields_contract_without_get_fields_collision(self):
+        self.client.force_authenticate(self.admin)
+        arrangement = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "NON_FINANCIAL",
+        }, format="json").data
+        response = self.client.get(f"{self.url}{arrangement['id']}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("fields", response.data["results"][0])
 
     def test_arrangement_activity_isolation_and_viewer_actor_projection(self):
         self.client.force_authenticate(self.admin)

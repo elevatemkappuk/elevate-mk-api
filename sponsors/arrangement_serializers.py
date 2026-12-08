@@ -209,7 +209,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
     entity_type = serializers.CharField()
     entity_id = serializers.CharField(allow_null=True)
     actor = serializers.SerializerMethodField()
-    fields = serializers.SerializerMethodField()
+    fields = serializers.SerializerMethodField(method_name="get_activity_fields")
 
     def _operation(self, instance):
         return str((instance.metadata or {}).get("operation") or "")
@@ -224,7 +224,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
             return None
         return {"id": actor.pk, "email": actor.email if self.context.get("private_projection") else None}
 
-    def get_fields(self, instance):
+    def get_activity_fields(self, instance):
         if not self.context.get("private_projection", False):
             return []
         fields = (instance.metadata or {}).get("fields")
