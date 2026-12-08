@@ -189,7 +189,15 @@ class SponsorActivityView(SponsorBaseView):
     def get(self, request, pk):
         if not Sponsor.objects.filter(pk=pk).exists():
             raise Http404
-        queryset = AuditEvent.objects.filter(entity_type="Sponsor", entity_id=str(pk)).select_related("actor_user").order_by("-occurred_at", "-id")
+        # Sponsor branding is intentionally audited against the immutable
+        # branding row so historical asset references retain their own audit
+        # target. Include those events in the parent Sponsor projection using
+        # the trusted sponsor_id written by the branding services. This keeps
+        # the audit append-only and avoids fabricating duplicate Sponsor rows.
+        queryset = AuditEvent.objects.filter(
+            Q(entity_type="Sponsor", entity_id=str(pk))
+            | Q(entity_type="SponsorBranding", metadata__sponsor_id=pk)
+        ).select_related("actor_user").order_by("-occurred_at", "-id")
         paginator = SponsorPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
         return paginator.get_paginated_response(SponsorActivitySerializer(
