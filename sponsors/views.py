@@ -223,6 +223,7 @@ class SponsorActivityView(SponsorBaseView):
             str(item.pk): item for item in SponsorshipArrangement.objects.select_related("event").filter(
                 pk__in={str((event.metadata or {}).get("arrangement_id")) for event in page_items if (event.metadata or {}).get("arrangement_id")}
                 | {str(event.entity_id) for event in page_items if event.entity_type == "SponsorshipArrangement"}
+                | {str((event.metadata or {}).get("renewed_from_arrangement_id")) for event in page_items if (event.metadata or {}).get("renewed_from_arrangement_id")}
             )
         }
         event_ids = {str((event.metadata or {}).get("event_id")) for event in page_items if (event.metadata or {}).get("event_id")}

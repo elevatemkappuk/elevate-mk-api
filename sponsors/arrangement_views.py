@@ -93,13 +93,56 @@ def _arrangement_queryset():
     )
 
 
-def _serialize(arrangement, request):
+def _renewal_lineage(arrangements):
+    current = list(arrangements)
+    current_ids = {str(item.pk) for item in current}
+    if not current_ids:
+        return {}
+    renewal_events = AuditEvent.objects.filter(
+        audit_domain=AuditEvent.Domain.OPERATIONAL,
+        entity_type="SponsorshipArrangement",
+        metadata__operation="SPONSOR_ARRANGEMENT_RENEWED",
+    ).filter(
+        Q(entity_id__in=current_ids)
+        | Q(metadata__renewed_from_arrangement_id__in=current_ids)
+        | Q(metadata__renewed_from_arrangement_id__in=[int(value) for value in current_ids])
+    ).only("entity_id", "metadata")
+    relation_ids = set()
+    relations = []
+    for event in renewal_events:
+        metadata = event.metadata or {}
+        successor_id = str(event.entity_id) if str(event.entity_id).isdigit() else None
+        predecessor_id = metadata.get("renewed_from_arrangement_id")
+        predecessor_id = str(predecessor_id) if predecessor_id is not None and str(predecessor_id).isdigit() else None
+        if successor_id and predecessor_id:
+            relation_ids.update((successor_id, predecessor_id))
+            relations.append((successor_id, predecessor_id))
+    related = {
+        str(item.pk): item
+        for item in SponsorshipArrangement.objects.select_related("sponsor").filter(pk__in=relation_ids)
+    }
+    current_by_id = {str(item.pk): item for item in current}
+    result = {str(item.pk): {"predecessor": None, "successors": []} for item in current}
+    for successor_id, predecessor_id in relations:
+        successor = related.get(successor_id) or current_by_id.get(successor_id)
+        predecessor = related.get(predecessor_id) or current_by_id.get(predecessor_id)
+        if not successor or not predecessor or successor.sponsor_id != predecessor.sponsor_id:
+            continue
+        if successor_id in current_by_id:
+            result[successor_id]["predecessor"] = predecessor
+        if predecessor_id in current_by_id and successor not in result[predecessor_id]["successors"]:
+            result[predecessor_id]["successors"].append(successor)
+    return result
+
+
+def _serialize(arrangement, request, lineage=None):
     return ArrangementRepresentationSerializer(
         arrangement,
         context={
             "request": request,
             "private_projection": private_projection(request.user),
             "classification_getter": classification,
+            "renewal_lineage": lineage if lineage is not None else _renewal_lineage([arrangement]),
         },
     ).data
 
@@ -147,7 +190,8 @@ class ArrangementDirectoryView(ArrangementBaseView):
             arrangements = [item for item in arrangements if item.effective_status == params["effective_status"]]
         paginator = ArrangementPagination()
         page = paginator.paginate_queryset(arrangements, request, view=self)
-        return paginator.get_paginated_response([_serialize(item, request) for item in page])
+        lineage = _renewal_lineage(page)
+        return paginator.get_paginated_response([_serialize(item, request, lineage) for item in page])
 
     def post(self, request):
         if not can_manage(request.user):
@@ -228,7 +272,8 @@ class ArrangementActivityView(ArrangementBaseView):
             list(page),
             many=True,
             context={"private_projection": private_projection(request.user), "request": request,
-                     "arrangement": arrangement, "events": events},
+                     "arrangement": arrangement, "events": events,
+                     "renewal_lineage": _renewal_lineage([arrangement])},
         ).data)
 
 

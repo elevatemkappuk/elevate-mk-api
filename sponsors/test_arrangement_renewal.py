@@ -102,3 +102,20 @@ class ArrangementRenewalAPITests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("reason", response.data)
+
+    def test_renewal_lineage_is_projected_bidirectionally_without_chasing_unbounded_chain(self):
+        source = self.arrangement(start=date.today() - timedelta(days=5), end=date.today() - timedelta(days=1))
+        self.client.force_authenticate(self.manager)
+        renewal_response = self.renew(source)
+        self.assertEqual(renewal_response.status_code, 201)
+        renewal = SponsorshipArrangement.objects.get(pk=renewal_response.data["id"])
+
+        source_lineage = self.detail(source).data["renewal_lineage"]
+        renewal_lineage = self.detail(renewal).data["renewal_lineage"]
+        self.assertEqual([item["id"] for item in source_lineage["successors"]], [renewal.pk])
+        self.assertEqual(renewal_lineage["predecessor"]["id"], source.pk)
+        self.assertEqual(source_lineage["successors"][0]["agreed_amount"], "1250.00")
+
+        self.client.force_authenticate(self.viewer)
+        viewer_lineage = self.detail(renewal).data["renewal_lineage"]
+        self.assertIsNone(viewer_lineage["predecessor"]["agreed_amount"])

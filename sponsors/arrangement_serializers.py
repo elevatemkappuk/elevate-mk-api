@@ -259,6 +259,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
             "contact_restricted": not bool(display_name),
         }
 
+
     def get_reason(self, instance):
         if not self.context.get("private_projection", False):
             return None
@@ -277,6 +278,20 @@ class ArrangementActivitySerializer(serializers.Serializer):
         result = {"arrangement_id": arrangement.pk, "arrangement_label": "Sponsorship arrangement"}
         if event is not None:
             result.update({"event_id": event.pk, "event_name": event.name})
+        if self._operation(instance) == "SPONSOR_ARRANGEMENT_RENEWED":
+            lineage = self.context.get("renewal_lineage", {}).get(str(arrangement.pk), {})
+            related = lineage.get("predecessor") if str(instance.entity_id) == str(arrangement.pk) else None
+            if related is None:
+                related = next((item for item in lineage.get("successors", []) if str(item.pk) == str(instance.entity_id)), None)
+            if related is not None:
+                result["related_arrangement"] = {
+                    "id": related.pk,
+                    "sponsor_name": related.sponsor.display_name,
+                    "start_date": related.start_date,
+                    "end_date": related.end_date,
+                    "effective_status": related.effective_status,
+                    "agreed_amount": format(related.agreed_amount, ".2f") if self.context.get("private_projection") and related.agreed_amount is not None else None,
+                }
         return result
 
     def get_status_before(self, instance):
@@ -287,6 +302,8 @@ class ArrangementActivitySerializer(serializers.Serializer):
 
     def get_activity_fields(self, instance):
         if not self.context.get("private_projection", False):
+            return []
+        if self._operation(instance) == "SPONSOR_ARRANGEMENT_RENEWED":
             return []
         fields = (instance.metadata or {}).get("fields")
         if not isinstance(fields, (list, tuple)):
@@ -312,6 +329,20 @@ class ArrangementActivitySerializer(serializers.Serializer):
         }
 
 
+class ArrangementLineageSerializer(serializers.ModelSerializer):
+    sponsor_name = serializers.CharField(source="sponsor.display_name", read_only=True)
+    effective_status = serializers.CharField(read_only=True)
+    agreed_amount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SponsorshipArrangement
+        fields = ["id", "sponsor_name", "start_date", "end_date", "effective_status", "agreed_amount"]
+
+    def get_agreed_amount(self, instance):
+        if not self.context.get("private_projection", False) or instance.agreed_amount is None:
+            return None
+        return format(instance.agreed_amount, ".2f")
+
 class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     sponsor = serializers.SerializerMethodField()
     sponsor_id = serializers.IntegerField(read_only=True)
@@ -329,6 +360,7 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     recognition_status = serializers.SerializerMethodField()
     available_recognition_actions = serializers.SerializerMethodField()
     available_actions = serializers.SerializerMethodField()
+    renewal_lineage = serializers.SerializerMethodField()
 
     class Meta:
         model = SponsorshipArrangement
@@ -341,6 +373,7 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
             "revision", "created_at", "updated_at", "is_private_projection", "contributions",
             "recognition_status", "available_recognition_actions",
             "available_actions",
+            "renewal_lineage",
             "elevate_commitments",
         ]
         read_only_fields = fields
@@ -362,6 +395,16 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
         if not user or not can_manage(user):
             return []
         return ["renew"] if renewal_available(instance) else []
+
+    def get_renewal_lineage(self, instance):
+        lineage = self.context.get("renewal_lineage", {}).get(str(instance.pk))
+        if not lineage:
+            return {"predecessor": None, "successors": []}
+        context = {"private_projection": self._private()}
+        return {
+            "predecessor": ArrangementLineageSerializer(lineage["predecessor"], context=context).data if lineage["predecessor"] else None,
+            "successors": ArrangementLineageSerializer(lineage["successors"], many=True, context=context).data,
+        }
 
     def get_sponsor(self, instance):
         return SponsorRepresentationSerializer(

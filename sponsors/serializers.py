@@ -131,6 +131,8 @@ class SponsorActivitySerializer(serializers.Serializer):
             return {}
         changes = instance.changes if isinstance(instance.changes, dict) else {}
         operation = (instance.metadata or {}).get("operation")
+        if operation == "SPONSOR_ARRANGEMENT_RENEWED":
+            return {}
         if operation == "SPONSOR_ARRANGEMENT_AMENDED":
             allowed_fields = {
                 "agreement_summary", "agreed_amount", "received_amount",
@@ -178,6 +180,18 @@ class SponsorActivitySerializer(serializers.Serializer):
         if arrangement is not None:
             result["arrangement_id"] = arrangement.pk
             result["arrangement_label"] = "Sponsorship arrangement"
+        if (metadata.get("operation") or "") == "SPONSOR_ARRANGEMENT_RENEWED" and arrangement is not None:
+            predecessor_id = metadata.get("renewed_from_arrangement_id")
+            predecessor = arrangements.get(str(predecessor_id)) if predecessor_id is not None else None
+            if predecessor is not None and predecessor.sponsor_id == arrangement.sponsor_id:
+                result["renewed_from"] = {
+                    "id": predecessor.pk,
+                    "sponsor_name": predecessor.sponsor.display_name,
+                    "start_date": predecessor.start_date,
+                    "end_date": predecessor.end_date,
+                    "effective_status": predecessor.effective_status,
+                    "agreed_amount": format(predecessor.agreed_amount, ".2f") if self.context.get("private_projection") and predecessor.agreed_amount is not None else None,
+                }
         return result or None
 
     def get_status_before(self, instance):
