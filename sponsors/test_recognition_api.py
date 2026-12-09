@@ -161,7 +161,7 @@ class RecognitionReadAPITests(TestCase):
         )
         self.client.force_authenticate(self.admin)
         response = self.client.get("/api/v1/historical-sponsor-recognitions/")
-        self.assertEqual(response.data["results"][0]["available_actions"], ["withdraw", "retrospective", "correct"])
+        self.assertEqual(response.data["results"][0]["available_actions"], ["withdraw", "retrospective"])
 
         HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=True)
         response = self.client.get("/api/v1/historical-sponsor-recognitions/")

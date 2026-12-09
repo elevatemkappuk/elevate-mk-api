@@ -140,7 +140,7 @@ def _historical_data(record, request):
                                 for source in record.source_arrangements.all()],
         "available_actions": ((["withdraw"] if can_manage(request.user) and not record.recognition_withdrawn else [])
                               + (["retrospective"] if can_manage(request.user) and (not record.public_recognition_authorized or record.recognition_withdrawn) else [])
-                              + (["correct"] if can_archive(request.user) else [])),
+                              + (["correct"] if can_archive(request.user) and (record.public_recognition_authorized or record.recognition_withdrawn) else [])),
     }
 
 
