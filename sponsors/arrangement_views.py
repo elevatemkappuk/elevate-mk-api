@@ -305,9 +305,9 @@ class ArrangementAmendView(ArrangementBaseView):
         serializer = ArrangementAmendSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = dict(serializer.validated_data)
-        values.pop("reason", None)
+        reason = values.pop("reason")
         try:
-            arrangement = amend_arrangement(arrangement_id=pk, actor=request.user, request=request, **values)
+            arrangement = amend_arrangement(arrangement_id=pk, actor=request.user, request=request, reason=reason, **values)
         except DjangoValidationError as exc:
             if "expected_revision" in getattr(exc, "message_dict", {}):
                 return Response(exc.message_dict, status=status.HTTP_409_CONFLICT)

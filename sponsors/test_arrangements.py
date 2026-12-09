@@ -164,6 +164,68 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("fields", response.data["results"][0])
 
+    def test_amendment_activity_records_only_real_changes_and_private_values(self):
+        self.client.force_authenticate(self.admin)
+        created = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "FINANCIAL", "agreement_summary": "Initial terms",
+            "agreed_amount": "10000.00", "received_amount": "2000.00",
+            "start_date": str(date.today()),
+        }, format="json").data
+        confirmed = self.client.post(f"{self.url}{created['id']}/confirm/", {
+            "expected_revision": created["revision"],
+        }, format="json").data
+        amended = self.client.post(f"{self.url}{created['id']}/amend/", {
+            "expected_revision": confirmed["revision"],
+            "reason": "Updated sponsorship commitment",
+            "agreement_summary": "Updated terms",
+            "agreed_amount": "15000.00", "received_amount": "5000.00",
+            "contribution_type": "FINANCIAL",
+            "start_date": str(date.today()),
+        }, format="json")
+        self.assertEqual(amended.status_code, 200, amended.data)
+
+        activity = self.client.get(f"{self.url}{created['id']}/activity/")
+        self.assertEqual(activity.status_code, 200)
+        amendment = next(entry for entry in activity.data["results"] if entry["label"] == "Arrangement amended")
+        self.assertEqual(amendment["reason"], "Updated sponsorship commitment")
+        self.assertEqual(amendment["changes"], {
+            "agreement_summary": {"from": "Initial terms", "to": "Updated terms"},
+            "agreed_amount": {"from": "10000.00", "to": "15000.00"},
+            "received_amount": {"from": "2000.00", "to": "5000.00"},
+        })
+        self.assertNotIn("contribution_type", amendment["changes"])
+        self.assertNotIn("start_date", amendment["changes"])
+
+        self.client.force_authenticate(self.viewer)
+        viewer_activity = self.client.get(f"{self.url}{created['id']}/activity/")
+        self.assertEqual(viewer_activity.status_code, 200)
+        viewer_amendment = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Arrangement amended")
+        self.assertIsNone(viewer_amendment["reason"])
+        self.assertEqual(viewer_amendment["changes"], {})
+        self.assertEqual(viewer_amendment["fields"], [])
+
+    def test_amendment_with_no_real_changes_is_rejected_without_audit(self):
+        self.client.force_authenticate(self.admin)
+        created = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "NON_FINANCIAL", "start_date": str(date.today()),
+        }, format="json").data
+        confirmed = self.client.post(f"{self.url}{created['id']}/confirm/", {
+            "expected_revision": created["revision"],
+        }).data
+        response = self.client.post(f"{self.url}{created['id']}/amend/", {
+            "expected_revision": confirmed["revision"],
+            "reason": "No actual change",
+            "contribution_type": "NON_FINANCIAL", "start_date": str(date.today()),
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("changes", response.data)
+        self.assertFalse(AuditEvent.objects.filter(
+            entity_type="SponsorshipArrangement", entity_id=str(created["id"]),
+            metadata__operation="SPONSOR_ARRANGEMENT_AMENDED",
+        ).exists())
+
     def test_arrangement_activity_isolation_and_viewer_actor_projection(self):
         self.client.force_authenticate(self.admin)
         first = self.client.post(self.url, {"sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE", "contribution_type": "NON_FINANCIAL"}, format="json").data

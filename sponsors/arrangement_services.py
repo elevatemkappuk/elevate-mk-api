@@ -70,7 +70,17 @@ def _require_revision(instance, expected_revision, field="expected_revision"):
         raise ValidationError({field: "The record changed; refresh and retry."})
 
 
-def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(), sponsor_id=None, arrangement_id=None, **metadata):
+def _audit_value(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(), changes=None, reason=None, sponsor_id=None, arrangement_id=None, **metadata):
     audit_metadata = {
         "operation": operation,
         "outcome": "SUCCEEDED",
@@ -80,14 +90,17 @@ def _audit(*, entity_type, entity_id, actor, operation, request=None, fields=(),
         audit_metadata["sponsor_id"] = sponsor_id
     if arrangement_id is not None:
         audit_metadata["arrangement_id"] = arrangement_id
+    if reason is not None:
+        audit_metadata["reason"] = reason
     audit_metadata.update(metadata)
+    normalized_changes = changes or {field: {"changed": True} for field in sorted(set(fields))}
     return record_audit_event(
         action=AuditEvent.Action.EVENT_UPDATED,
         actor_user=actor,
         entity_type=entity_type,
         entity_id=entity_id,
         metadata=audit_metadata,
-        changes={field: {"changed": True} for field in sorted(set(fields))},
+        changes=normalized_changes,
         request_id=getattr(request, "request_id", None),
     )
 
@@ -368,18 +381,29 @@ def amend_arrangement(*, arrangement_id, actor, expected_revision, request=None,
         raise ValidationError({"status": "Only confirmed arrangements can be amended."})
     if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be amended."})
-    fields = set()
+    reason = str(values.pop("reason", "")).strip()
+    if not reason:
+        raise ValidationError({"reason": "A reason is required when recording an amendment."})
+    changed_values = {}
     for field, value in values.items():
+        previous = getattr(arrangement, field)
+        if previous != value:
+            changed_values[field] = (previous, value)
+    if not changed_values:
+        raise ValidationError({"changes": "The amendment must change at least one arrangement field."})
+    for field, (_, value) in changed_values.items():
         setattr(arrangement, field, value)
-        fields.add(field)
-    if not fields:
-        return arrangement
+    fields = set(changed_values)
+    changes = {
+        field: {"from": _audit_value(previous), "to": _audit_value(value)}
+        for field, (previous, value) in changed_values.items()
+    }
     # Approved amendments may reduce a confirmed financial arrangement to zero.
     arrangement._allow_zero_confirmed_amount = True
     _save_arrangement(arrangement, actor=actor, fields=fields)
     _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
            operation="SPONSOR_ARRANGEMENT_AMENDED", request=request, fields=fields,
-           sponsor_id=arrangement.sponsor_id)
+           changes=changes, reason=reason, sponsor_id=arrangement.sponsor_id)
     return arrangement
 
 

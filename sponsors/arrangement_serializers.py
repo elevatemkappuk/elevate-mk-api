@@ -224,6 +224,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
     entity_id = serializers.CharField(allow_null=True)
     actor = serializers.SerializerMethodField()
     fields = serializers.SerializerMethodField(method_name="get_activity_fields")
+    changes = serializers.SerializerMethodField()
     reason = serializers.SerializerMethodField()
     context = serializers.SerializerMethodField()
     status_before = serializers.SerializerMethodField()
@@ -287,6 +288,23 @@ class ArrangementActivitySerializer(serializers.Serializer):
             fields = list((instance.changes or {}).keys())
         hidden = {"agreed_amount", "received_amount", "estimated_value_gbp", "payment_due_date", "agreement_summary"}
         return [str(field) for field in fields if str(field) not in hidden]
+
+    def get_changes(self, instance):
+        if not self.context.get("private_projection", False):
+            return {}
+        if self._operation(instance) != "SPONSOR_ARRANGEMENT_AMENDED":
+            return {}
+        allowed_fields = {
+            "agreement_summary", "agreed_amount", "received_amount",
+            "payment_due_date", "start_date", "end_date", "contribution_type",
+        }
+        changes = instance.changes if isinstance(instance.changes, dict) else {}
+        return {
+            str(field): value
+            for field, value in changes.items()
+            if str(field) in allowed_fields
+            if isinstance(value, dict) and ("from" in value or "to" in value)
+        }
 
 
 class ArrangementRepresentationSerializer(serializers.ModelSerializer):

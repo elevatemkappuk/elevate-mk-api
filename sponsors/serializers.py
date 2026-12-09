@@ -129,7 +129,21 @@ class SponsorActivitySerializer(serializers.Serializer):
     def get_changes(self, instance):
         if not self.context.get("private_projection"):
             return {}
-        return {str(key): {"changed": True} for key in (instance.changes or {})}
+        changes = instance.changes if isinstance(instance.changes, dict) else {}
+        operation = (instance.metadata or {}).get("operation")
+        if operation == "SPONSOR_ARRANGEMENT_AMENDED":
+            allowed_fields = {
+                "agreement_summary", "agreed_amount", "received_amount",
+                "payment_due_date", "start_date", "end_date", "contribution_type",
+            }
+            return {
+                str(field): value
+                for field, value in changes.items()
+                if str(field) in allowed_fields
+                and isinstance(value, dict)
+                and ("from" in value or "to" in value)
+            }
+        return {str(key): {"changed": True} for key in changes}
 
     def get_metadata(self, instance):
         if not self.context.get("private_projection"):

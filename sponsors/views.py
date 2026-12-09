@@ -1,7 +1,9 @@
 import logging
 
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import CharField, Q, Subquery
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast
 from django.http import Http404
 from rest_framework import permissions, status
 from rest_framework.pagination import PageNumberPagination
@@ -195,14 +197,24 @@ class SponsorActivityView(SponsorBaseView):
         # target. Include those events in the parent Sponsor projection using
         # the trusted sponsor_id written by the branding services. This keeps
         # the audit append-only and avoids fabricating duplicate Sponsor rows.
-        arrangement_ids = SponsorshipArrangement.objects.filter(sponsor_id=pk).values_list("pk", flat=True)
-        recognition_ids = HistoricalEventSponsorRecognition.objects.filter(sponsor_id=pk).values_list("pk", flat=True)
-        queryset = AuditEvent.objects.filter(
+        # AuditEvent.entity_id is a varchar because audit events cover entities
+        # with both numeric and non-numeric identifiers.  Keep the comparison
+        # database-side, but cast owned model primary keys to that convention
+        # before using them in entity_id subqueries.
+        arrangement_ids = SponsorshipArrangement.objects.filter(sponsor_id=pk).annotate(
+            audit_id=Cast("pk", output_field=CharField())
+        ).values("audit_id")
+        recognition_ids = HistoricalEventSponsorRecognition.objects.filter(sponsor_id=pk).annotate(
+            audit_id=Cast("pk", output_field=CharField())
+        ).values("audit_id")
+        queryset = AuditEvent.objects.annotate(
+            audit_arrangement_id=KeyTextTransform("arrangement_id", "metadata")
+        ).filter(
             Q(entity_type="Sponsor", entity_id=str(pk))
             | Q(entity_type="SponsorBranding", metadata__sponsor_id=pk)
-            | Q(entity_type="SponsorshipArrangement", entity_id__in=arrangement_ids)
-            | Q(metadata__arrangement_id__in=arrangement_ids)
-            | Q(entity_type="HistoricalEventSponsorRecognition", entity_id__in=recognition_ids)
+            | Q(entity_type="SponsorshipArrangement", entity_id__in=Subquery(arrangement_ids))
+            | Q(audit_arrangement_id__in=Subquery(arrangement_ids))
+            | Q(entity_type="HistoricalEventSponsorRecognition", entity_id__in=Subquery(recognition_ids))
         ).select_related("actor_user__person").order_by("-occurred_at", "-id").distinct()
         paginator = SponsorPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
