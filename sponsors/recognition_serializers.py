@@ -46,6 +46,8 @@ class RecognitionArrangementSerializer(serializers.Serializer):
     provenance = serializers.CharField()
     excluded = serializers.BooleanField()
     suppressed = serializers.BooleanField()
+    exclusion_revision = serializers.IntegerField(allow_null=True)
+    suppression_revision = serializers.IntegerField(allow_null=True)
 
 
 class ContextualRecognitionSerializer(serializers.Serializer):

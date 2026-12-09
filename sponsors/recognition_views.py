@@ -47,13 +47,21 @@ def _contextual_rows_for_event(event):
         Q(scope=ArrangementScope.EVENT, event_id=event.pk)
         | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
     ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
-    excluded = set(EventSponsorshipExclusion.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
-    suppressed = set(EventRecognitionSuppression.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
+    exclusion_records = dict(EventSponsorshipExclusion.objects.filter(event=event).values_list("arrangement_id", "revision"))
+    suppression_records = dict(EventRecognitionSuppression.objects.filter(event=event).values_list("arrangement_id", "revision"))
+    exclusions = set(EventSponsorshipExclusion.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
+    suppressions = set(EventRecognitionSuppression.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
     rows = {}
     for arrangement in arrangements:
         row = rows.setdefault(arrangement.sponsor_id, {"sponsor": arrangement.sponsor, "arrangements": [], "suppressed": False})
-        row["arrangements"].append({"item": arrangement, "excluded": arrangement.pk in excluded, "suppressed": arrangement.pk in suppressed})
-        row["suppressed"] = row["suppressed"] or arrangement.pk in suppressed
+        row["arrangements"].append({
+            "item": arrangement,
+            "excluded": arrangement.pk in exclusions,
+            "exclusion_revision": exclusion_records.get(arrangement.pk),
+            "suppressed": arrangement.pk in suppressions,
+            "suppression_revision": suppression_records.get(arrangement.pk),
+        })
+        row["suppressed"] = row["suppressed"] or arrangement.pk in suppressions
     return list(rows.values())
 
 
@@ -69,6 +77,8 @@ def _contextual_data(rows):
                 "provenance": "DIRECT" if item.scope == ArrangementScope.EVENT else "INHERITED",
                 "excluded": bool(value.get("excluded", False)) if isinstance(value, dict) else False,
                 "suppressed": bool(value.get("suppressed", False)) if isinstance(value, dict) else False,
+                "exclusion_revision": value.get("exclusion_revision") if isinstance(value, dict) else None,
+                "suppression_revision": value.get("suppression_revision") if isinstance(value, dict) else None,
             })
         result.append({"sponsor": row["sponsor"], "sponsor_id": row["sponsor"].pk,
                        "arrangements": arrangements,

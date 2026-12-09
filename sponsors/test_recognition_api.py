@@ -5,7 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from events.models import Event
+from events.models import Event, EventSeries
 from people.models import Person
 from sponsors.models import (
     ArrangementScope, ArrangementStatus, ContributionType,
@@ -49,15 +49,21 @@ class RecognitionReadAPITests(TestCase):
 
     def test_direct_event_recognition_can_be_hidden_and_restored_but_not_excluded(self):
         self.client.force_authenticate(self.admin)
+        self.arrangement.revision = 7
+        self.arrangement.save(update_fields=["revision"])
         url = f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/suppression/"
-        hidden = self.client.post(url, {"expected_revision": 1, "reason": "Hide for this Event."}, format="json")
+        hidden = self.client.post(url, {"expected_revision": 7, "reason": "Hide for this Event."}, format="json")
         self.assertEqual(hidden.status_code, 200)
         self.assertTrue(hidden.data["is_active"])
         self.assertTrue(EventRecognitionSuppression.objects.get(arrangement=self.arrangement, event=self.event).is_active)
+        contextual = self.client.get(f"/api/v1/events/{self.event.pk}/sponsorships/")
+        self.assertEqual(contextual.data[0]["arrangements"][0]["suppression_revision"], 1)
         restored = self.client.post(f"{url}restore/", {"expected_revision": 1, "reason": "Restore for this Event."}, format="json")
         self.assertEqual(restored.status_code, 200)
         self.assertFalse(restored.data["is_active"])
         self.assertFalse(EventRecognitionSuppression.objects.get(arrangement=self.arrangement, event=self.event).is_active)
+        contextual_after_restore = self.client.get(f"/api/v1/events/{self.event.pk}/sponsorships/")
+        self.assertEqual(contextual_after_restore.data[0]["arrangements"][0]["suppression_revision"], 2)
         exclusion = self.client.post(
             f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/exclusion/",
             {"expected_revision": 1, "reason": "This is not an inherited relationship."}, format="json",
@@ -79,6 +85,28 @@ class RecognitionReadAPITests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("arrangement", response.data)
+
+    def test_inherited_hide_restore_and_exclude_reinstate_use_relationship_revisions(self):
+        series = EventSeries.objects.create(
+            title="Recognition series", timezone="UTC", first_start_at=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            generation_until=datetime(2027, 2, 1, tzinfo=timezone.utc), recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+        event = Event.objects.create(name="Series event", series=series, start_at=datetime(2027, 1, 8, tzinfo=timezone.utc), timezone="UTC")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT_SERIES, event_series=series,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+        )
+        self.client.force_authenticate(self.admin)
+        base = f"/api/v1/events/{event.pk}/sponsorship-arrangements/{arrangement.pk}"
+        hidden = self.client.post(f"{base}/suppression/", {"expected_revision": 1, "reason": "Hide once."}, format="json")
+        self.assertEqual(hidden.status_code, 200)
+        restored = self.client.post(f"{base}/suppression/restore/", {"expected_revision": hidden.data["revision"], "reason": "Restore once."}, format="json")
+        self.assertEqual(restored.status_code, 200)
+        excluded = self.client.post(f"{base}/exclusion/", {"expected_revision": 1, "reason": "Exclude once."}, format="json")
+        self.assertEqual(excluded.status_code, 200)
+        reinstated = self.client.post(f"{base}/exclusion/restore/", {"expected_revision": excluded.data["revision"], "reason": "Reinstate once."}, format="json")
+        self.assertEqual(reinstated.status_code, 200)
 
     def test_historical_read_is_paginated_and_viewer_safe(self):
         snapshot = EventSponsorRecognitionSnapshot.objects.create(
