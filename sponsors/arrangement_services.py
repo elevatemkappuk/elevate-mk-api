@@ -338,9 +338,10 @@ def set_arrangement_public_recognition(*, arrangement_id, actor, expected_revisi
             recognition.revision += 1
             recognition.save(update_fields=["public_recognition_authorized", "recognition_withdrawn", "revision"])
 
+    arrangement.publication_authorized = authorized
     arrangement.updated_by = actor
     arrangement.revision += 1
-    arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
+    arrangement.save(update_fields=["publication_authorized", "updated_by", "revision", "updated_at"])
     operation = (
         "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED"
         if authorized else "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN"

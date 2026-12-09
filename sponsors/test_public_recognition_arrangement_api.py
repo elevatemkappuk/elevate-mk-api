@@ -81,8 +81,15 @@ class ArrangementPublicRecognitionAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["operation"], "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED")
         self.assertEqual(response.data["revision"], 2)
+        self.assertEqual(response.data["arrangement"]["recognition_status"], "AUTHORISED")
+        self.assertEqual(response.data["arrangement"]["available_recognition_actions"], ["WITHDRAW"])
         self.recognition.refresh_from_db()
+        self.arrangement.refresh_from_db()
+        self.assertTrue(self.arrangement.publication_authorized)
         self.assertTrue(self.recognition.public_recognition_authorized)
+        contextual = self.client.get(f"/api/v1/events/{self.event.pk}/sponsorships/")
+        self.assertEqual(contextual.status_code, 200)
+        self.assertTrue(contextual.data[0]["recognition_authorized"])
         self.assertFalse(self.recognition.recognition_withdrawn)
         self.assertTrue(AuditEvent.objects.filter(
             entity_type="SponsorshipArrangement", entity_id=str(self.arrangement.pk),
@@ -94,6 +101,10 @@ class ArrangementPublicRecognitionAPITests(TestCase):
         self.assertTrue(any(
             item["label"] == "Public recognition authorised" for item in activity.data["results"]
         ))
+        detail = self.client.get(f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["recognition_status"], "AUTHORISED")
+        self.assertEqual(detail.data["available_recognition_actions"], ["WITHDRAW"])
 
     def test_withdraw_requires_current_arrangement_revision(self):
         self.client.force_authenticate(self.manager)
@@ -106,7 +117,11 @@ class ArrangementPublicRecognitionAPITests(TestCase):
             {"expected_revision": 2, "justification": "Recognition withdrawal approved."}, format="json",
         )
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["arrangement"]["recognition_status"], "PRIVATE")
+        self.assertEqual(response.data["arrangement"]["available_recognition_actions"], ["AUTHORISE"])
         self.recognition.refresh_from_db()
+        self.arrangement.refresh_from_db()
+        self.assertFalse(self.arrangement.publication_authorized)
         self.assertFalse(self.recognition.public_recognition_authorized)
         self.assertTrue(self.recognition.recognition_withdrawn)
 

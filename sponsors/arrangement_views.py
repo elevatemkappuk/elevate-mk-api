@@ -33,6 +33,7 @@ from sponsors.arrangement_services import (
     create_child,
     record_arrangement_denial,
     renew_arrangement,
+    set_arrangement_public_recognition,
     update_child,
     update_draft,
 )
@@ -257,6 +258,7 @@ class ArrangementPublicRecognitionView(ArrangementBaseView):
             "arrangement_id": arrangement.pk,
             "revision": arrangement.revision,
             "operation": audit_operation,
+            "arrangement": _serialize(arrangement, request),
             "recognition_count": len(recognitions),
             "recognitions": [
                 {
