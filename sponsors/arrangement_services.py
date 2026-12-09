@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from audit.models import AuditEvent
@@ -115,14 +116,36 @@ def _lock_arrangement(arrangement_id):
         raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
 
 
-def _lock_sponsor(sponsor_id):
+def _lock_sponsor(sponsor_id, *, allow_archived=False):
     try:
         sponsor = Sponsor.objects.select_for_update().get(pk=sponsor_id)
     except Sponsor.DoesNotExist as exc:
         raise ValidationError({"sponsor_id": "The requested Sponsor does not exist."}) from exc
-    if sponsor.is_archived:
+    if sponsor.is_archived and not allow_archived:
         raise ValidationError({"sponsor_id": "Archived Sponsors cannot receive arrangements."})
     return sponsor
+
+
+def renewal_eligible(arrangement, *, sponsor=None):
+    """Return the shared backend-authoritative renewal eligibility predicate."""
+    sponsor = sponsor or arrangement.sponsor
+    return (
+        arrangement.status == ArrangementStatus.CONFIRMED
+        and arrangement.effective_status in {"ACTIVE", "ENDED"}
+        and not sponsor.is_archived
+    )
+
+
+def renewal_available(arrangement, *, sponsor=None):
+    if not renewal_eligible(arrangement, sponsor=sponsor):
+        return False
+    return not AuditEvent.objects.filter(
+        entity_type="SponsorshipArrangement",
+        metadata__operation="SPONSOR_ARRANGEMENT_RENEWED",
+    ).filter(
+        Q(metadata__renewed_from_arrangement_id=arrangement.pk)
+        | Q(metadata__renewed_from_arrangement_id=str(arrangement.pk))
+    ).exists()
 
 
 def _lock_target(*, scope, event_id=None, event_series_id=None):
@@ -327,12 +350,19 @@ def set_arrangement_public_recognition(*, arrangement_id, actor, expected_revisi
     # sources, lock all source arrangements in deterministic order before
     # recalculating its public state. This keeps one source withdrawal from
     # invalidating another authorised source.
-    source_arrangements = list(
-        SponsorshipArrangement.objects.select_for_update()
-        .filter(historical_recognition_sources__recognition_id__in=recognition_ids)
-        .order_by("pk")
+    source_arrangement_ids = list(
+        HistoricalEventSponsorshipSource.objects
+        .filter(recognition_id__in=recognition_ids)
+        .values_list("arrangement_id", flat=True)
         .distinct()
     ) if recognition_ids else []
+    # PostgreSQL does not allow FOR UPDATE on a DISTINCT query. Resolve the
+    # distinct IDs first, then lock the aggregate rows in deterministic order.
+    source_arrangements = list(
+        SponsorshipArrangement.objects.select_for_update()
+        .filter(pk__in=source_arrangement_ids)
+        .order_by("pk")
+    ) if source_arrangement_ids else []
     locked_current = next((item for item in source_arrangements if item.pk == arrangement.pk), arrangement)
     if locked_current.pk != arrangement.pk:
         locked_current = _lock_arrangement(arrangement_id)
@@ -429,14 +459,21 @@ def close_arrangement(*, arrangement_id, actor, expected_revision, action, reaso
 
 
 @transaction.atomic
-def renew_arrangement(*, arrangement_id, actor, expected_revision, request=None, **overrides):
+def renew_arrangement(*, arrangement_id, actor, expected_revision, reason, request=None, **overrides):
     _require_manager(actor)
+    reference = SponsorshipArrangement.objects.only(
+        "pk", "scope", "event_id", "event_series_id", "sponsor_id"
+    ).get(pk=arrangement_id)
+    _lock_target(scope=reference.scope, event_id=reference.event_id, event_series_id=reference.event_series_id)
+    sponsor = _lock_sponsor(reference.sponsor_id, allow_archived=True)
     source = _lock_arrangement(arrangement_id)
     _require_revision(source, expected_revision)
-    if source.status != ArrangementStatus.CONFIRMED or source.effective_status != "ENDED":
-        raise ValidationError({"status": "Only ended confirmed arrangements can be renewed."})
-    if source.sponsor.is_archived:
+    if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be renewed."})
+    if not renewal_available(source, sponsor=sponsor):
+        raise ValidationError({"status": "Only active or ended confirmed arrangements can be renewed."})
+    if not str(reason or "").strip():
+        raise ValidationError({"reason": "A reason is required when recording a renewal."})
     values = {
         "scope": source.scope,
         "event": source.event,
@@ -451,6 +488,8 @@ def renew_arrangement(*, arrangement_id, actor, expected_revision, request=None,
         "publication_authorized": False,
     }
     values.update(overrides)
+    values["received_amount"] = Decimal("0.00")
+    values["publication_authorized"] = False
     values.pop("event_id", None)
     values.pop("event_series_id", None)
     renewal = SponsorshipArrangement(
@@ -463,7 +502,7 @@ def renew_arrangement(*, arrangement_id, actor, expected_revision, request=None,
     renewal.save()
     _audit(entity_type="SponsorshipArrangement", entity_id=renewal.pk, actor=actor,
            operation="SPONSOR_ARRANGEMENT_RENEWED", request=request,
-           fields=set(overrides) | {"renewal_of"}, sponsor_id=source.sponsor_id,
+           fields=set(overrides) | {"renewal_of", "reason"}, reason=str(reason).strip(), sponsor_id=source.sponsor_id,
            arrangement_id=renewal.pk, renewed_from_arrangement_id=source.pk)
     return renewal
 

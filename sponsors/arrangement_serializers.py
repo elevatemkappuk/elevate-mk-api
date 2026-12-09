@@ -14,6 +14,7 @@ from sponsors.models import (
 )
 from sponsors.serializers import SponsorRepresentationSerializer
 from sponsors.services import can_manage
+from sponsors.arrangement_services import renewal_available
 
 
 class StrictInputMixin:
@@ -112,6 +113,7 @@ class ArrangementLifecycleSerializer(StrictInputMixin, serializers.Serializer):
 
 class ArrangementRenewSerializer(StrictInputMixin, serializers.Serializer):
     expected_revision = serializers.IntegerField(min_value=1, required=True)
+    reason = serializers.CharField(max_length=4000, allow_blank=False, required=True)
     start_date = serializers.DateField(required=False, allow_null=True)
     end_date = serializers.DateField(required=False, allow_null=True)
     agreement_summary = serializers.CharField(required=False, allow_blank=True)
@@ -121,6 +123,9 @@ class ArrangementRenewSerializer(StrictInputMixin, serializers.Serializer):
     contribution_type = serializers.ChoiceField(choices=ContributionType.choices, required=False)
 
     def validate(self, attrs):
+        attrs["reason"] = attrs["reason"].strip()
+        if not attrs["reason"]:
+            raise serializers.ValidationError({"reason": "A reason is required when recording a renewal."})
         start, end = attrs.get("start_date"), attrs.get("end_date")
         if start and end and end < start:
             raise serializers.ValidationError({"end_date": "End date cannot precede start date."})
@@ -323,6 +328,7 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     elevate_commitments = serializers.SerializerMethodField()
     recognition_status = serializers.SerializerMethodField()
     available_recognition_actions = serializers.SerializerMethodField()
+    available_actions = serializers.SerializerMethodField()
 
     class Meta:
         model = SponsorshipArrangement
@@ -334,6 +340,7 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
             "start_date", "end_date", "status", "effective_status", "payment_status", "payment_overdue", "publication_authorized",
             "revision", "created_at", "updated_at", "is_private_projection", "contributions",
             "recognition_status", "available_recognition_actions",
+            "available_actions",
             "elevate_commitments",
         ]
         read_only_fields = fields
@@ -349,6 +356,12 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
         if not user or not can_manage(user) or instance.status != ArrangementStatus.CONFIRMED or instance.sponsor.is_archived:
             return []
         return ["WITHDRAW"] if instance.publication_authorized else ["AUTHORISE"]
+
+    def get_available_actions(self, instance):
+        user = self.context.get("request").user if self.context.get("request") else None
+        if not user or not can_manage(user):
+            return []
+        return ["renew"] if renewal_available(instance) else []
 
     def get_sponsor(self, instance):
         return SponsorRepresentationSerializer(
