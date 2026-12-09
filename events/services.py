@@ -1294,6 +1294,25 @@ def process_due_publication_schedules(*, now=None, limit=50):
     return processed
 
 
+def event_deletion_eligibility(event):
+    """Return the authoritative non-administrative deletion eligibility."""
+    if event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED:
+        return {"eligible": False, "reason": "Only never-published events can be deleted."}
+    if event.status != Event.Status.SCHEDULED or event.is_archived:
+        return {"eligible": False, "reason": "Only active draft events can be deleted."}
+    if event.participations.exists() or event.external_references.exists():
+        return {"eligible": False, "reason": "Operational history or pending publication prevents deletion."}
+    if event.sponsorship_arrangements.exists():
+        return {"eligible": False, "reason": "A sponsorship arrangement protects this Event from deletion."}
+    if LegalHold.objects.filter(status=LegalHold.Status.ACTIVE, scope=LegalHold.Scope.EVENT, audit_event__entity_type="Event", audit_event__entity_id=str(event.pk)).exists():
+        return {"eligible": False, "reason": "An active legal hold prevents deletion."}
+    if event.publication_schedules.filter(status=EventPublicationSchedule.Status.PROCESSING).exists():
+        return {"eligible": False, "reason": "A publication schedule is currently processing and prevents deletion."}
+    if event.publication_schedules.filter(status=EventPublicationSchedule.Status.PENDING).exists():
+        return {"eligible": False, "reason": "Operational history or pending publication prevents deletion."}
+    return {"eligible": True, "reason": None}
+
+
 @transaction.atomic
 def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason=""):
     if confirmation_text != "DELETE EVENT":
@@ -1305,16 +1324,11 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     event = Event.objects.select_for_update().get(pk=event.pk)
-    if not administrative_override and (event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED):
-        raise ValidationError({"event": "Only never-published events can be deleted."})
-    if not administrative_override and (event.status != Event.Status.SCHEDULED or event.is_archived):
-        raise ValidationError({"event": "Only active draft events can be deleted."})
-    if event.participations.exists() or event.external_references.exists():
-        raise ValidationError({"event": "Operational history or pending publication prevents deletion."})
-    if LegalHold.objects.filter(status=LegalHold.Status.ACTIVE, scope=LegalHold.Scope.EVENT, audit_event__entity_type="Event", audit_event__entity_id=str(event.pk)).exists():
-        raise ValidationError({"event": "An active legal hold prevents deletion."})
+    eligibility = event_deletion_eligibility(event)
+    if not eligibility["eligible"] and (not administrative_override or "sponsorship arrangement" in eligibility["reason"]):
+        raise ValidationError({"event": eligibility["reason"]})
     processing_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PROCESSING)
-    if processing_schedules.exists():
+    if processing_schedules.exists() and not administrative_override:
         raise ValidationError({"event": "A publication schedule is currently processing and prevents deletion."})
     pending_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PENDING)
     had_pending_schedules = pending_schedules.exists()

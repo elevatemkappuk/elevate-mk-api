@@ -138,6 +138,7 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
     location_details = serializers.JSONField(required=False, allow_null=True)
     venue_space = serializers.PrimaryKeyRelatedField(queryset=VenueSpace.objects.all(), required=False, allow_null=True)
     tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
+    deletion_eligible = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -147,7 +148,7 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
             "publication_status", "first_published_at", "publication_at", "is_archived", "completed_at", "completed_by",
-            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
+            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "deletion_eligible", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
@@ -157,6 +158,10 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def get_deletion_eligible(self, instance):
+        from events.services import event_deletion_eligibility
+        return event_deletion_eligibility(instance)["eligible"]
 
     def get_location_source(self, instance):
         if instance.location_source:

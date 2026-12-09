@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
-from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
+from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, event_deletion_eligibility, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
@@ -30,6 +30,7 @@ from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction
 from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIELDS, redact_location_audit_payload
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
+from sponsors.models import ArrangementScope, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
 
 
 def pdf_bytes():
@@ -1222,6 +1223,22 @@ class EventOperationsTests(TestCase):
         evidence = delete_event(event=event, actor=None, confirmation_text="DELETE EVENT")
         self.assertFalse(Event.objects.filter(pk=event.pk).exists())
         self.assertTrue(EventDeletionEvidence.objects.filter(pk=evidence.pk, event_public_id=event.public_id).exists())
+
+    def test_sponsorship_arrangements_make_event_deletion_ineligible(self):
+        event = Event.objects.create(name="Protected draft", start_at=timezone.now(), timezone="Europe/London")
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Protected sponsor")
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            start_date=timezone.now().date(),
+        )
+
+        eligibility = event_deletion_eligibility(event)
+        self.assertFalse(eligibility["eligible"])
+        with self.assertRaises(ValidationError):
+            delete_event(event=event, actor=None, confirmation_text="DELETE EVENT")
 
     def test_external_media_requires_structured_provider_reference(self):
         event = Event.objects.create(name="Media Event", start_at=timezone.now(), timezone="Europe/London")
