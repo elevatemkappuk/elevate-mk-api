@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
+from events.models import Event
 from sponsors.arrangement_serializers import (
     ArrangementAmendSerializer,
     ArrangementActivitySerializer,
@@ -217,13 +218,17 @@ class ArrangementActivityView(ArrangementBaseView):
             | Q(entity_type="SponsorshipAgreementDocument") & arrangement_metadata
             | Q(entity_type__in=("EventSponsorshipExclusion", "EventRecognitionSuppression")) & arrangement_metadata
             | (Q(entity_type="SponsorshipArrangement") & renewal_metadata)
-        ).filter(audit_domain=AuditEvent.Domain.OPERATIONAL).select_related("actor_user").order_by("-occurred_at", "-id")
+        ).filter(audit_domain=AuditEvent.Domain.OPERATIONAL).select_related("actor_user__person").order_by("-occurred_at", "-id")
         paginator = ArrangementPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
+        arrangement = SponsorshipArrangement.objects.select_related("event").get(pk=pk)
+        event_ids = {str((event.metadata or {}).get("event_id")) for event in page if (event.metadata or {}).get("event_id")}
+        events = {str(event.pk): event for event in Event.objects.filter(pk__in=event_ids)} if event_ids else {}
         return paginator.get_paginated_response(ArrangementActivitySerializer(
-            page,
+            list(page),
             many=True,
-            context={"private_projection": private_projection(request.user), "request": request},
+            context={"private_projection": private_projection(request.user), "request": request,
+                     "arrangement": arrangement, "events": events},
         ).data)
 
 

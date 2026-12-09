@@ -10,7 +10,8 @@ from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
-from sponsors.models import Sponsor
+from events.models import Event
+from sponsors.models import HistoricalEventSponsorRecognition, SponsorshipArrangement, Sponsor
 from sponsors.serializers import (
     SponsorActivitySerializer, SponsorCreateSerializer, SponsorLifecycleSerializer,
     SponsorQuerySerializer, SponsorRepresentationSerializer, SponsorUpdateSerializer,
@@ -194,13 +195,34 @@ class SponsorActivityView(SponsorBaseView):
         # target. Include those events in the parent Sponsor projection using
         # the trusted sponsor_id written by the branding services. This keeps
         # the audit append-only and avoids fabricating duplicate Sponsor rows.
+        arrangement_ids = SponsorshipArrangement.objects.filter(sponsor_id=pk).values_list("pk", flat=True)
+        recognition_ids = HistoricalEventSponsorRecognition.objects.filter(sponsor_id=pk).values_list("pk", flat=True)
         queryset = AuditEvent.objects.filter(
             Q(entity_type="Sponsor", entity_id=str(pk))
             | Q(entity_type="SponsorBranding", metadata__sponsor_id=pk)
-        ).select_related("actor_user").order_by("-occurred_at", "-id")
+            | Q(entity_type="SponsorshipArrangement", entity_id__in=arrangement_ids)
+            | Q(metadata__arrangement_id__in=arrangement_ids)
+            | Q(entity_type="HistoricalEventSponsorRecognition", entity_id__in=recognition_ids)
+        ).select_related("actor_user__person").order_by("-occurred_at", "-id").distinct()
         paginator = SponsorPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
+        page_items = list(page)
+        arrangement_map = {
+            str(item.pk): item for item in SponsorshipArrangement.objects.select_related("event").filter(
+                pk__in={str((event.metadata or {}).get("arrangement_id")) for event in page_items if (event.metadata or {}).get("arrangement_id")}
+                | {str(event.entity_id) for event in page_items if event.entity_type == "SponsorshipArrangement"}
+            )
+        }
+        event_ids = {str((event.metadata or {}).get("event_id")) for event in page_items if (event.metadata or {}).get("event_id")}
+        event_ids.update(str(item.event_id) for item in arrangement_map.values() if item.event_id)
+        event_map = {str(item.pk): item for item in Event.objects.filter(pk__in=event_ids)}
+        historical_map = {
+            str(item.pk): item for item in HistoricalEventSponsorRecognition.objects.select_related("event").prefetch_related(
+                "source_arrangements__arrangement"
+            ).filter(pk__in={str(event.entity_id) for event in page_items if event.entity_type == "HistoricalEventSponsorRecognition"})
+        }
         return paginator.get_paginated_response(SponsorActivitySerializer(
-            page, many=True, context={"private_projection": private_projection(request.user), "request": request}
+            page_items, many=True, context={"private_projection": private_projection(request.user), "request": request,
+                                            "arrangements": arrangement_map, "events": event_map, "historical": historical_map}
         ).data)
 

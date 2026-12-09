@@ -224,6 +224,10 @@ class ArrangementActivitySerializer(serializers.Serializer):
     entity_id = serializers.CharField(allow_null=True)
     actor = serializers.SerializerMethodField()
     fields = serializers.SerializerMethodField(method_name="get_activity_fields")
+    reason = serializers.SerializerMethodField()
+    context = serializers.SerializerMethodField()
+    status_before = serializers.SerializerMethodField()
+    status_after = serializers.SerializerMethodField()
 
     def _operation(self, instance):
         return str((instance.metadata or {}).get("operation") or "")
@@ -236,7 +240,44 @@ class ArrangementActivitySerializer(serializers.Serializer):
         actor = instance.actor_user
         if actor is None:
             return None
-        return {"id": actor.pk, "email": actor.email if self.context.get("private_projection") else None}
+        person = getattr(actor, "person", None)
+        display_name = " ".join(
+            value.strip() for value in (getattr(person, "first_name", ""), getattr(person, "last_name", ""))
+            if value and value.strip()
+        ) or None
+        return {
+            "id": actor.pk,
+            "display_name": display_name,
+            "full_name": display_name,
+            "email": actor.email if self.context.get("private_projection") else None,
+            "contact_restricted": not bool(display_name),
+        }
+
+    def get_reason(self, instance):
+        if not self.context.get("private_projection", False):
+            return None
+        metadata = instance.metadata or {}
+        value = metadata.get("reason") or metadata.get("justification")
+        return str(value) if value else None
+
+    def get_context(self, instance):
+        arrangement = self.context.get("arrangement")
+        if arrangement is None:
+            return None
+        event = arrangement.event
+        if event is None:
+            event_id = (instance.metadata or {}).get("event_id")
+            event = self.context.get("events", {}).get(str(event_id)) if event_id else None
+        result = {"arrangement_id": arrangement.pk, "arrangement_label": "Sponsorship arrangement"}
+        if event is not None:
+            result.update({"event_id": event.pk, "event_name": event.name})
+        return result
+
+    def get_status_before(self, instance):
+        return (instance.metadata or {}).get("status_before")
+
+    def get_status_after(self, instance):
+        return (instance.metadata or {}).get("status_after")
 
     def get_activity_fields(self, instance):
         if not self.context.get("private_projection", False):

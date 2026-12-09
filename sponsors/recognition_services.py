@@ -302,6 +302,7 @@ def set_inheritance_exclusion(*, event_id, arrangement_id, actor, expected_revis
     reason = _require_reason(reason)
     event, arrangement = _event_arrangement_context(event_id, arrangement_id, require_inherited=True)
     exclusion = EventSponsorshipExclusion.objects.select_for_update().filter(event=event, arrangement=arrangement).first()
+    previous_active = exclusion.is_active if exclusion is not None else False
     if exclusion is None and not active:
         raise ValidationError({"exclusion": "No excluded relationship exists to restore."})
     if exclusion is None:
@@ -320,7 +321,8 @@ def set_inheritance_exclusion(*, event_id, arrangement_id, actor, expected_revis
                        entity_type="EventSponsorshipExclusion", entity_id=exclusion.pk,
                        metadata={"operation": "INHERITANCE_EXCLUSION_UPDATED", "event_id": event.pk,
                                  "arrangement_id": arrangement.pk, "active": exclusion.is_active,
-                                 "reason": reason}, request_id=getattr(request, "request_id", None))
+                                 "reason": reason, "status_before": "EXCLUDED" if previous_active else "INCLUDED",
+                                 "status_after": "EXCLUDED" if exclusion.is_active else "INCLUDED"}, request_id=getattr(request, "request_id", None))
     return exclusion
 
 
@@ -330,6 +332,7 @@ def set_recognition_suppression(*, event_id, arrangement_id, actor, expected_rev
     reason = _require_reason(reason)
     event, arrangement = _event_arrangement_context(event_id, arrangement_id, require_inherited=False)
     suppression = EventRecognitionSuppression.objects.select_for_update().filter(event=event, arrangement=arrangement).first()
+    previous_active = suppression.is_active if suppression is not None else False
     if suppression is None and not active:
         raise ValidationError({"suppression": "No suppressed relationship exists to restore."})
     if suppression is None:
@@ -348,7 +351,8 @@ def set_recognition_suppression(*, event_id, arrangement_id, actor, expected_rev
                        entity_type="EventRecognitionSuppression", entity_id=suppression.pk,
                        metadata={"operation": "RECOGNITION_SUPPRESSION_UPDATED", "event_id": event.pk,
                                  "arrangement_id": arrangement.pk, "active": suppression.is_active,
-                                 "reason": reason}, request_id=getattr(request, "request_id", None))
+                                 "reason": reason, "status_before": "HIDDEN" if previous_active else "VISIBLE",
+                                 "status_after": "HIDDEN" if suppression.is_active else "VISIBLE"}, request_id=getattr(request, "request_id", None))
     return suppression
 
 
@@ -364,6 +368,8 @@ def update_historical_recognition(*, recognition_id, actor, expected_revision, j
         raise ValidationError({"recognition": "The historical relationship is invalid."})
     if public_recognition_authorized is None and recognition_withdrawn is None:
         raise ValidationError({"changes": "At least one historical field must be supplied."})
+    previous_authorized = recognition.public_recognition_authorized
+    previous_withdrawn = recognition.recognition_withdrawn
     if public_recognition_authorized is not None:
         recognition.public_recognition_authorized = bool(public_recognition_authorized)
     if recognition_withdrawn is not None:
@@ -375,7 +381,10 @@ def update_historical_recognition(*, recognition_id, actor, expected_revision, j
     recognition.save(update_fields=["public_recognition_authorized", "recognition_withdrawn", "corrected_at", "corrected_by", "correction_reason", "revision"])
     record_audit_event(action=AuditEvent.Action.EVENT_UPDATED, actor_user=actor,
                        entity_type="HistoricalEventSponsorRecognition", entity_id=recognition.pk,
-                       metadata={"operation": "HISTORICAL_RECOGNITION_CORRECTED", "justification": justification},
+                       metadata={"operation": "HISTORICAL_RECOGNITION_CORRECTED", "justification": justification,
+                                 "event_id": recognition.event_id, "arrangement_id": recognition.source_arrangements.first().arrangement_id if recognition.source_arrangements.exists() else None,
+                                 "status_before": "WITHDRAWN" if previous_withdrawn else "AUTHORISED" if previous_authorized else "PRIVATE",
+                                 "status_after": "WITHDRAWN" if recognition.recognition_withdrawn else "AUTHORISED" if recognition.public_recognition_authorized else "PRIVATE"},
                        request_id=getattr(request, "request_id", None))
     return recognition
 
@@ -400,6 +409,7 @@ def retrospectively_authorize_recognition(*, recognition_id, actor, expected_rev
         raise ValidationError({"recognition": "Reliable historical facts are unavailable; retrospective publication is rejected."})
     if not recognition.source_arrangements.exists():
         raise ValidationError({"recognition": "Historical source provenance is unavailable; retrospective publication is rejected."})
+    previous_status = "WITHDRAWN" if recognition.recognition_withdrawn else "AUTHORISED" if recognition.public_recognition_authorized else "PRIVATE"
     recognition.public_recognition_authorized = bool(authorize)
     recognition.recognition_withdrawn = not bool(authorize)
     recognition.revision += 1
@@ -413,6 +423,10 @@ def retrospectively_authorize_recognition(*, recognition_id, actor, expected_rev
             "operation": "HISTORICAL_RECOGNITION_PUBLISHED" if authorize else "HISTORICAL_RECOGNITION_WITHDRAWN",
             "justification": justification,
             "snapshot_id": recognition.snapshot_id,
+            "event_id": recognition.event_id,
+            "arrangement_id": recognition.source_arrangements.first().arrangement_id if recognition.source_arrangements.exists() else None,
+            "status_before": previous_status,
+            "status_after": "AUTHORISED" if authorize else "WITHDRAWN",
         },
         request_id=getattr(request, "request_id", None),
     )

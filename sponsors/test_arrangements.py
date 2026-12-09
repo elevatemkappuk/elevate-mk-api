@@ -152,6 +152,8 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertIn("Arrangement created", labels)
         self.assertIn("Non-financial contribution added", labels)
         self.assertTrue(all("agreed_amount" not in entry["fields"] for entry in response.data["results"]))
+        self.assertEqual(response.data["results"][0]["actor"]["display_name"], "Arrangement Admin")
+        self.assertIn("context", response.data["results"][0])
 
     def test_arrangement_activity_serializer_keeps_fields_contract_without_get_fields_collision(self):
         self.client.force_authenticate(self.admin)

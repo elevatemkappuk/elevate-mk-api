@@ -5,6 +5,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from audit.models import AuditEvent
 from people.models import Person
+from events.models import Event
 from sponsors.models import ArrangementScope, ArrangementStatus, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
 from staff_access.models import StaffRole, StaffRoleAssignment
 from config.test_utils import test_actor
@@ -27,6 +28,45 @@ class SponsorAPITests(TestCase):
         self.assertEqual(response.data["display_name"], "Acme Foundation")
         self.assertEqual(response.data["revision"], 1)
         self.assertTrue(AuditEvent.objects.filter(entity_type="Sponsor", entity_id=str(response.data["id"])).exists())
+
+    def test_activity_projects_owned_arrangement_context_reason_and_actor_name(self):
+        event = Event.objects.create(name="Activity Event")
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Activity Sponsor")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+        )
+        AuditEvent.objects.create(
+            actor_user=self.admin, action=AuditEvent.Action.EVENT_UPDATED,
+            entity_type="EventRecognitionSuppression", entity_id="99",
+            metadata={"operation": "RECOGNITION_SUPPRESSION_UPDATED", "sponsor_id": sponsor.pk,
+                      "arrangement_id": arrangement.pk, "event_id": event.pk,
+                      "reason": "Sponsor requested privacy", "status_before": "VISIBLE", "status_after": "HIDDEN"},
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(f"{self.url}{sponsor.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        item = response.data["results"][0]
+        self.assertEqual(item["actor"]["display_name"], "Sponsor Admin")
+        self.assertEqual(item["reason"], "Sponsor requested privacy")
+        self.assertEqual(item["context"]["event_name"], "Activity Event")
+        self.assertEqual(item["status_after"], "HIDDEN")
+
+    def test_viewer_activity_redacts_changed_field_names_and_reason(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Viewer Activity Sponsor")
+        AuditEvent.objects.create(
+            actor_user=self.admin, action=AuditEvent.Action.EVENT_UPDATED,
+            entity_type="Sponsor", entity_id=str(sponsor.pk),
+            changes={"agreed_amount": {"changed": True}},
+            metadata={"operation": "SPONSOR_UPDATED", "fields": ["agreed_amount"], "reason": "Private reason"},
+        )
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"{self.url}{sponsor.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        item = response.data["results"][0]
+        self.assertEqual(item["changes"], {})
+        self.assertIsNone(item["reason"])
+        self.assertEqual(item["metadata"], {"operation": "SPONSOR_UPDATED"})
 
     def test_sensitive_sponsor_responses_are_private_and_not_cached(self):
         sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Header Org")

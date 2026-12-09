@@ -104,15 +104,71 @@ class SponsorActivitySerializer(serializers.Serializer):
     actor = serializers.SerializerMethodField()
     changes = serializers.SerializerMethodField()
     metadata = serializers.SerializerMethodField()
+    reason = serializers.SerializerMethodField()
+    context = serializers.SerializerMethodField()
+    status_before = serializers.SerializerMethodField()
+    status_after = serializers.SerializerMethodField()
 
     def get_actor(self, instance):
         actor = instance.actor_user
-        return None if actor is None else {"id": actor.pk, "email": actor.email if self.context.get("private_projection") else None}
+        if actor is None:
+            return None
+        person = getattr(actor, "person", None)
+        display_name = " ".join(
+            value.strip() for value in (getattr(person, "first_name", ""), getattr(person, "last_name", ""))
+            if value and value.strip()
+        ) or None
+        return {
+            "id": actor.pk,
+            "display_name": display_name,
+            "full_name": display_name,
+            "email": actor.email if self.context.get("private_projection") else None,
+            "contact_restricted": not bool(display_name),
+        }
 
     def get_changes(self, instance):
+        if not self.context.get("private_projection"):
+            return {}
         return {str(key): {"changed": True} for key in (instance.changes or {})}
 
     def get_metadata(self, instance):
+        if not self.context.get("private_projection"):
+            return {"operation": (instance.metadata or {}).get("operation")} if (instance.metadata or {}).get("operation") else {}
         allowed = {"operation", "outcome", "reason_provided", "fields"}
         return {key: value for key, value in (instance.metadata or {}).items() if key in allowed}
+
+    def get_reason(self, instance):
+        if not self.context.get("private_projection"):
+            return None
+        metadata = instance.metadata or {}
+        value = metadata.get("reason") or metadata.get("justification")
+        return str(value) if value else None
+
+    def get_context(self, instance):
+        metadata = instance.metadata or {}
+        arrangement_id = metadata.get("arrangement_id")
+        event_id = metadata.get("event_id")
+        arrangements = self.context.get("arrangements", {})
+        events = self.context.get("events", {})
+        arrangement = arrangements.get(str(arrangement_id)) if arrangement_id is not None else None
+        event = events.get(str(event_id)) if event_id is not None else None
+        historical = self.context.get("historical", {}).get(str(instance.entity_id)) if instance.entity_type == "HistoricalEventSponsorRecognition" else None
+        if historical is not None:
+            event = event or historical.event
+            arrangement = arrangement or historical.source_arrangements.first().arrangement if historical.source_arrangements.exists() else arrangement
+        if arrangement is not None:
+            event = event or events.get(str(arrangement.event_id))
+        result = {}
+        if event is not None:
+            result.update({"event_id": event.pk, "event_name": event.name})
+        if arrangement is not None:
+            result["arrangement_id"] = arrangement.pk
+            result["arrangement_label"] = "Sponsorship arrangement"
+        return result or None
+
+    def get_status_before(self, instance):
+        return (instance.metadata or {}).get("status_before")
+
+    def get_status_after(self, instance):
+        return (instance.metadata or {}).get("status_after")
 
