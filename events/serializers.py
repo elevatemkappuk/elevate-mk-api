@@ -1,4 +1,5 @@
 import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import serializers
 
@@ -94,6 +95,39 @@ class EventSeriesFutureUpdateSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("At least one future-series change is required.")
         return value
+
+
+class EventSeriesRecurrencePreviewSerializer(serializers.Serializer):
+    """Validated, non-persistent recurrence configuration for pre-creation preview."""
+
+    timezone = serializers.CharField(max_length=64)
+    first_start_at = serializers.DateTimeField()
+    default_duration_minutes = serializers.IntegerField(min_value=1, max_value=1440)
+    frequency = serializers.ChoiceField(choices=["WEEKLY", "MONTHLY", "ANNUALLY"])
+    interval = serializers.IntegerField(min_value=1, max_value=52, default=1)
+    generation_mode = serializers.ChoiceField(choices=["FINITE", "ROLLING"])
+    generation_until = serializers.DateTimeField(required=False, allow_null=True)
+    rolling_horizon_days = serializers.IntegerField(min_value=1, max_value=366, default=180)
+
+    def validate_timezone(self, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, TypeError):
+            raise serializers.ValidationError("Enter a valid IANA timezone.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["first_start_at"].tzinfo is None:
+            raise serializers.ValidationError({"first_start_at": "The first occurrence must include a timezone."})
+        if attrs["generation_mode"] == "FINITE":
+            boundary = attrs.get("generation_until")
+            if boundary is None:
+                raise serializers.ValidationError({"generation_until": "Finite series require an end boundary."})
+            if boundary < attrs["first_start_at"]:
+                raise serializers.ValidationError({"generation_until": "The finite end boundary must not precede the first occurrence."})
+        else:
+            attrs["generation_until"] = None
+        return attrs
 
 
 class EventSeriesExcludedOccurrenceSerializer(serializers.Serializer):

@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import struct
 import importlib
+from zoneinfo import ZoneInfo
 from datetime import timedelta
 from unittest.mock import Mock, patch
 
@@ -1360,6 +1361,70 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(denied_response.status_code, 403)
         self.assertIn("owner_type=event", denied.output[0])
         self.assertIn(f"owner_id={self.event.pk}", denied.output[0])
+
+    def test_precreation_recurrence_preview_returns_occurrences_without_persisting_series(self):
+        client = self._client(self.manager)
+        before = EventSeries.objects.count()
+        first = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        response = client.post("/api/v1/event-series/recurrence-preview/", {
+            "timezone": "Europe/London",
+            "first_start_at": first.isoformat(),
+            "default_duration_minutes": 90,
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "generation_mode": "FINITE",
+            "generation_until": (first + timedelta(days=21)).isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total_count"], 4)
+        self.assertEqual(response.data["returned_count"], 4)
+        self.assertFalse(response.data["truncated"])
+        self.assertTrue(response.data["generated_events_unpublished"])
+        self.assertEqual(len(response.data["occurrences"]), 4)
+        self.assertEqual(response.data["occurrences"][0]["start_at"], first.astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(response.data["occurrences"][0]["end_at"], (first + timedelta(minutes=90)).astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(response.data["occurrences"][-1]["start_at"], (first + timedelta(days=21)).astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(EventSeries.objects.count(), before)
+
+    def test_precreation_recurrence_preview_rejects_invalid_boundary(self):
+        client = self._client(self.manager)
+        first = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        response = client.post("/api/v1/event-series/recurrence-preview/", {
+            "timezone": "Europe/London", "first_start_at": first.isoformat(),
+            "default_duration_minutes": 60, "frequency": "WEEKLY", "interval": 1,
+            "generation_mode": "FINITE", "generation_until": (first - timedelta(days=1)).isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_event_series_creation_returns_persisted_series_without_partially_generating_events(self):
+        client = self._client(self.manager)
+        first = (timezone.now() + timedelta(days=2)).replace(microsecond=0)
+        until = first + timedelta(days=21)
+        response = client.post("/api/v1/event-series/", {
+            "title": "Created after preview",
+            "short_description": "A previewed series",
+            "description_html": "",
+            "category": None,
+            "tags": [],
+            "venue": None,
+            "venue_space": None,
+            "format": "IN_PERSON",
+            "location_source": None,
+            "visibility": "PUBLIC",
+            "timezone": "Europe/London",
+            "first_start_at": first.isoformat(),
+            "default_duration_minutes": 60,
+            "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+            "generation_mode": "FINITE",
+            "generation_until": until.isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 201)
+        series = EventSeries.objects.get(pk=response.data["id"])
+        self.assertEqual(series.title, "Created after preview")
+        self.assertFalse(Event.objects.filter(series=series).exists())
 
     def test_series_activity_is_additive_scoped_and_does_not_include_occurrence_media(self):
         now = timezone.now()

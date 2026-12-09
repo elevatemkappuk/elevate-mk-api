@@ -21,9 +21,9 @@ from events.media_access import can_read_media, media_access_payload
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
-    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
+    EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesRecurrencePreviewSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
-    event_taxonomy_impact, recurrence_preview, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
+    event_taxonomy_impact, recurrence_preview, recurrence_preview_from_configuration, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 from sponsors.recognition_services import complete_event
@@ -578,6 +578,40 @@ class EventRecurrencePreviewView(EventsBaseView, APIView):
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request): return Response({"detail": "You do not have the required capability."}, status=403)
         return Response(recurrence_preview(series=get_object_or_404(EventSeries, pk=pk)))
+
+
+class EventSeriesPrecreationRecurrencePreviewView(EventsBaseView, APIView):
+    def post(self, request):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_SERIES_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        serializer = EventSeriesRecurrencePreviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        configuration = serializer.validated_data
+        try:
+            result = recurrence_preview_from_configuration(
+                timezone_name=configuration["timezone"],
+                first_start_at=configuration["first_start_at"],
+                default_duration_minutes=configuration["default_duration_minutes"],
+                frequency=configuration["frequency"],
+                interval=configuration["interval"],
+                generation_mode=configuration["generation_mode"],
+                generation_until=configuration.get("generation_until"),
+                rolling_horizon_days=configuration["rolling_horizon_days"],
+                limit=100,
+            )
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            raise serializers.ValidationError(detail) from exc
+        occurrences = result["occurrences"]
+        return Response({
+            "occurrences": occurrences,
+            "total_count": result["total_count"],
+            "returned_count": len(occurrences),
+            "truncated": result["total_count"] > len(occurrences),
+            "timezone": serializer.validated_data["timezone"],
+            "duration_minutes": serializer.validated_data["default_duration_minutes"],
+            "generated_events_unpublished": True,
+        })
 
 
 class EventRecurrenceGenerateView(EventsBaseView, APIView):

@@ -1126,25 +1126,60 @@ def _advance_occurrence(value, frequency, interval):
 
 
 def recurrence_preview(*, series, horizon=None, limit=100):
-    rule, interval = _recurrence_rule(series)
-    tz = ZoneInfo(series.timezone)
-    current = series.first_start_at.astimezone(tz)
+    return _recurrence_preview_values(
+        timezone_name=series.timezone,
+        first_start_at=series.first_start_at,
+        default_duration_minutes=series.default_duration_minutes,
+        recurrence_rule=series.recurrence_rule,
+        generation_until=series.generation_until,
+        rolling_horizon_days=series.rolling_horizon_days,
+        horizon=horizon,
+        limit=limit,
+        excluded=series.excluded_occurrences.values_list("occurrence_key", flat=True),
+    )["occurrences"]
+
+
+def recurrence_preview_from_configuration(*, timezone_name, first_start_at, default_duration_minutes, frequency, interval, generation_mode, generation_until=None, rolling_horizon_days=180, limit=100):
+    return _recurrence_preview_values(
+        timezone_name=timezone_name,
+        first_start_at=first_start_at,
+        default_duration_minutes=default_duration_minutes,
+        recurrence_rule=json.dumps({"frequency": frequency, "interval": interval}),
+        generation_until=generation_until if generation_mode == "FINITE" else None,
+        rolling_horizon_days=rolling_horizon_days,
+        limit=limit,
+        excluded=(),
+    )
+
+
+def _recurrence_preview_values(*, timezone_name, first_start_at, default_duration_minutes, recurrence_rule, generation_until, rolling_horizon_days, horizon=None, limit=100, excluded=()):
+    class RecurrenceConfiguration:
+        pass
+
+    configuration = RecurrenceConfiguration()
+    configuration.recurrence_rule = recurrence_rule
+    rule, interval = _recurrence_rule(configuration)
+    tz = ZoneInfo(timezone_name)
+    current = first_start_at.astimezone(tz)
     if limit < 1:
-        return []
+        return {"occurrences": [], "total_count": 0}
     if isinstance(horizon, str):
         horizon = parse_datetime(horizon)
     if horizon is not None and timezone.is_naive(horizon):
         raise ValidationError({"horizon": "The preview horizon must be timezone-aware."})
-    boundary = horizon or series.generation_until or (timezone.now() + timedelta(days=series.rolling_horizon_days))
+    boundary = horizon or generation_until or (timezone.now() + timedelta(days=rolling_horizon_days))
     boundary = boundary.astimezone(tz)
-    excluded = set(series.excluded_occurrences.values_list("occurrence_key", flat=True))
+    excluded = set(excluded)
     values = []
-    while current <= boundary and len(values) < min(limit, 500):
+    total_count = 0
+    while current <= boundary:
         key = current.isoformat()
         if key not in excluded:
-            values.append({"occurrence_key": key, "start_at": current.isoformat(), "end_at": (current + timedelta(minutes=series.default_duration_minutes)).isoformat()})
+            total_count += 1
+            if len(values) < min(limit, 500):
+                values.append({"occurrence_key": key, "start_at": current.isoformat(), "end_at": (current + timedelta(minutes=default_duration_minutes)).isoformat()})
         current = _advance_occurrence(current, rule["frequency"], interval)
-    return values
+    return {"occurrences": values, "total_count": total_count}
 
 
 @transaction.atomic
