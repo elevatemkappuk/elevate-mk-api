@@ -143,8 +143,21 @@ completed Event. Completion and historical capture share one transaction and
 retain the completion actor/time, Event source facts, historical Sponsor
 display name, an opaque branding reference, recognition ordering, direct or
 inherited arrangement sources, publication authorization, suppression and
-effective timestamps. Financial amounts, private contact data and agreement
-content are not copied.
+effective timestamps. The historical cutoff is the stored Event end time, or
+the validated actual end supplied for an Event without a scheduled end; the
+completion recording time is stored separately and is never used as the
+historical cutoff. A scheduled end is not overwritten during completion.
+Financial amounts, private contact data and agreement content are not copied.
+
+Historical capture resolves arrangement, recognition-control and branding
+evidence at that cutoff. Late authorization, later commercial amendments and
+post-cutoff identity changes cannot silently rewrite an earlier Event. Where
+the append-only audit history does not establish reliable historical facts,
+completion returns a controlled validation error for the affected recognition
+capture. Events with reliable evidence that no eligible sponsorship existed
+remain completable. Existing incorrect snapshots are not rewritten; they must
+be identified and corrected through the separately authorized historical
+correction/reconciliation workflow.
 
 Recognition is resolved as of the Event's local scheduled date, rather than
 using the arrangement's current date-derived status. Event-targeted and Event

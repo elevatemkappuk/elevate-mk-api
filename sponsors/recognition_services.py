@@ -50,7 +50,164 @@ def _arrangement_authorized_at(arrangement, cutoff):
     return bool(arrangement.publication_authorized and arrangement.updated_at <= cutoff)
 
 
-def resolve_event_recognition(event, *, lock=False, cutoff=None):
+_ARRANGEMENT_MUTATIONS = {
+    "SPONSOR_ARRANGEMENT_CREATED",
+    "SPONSOR_ARRANGEMENT_DRAFT_UPDATED",
+    "SPONSOR_ARRANGEMENT_CONFIRMED",
+    "SPONSOR_ARRANGEMENT_AMENDED",
+    "SPONSOR_ARRANGEMENT_TERMINATED",
+    "SPONSOR_ARRANGEMENT_CANCELLED",
+    "SPONSOR_ARRANGEMENT_RENEWED",
+}
+_SAFE_POST_CUTOFF_LIFECYCLE_CHANGES = {
+    "SPONSOR_ARRANGEMENT_TERMINATED",
+    "SPONSOR_ARRANGEMENT_CANCELLED",
+}
+_CHILD_MUTATIONS = {
+    "SPONSOR_ARRANGEMENT_CONTRIBUTION_CREATED",
+    "SPONSOR_ARRANGEMENT_CONTRIBUTION_UPDATED",
+    "SPONSOR_ARRANGEMENT_COMMITMENT_CREATED",
+    "SPONSOR_ARRANGEMENT_COMMITMENT_UPDATED",
+    "SPONSOR_AGREEMENT_DOCUMENT_UPLOADED",
+    "SPONSOR_AGREEMENT_DOCUMENT_UPDATED",
+    "SPONSOR_AGREEMENT_DOCUMENT_METADATA_UPDATED",
+    "SPONSOR_AGREEMENT_DOCUMENT_REPLACED",
+    "SPONSOR_AGREEMENT_DOCUMENT_REMOVED",
+    "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED",
+    "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN",
+}
+
+
+def _historical_arrangement_revision(arrangement, cutoff):
+    """Resolve the source revision without projecting a later revision back."""
+    rows = AuditEvent.objects.filter(
+        occurred_at__gt=cutoff,
+    ).filter(
+        Q(entity_type="SponsorshipArrangement", entity_id=str(arrangement.pk))
+        | Q(metadata__arrangement_id=arrangement.pk)
+    ).values("metadata")
+    revision_mutations = 0
+    for row in rows:
+        operation = (row["metadata"] or {}).get("operation")
+        if operation in _ARRANGEMENT_MUTATIONS or operation in _CHILD_MUTATIONS:
+            revision_mutations += 1
+    historical_revision = arrangement.revision - revision_mutations
+    if historical_revision < 1:
+        raise ValidationError({
+            "historical_recognition":
+            "Reliable historical arrangement revision facts are unavailable for this Event."
+        })
+    return historical_revision
+
+
+def _historical_arrangement_state(arrangement, cutoff):
+    """Return whether commercial eligibility is evidenced at ``cutoff``.
+
+    Arrangement audit history does not contain full before/after snapshots.
+    Therefore later commercial edits are treated as unavailable evidence,
+    rather than projecting today's fields backwards. A later termination or
+    cancellation is safe to resolve because it does not change the prior
+    confirmed relationship or its agreed dates.
+    """
+    if arrangement.created_at > cutoff:
+        return False
+    rows = list(
+        AuditEvent.objects.filter(
+            entity_type="SponsorshipArrangement",
+            entity_id=str(arrangement.pk),
+            metadata__operation__in=_ARRANGEMENT_MUTATIONS,
+        ).order_by("occurred_at", "id").values("occurred_at", "metadata")
+    )
+    before = [row for row in rows if row["occurred_at"] <= cutoff]
+    after = [row for row in rows if row["occurred_at"] > cutoff]
+    for row in after:
+        operation = (row["metadata"] or {}).get("operation")
+        if operation not in _SAFE_POST_CUTOFF_LIFECYCLE_CHANGES:
+            if operation == "SPONSOR_ARRANGEMENT_CONFIRMED":
+                return False
+            raise ValidationError({
+                "historical_recognition":
+                "Reliable historical sponsorship facts are unavailable for this Event. "
+                "Complete the Event after an authorised historical correction or reconciliation."
+            })
+    if before:
+        state = None
+        for row in before:
+            operation = (row["metadata"] or {}).get("operation")
+            if operation == "SPONSOR_ARRANGEMENT_CONFIRMED":
+                state = ArrangementStatus.CONFIRMED
+            elif operation in {"SPONSOR_ARRANGEMENT_TERMINATED", "SPONSOR_ARRANGEMENT_CANCELLED"}:
+                state = operation.rsplit("_", 1)[-1]
+        if state != ArrangementStatus.CONFIRMED:
+            return False
+    elif arrangement.updated_at > cutoff:
+        # No trusted historical operation explains the later update.
+        raise ValidationError({
+            "historical_recognition":
+            "Reliable historical sponsorship facts are unavailable for this Event. "
+            "Complete the Event after an authorised historical correction or reconciliation."
+        })
+    elif arrangement.status != ArrangementStatus.CONFIRMED:
+        return False
+    if any((row["metadata"] or {}).get("operation") == "SPONSOR_ARRANGEMENT_CONFIRMED" for row in after):
+        return False
+    return True
+
+
+def _historical_relation_active(model, *, event, arrangement, cutoff):
+    relation = model.objects.filter(event=event, arrangement=arrangement).first()
+    if relation is None or relation.created_at > cutoff:
+        return False
+    if relation.updated_at <= cutoff:
+        return bool(relation.is_active)
+    row = AuditEvent.objects.filter(
+        entity_type=model.__name__,
+        entity_id=str(relation.pk),
+        occurred_at__lte=cutoff,
+    ).order_by("-occurred_at", "-id").values("metadata").first()
+    if row is None:
+        raise ValidationError({
+            "historical_recognition":
+            "Reliable historical recognition controls are unavailable for this Event."
+        })
+    return bool((row["metadata"] or {}).get("active", False))
+
+
+def _historical_sponsor_identity(sponsor, cutoff):
+    """Return current identity only when no later identity evidence is needed."""
+    if sponsor.created_at > cutoff:
+        return None
+    if AuditEvent.objects.filter(
+        entity_type="Sponsor", entity_id=str(sponsor.pk), occurred_at__gt=cutoff
+    ).exists():
+        raise ValidationError({
+            "historical_recognition":
+            "Reliable historical Sponsor identity facts are unavailable for this Event."
+        })
+    branding = None
+    for candidate in SponsorBranding.objects.filter(
+        sponsor=sponsor, created_at__lte=cutoff
+    ).order_by("-created_at", "-id"):
+        before = AuditEvent.objects.filter(
+            entity_type="SponsorBranding", entity_id=str(candidate.pk), occurred_at__lte=cutoff
+        ).order_by("-occurred_at", "-id").values("metadata").first()
+        if before:
+            operation = (before["metadata"] or {}).get("operation")
+            active_at_cutoff = operation != "SPONSOR_BRANDING_REMOVED"
+        elif candidate.updated_at <= cutoff:
+            active_at_cutoff = candidate.is_active
+        else:
+            raise ValidationError({
+                "historical_recognition":
+                "Reliable historical Sponsor branding facts are unavailable for this Event."
+            })
+        if active_at_cutoff:
+            branding = candidate
+            break
+    return branding
+
+
+def resolve_event_recognition(event, *, lock=False, cutoff=None, historical=False):
     """Resolve eligible arrangements using the Event's local scheduled date.
 
     This is intentionally read-only. It does not expose financial or private
@@ -61,23 +218,44 @@ def resolve_event_recognition(event, *, lock=False, cutoff=None):
     local_date = _event_local_date(event)
     manager = SponsorshipArrangement.objects.select_for_update() if lock else SponsorshipArrangement.objects
     arrangements = manager.select_related("sponsor").filter(
-        status=ArrangementStatus.CONFIRMED,
-        start_date__lte=local_date,
-    ).filter(Q(end_date__isnull=True) | Q(end_date__gte=local_date)).filter(
         Q(scope=ArrangementScope.EVENT, event_id=event.pk)
         | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
-    ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
+    )
+    if not historical:
+        arrangements = arrangements.filter(start_date__lte=local_date).filter(
+            Q(end_date__isnull=True) | Q(end_date__gte=local_date)
+        )
+    if not historical:
+        arrangements = arrangements.exclude(sponsor__is_archived=True)
+    arrangements = arrangements.order_by("sponsor_id", "id")
     exclusion_manager = EventSponsorshipExclusion.objects.select_for_update() if lock else EventSponsorshipExclusion.objects
     suppression_manager = EventRecognitionSuppression.objects.select_for_update() if lock else EventRecognitionSuppression.objects
     excluded = set(exclusion_manager.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
     suppressed = set(suppression_manager.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))
     resolved = {}
     for arrangement in arrangements:
-        if arrangement.pk in excluded:
+        if historical:
+            if not _historical_arrangement_state(arrangement, cutoff):
+                continue
+            arrangement._historical_revision = _historical_arrangement_revision(arrangement, cutoff)
+            if arrangement.start_date and arrangement.start_date > local_date:
+                continue
+            if arrangement.end_date and arrangement.end_date < local_date:
+                continue
+        elif arrangement.status != ArrangementStatus.CONFIRMED:
+            continue
+        if not historical and arrangement.pk in excluded:
+            continue
+        if historical and _historical_relation_active(
+            EventSponsorshipExclusion, event=event, arrangement=arrangement, cutoff=cutoff
+        ):
             continue
         row = resolved.setdefault(arrangement.sponsor_id, {"sponsor": arrangement.sponsor, "arrangements": [], "suppressed": False})
         row["arrangements"].append(arrangement)
-        row["suppressed"] = row["suppressed"] or arrangement.pk in suppressed
+        row["suppressed"] = row["suppressed"] or (
+            _historical_relation_active(EventRecognitionSuppression, event=event, arrangement=arrangement, cutoff=cutoff)
+            if historical else arrangement.pk in suppressed
+        )
     return list(resolved.values())
 
 
@@ -261,10 +439,20 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
     if locked.status != Event.Status.SCHEDULED and locked.status != Event.Status.COMPLETED:
         raise ValidationError({"event": "Only scheduled Events can be completed."})
     now = timezone.now()
-    effective_end = actual_end_at or locked.end_at or now
+    if locked.end_at is not None and actual_end_at is not None:
+        raise ValidationError({
+            "actual_end_at":
+            "This Event already has a scheduled end time; complete it using the stored Event end."
+        })
+    if locked.end_at is None and actual_end_at is None:
+        raise ValidationError({
+            "actual_end_at":
+            "Enter the validated actual end time before completing an Event without a scheduled end."
+        })
+    effective_end = locked.end_at or actual_end_at
     if timezone.is_naive(effective_end) or effective_end <= locked.start_at or effective_end > now:
         raise ValidationError({"actual_end_at": "The completion time must be after the start and no later than now."})
-    if locked.end_at is None or actual_end_at is not None:
+    if locked.end_at is None:
         locked.end_at = effective_end
     locked.status = Event.Status.COMPLETED
     locked.completed_at = now
@@ -297,8 +485,8 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
     # organization-wide arrangement creation/confirmation, which has no
     # Event FK on which the completion transaction could otherwise lock.
     sponsors = {s.pk: s for s in Sponsor.objects.select_for_update().order_by("pk")}
-    cutoff = now
-    resolved = resolve_event_recognition(locked, lock=True, cutoff=cutoff)
+    cutoff = effective_end
+    resolved = resolve_event_recognition(locked, lock=True, cutoff=cutoff, historical=True)
     snapshot, created = EventSponsorRecognitionSnapshot.objects.select_for_update().get_or_create(
         event=locked,
         defaults={
@@ -308,14 +496,19 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
             "source_event_status": locked.status,
             "source_event_updated_at": locked.updated_at,
             "capture_reason": "COMPLETION",
-            "historical_facts": {"justification": justification, "completion_actor_id": actor.pk if actor else None},
+            "historical_facts": {
+                "justification": justification,
+                "completion_actor_id": actor.pk if actor else None,
+                "cutoff_basis": "STORED_EVENT_END" if locked.end_at == effective_end and actual_end_at is None else "VALIDATED_ACTUAL_END",
+                "completion_recorded_at": now.isoformat(),
+            },
         },
     )
     if not created:
         return locked
     for order, row in enumerate(resolved, start=1):
         sponsor = sponsors.get(row["sponsor"].pk, row["sponsor"])
-        branding = SponsorBranding.objects.filter(sponsor=sponsor, is_active=True).order_by("-id").first()
+        branding = _historical_sponsor_identity(sponsor, cutoff)
         recognition = HistoricalEventSponsorRecognition.objects.create(
             snapshot=snapshot,
             event=locked,
@@ -334,7 +527,7 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
                 recognition=recognition,
                 arrangement=arrangement,
                 provenance=HistoricalSourceProvenance.DIRECT if arrangement.scope == ArrangementScope.EVENT else HistoricalSourceProvenance.INHERITED,
-                source_revision=arrangement.revision,
+                source_revision=getattr(arrangement, "_historical_revision", arrangement.revision),
             )
     record_audit_event(
         action=AuditEvent.Action.EVENT_UPDATED,

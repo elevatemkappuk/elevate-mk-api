@@ -1,11 +1,14 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone as django_timezone
 
+from audit.services import record_audit_event
+from audit.models import AuditEvent
 from events.models import Event, EventSeries
 from accounts.models import User
 from sponsors.models import (
@@ -264,6 +267,79 @@ class SponsorModelTests(TestCase):
         self.assertEqual(recognition.source_arrangements.get().arrangement_id, arrangement.pk)
         self.assertEqual(complete_event(event=completed, actor=actor, confirm_completion=True, justification="Duplicate request").pk, completed.pk)
         self.assertEqual(EventSponsorRecognitionSnapshot.objects.filter(event=event).count(), 1)
+
+    def test_completion_uses_event_end_cutoff_and_preserves_scheduled_end(self):
+        now = django_timezone.now()
+        scheduled_end = now - timedelta(hours=2)
+        event = Event.objects.create(
+            name="Delayed recognition event",
+            start_at=scheduled_end - timedelta(hours=2),
+            end_at=scheduled_end,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=(scheduled_end - timedelta(days=1)).date(),
+        )
+        # Model-created fixtures are moved before the historical cutoff so
+        # this test isolates late recognition authorization.
+        Sponsor.objects.filter(pk=self.organization.pk).update(
+            created_at=scheduled_end - timedelta(days=2),
+            updated_at=scheduled_end - timedelta(days=1),
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=scheduled_end - timedelta(days=2),
+            updated_at=scheduled_end - timedelta(days=1),
+            revision=2,
+        )
+        with patch("django.utils.timezone.now", return_value=scheduled_end + timedelta(minutes=30)):
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_UPDATED,
+                entity_type="SponsorshipArrangement",
+                entity_id=arrangement.pk,
+                metadata={
+                    "operation": "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED",
+                    "arrangement_id": arrangement.pk,
+                },
+            )
+        actor = User.objects.create_superuser(
+            email="delayed-completion@example.invalid",
+            password="testpass123",
+        )
+        completed = complete_event(
+            event=event,
+            actor=actor,
+            confirm_completion=True,
+            justification="Capture the completed Event",
+        )
+        recognition = EventSponsorRecognitionSnapshot.objects.get(event=event).recognitions.get()
+        self.assertEqual(completed.end_at, scheduled_end)
+        self.assertEqual(recognition.effective_at, scheduled_end)
+        self.assertFalse(recognition.public_recognition_authorized)
+        self.assertLess(recognition.effective_at, completed.completed_at)
+
+    def test_completion_requires_validated_actual_end_when_schedule_is_open_ended(self):
+        now = django_timezone.now()
+        event = Event.objects.create(
+            name="Open ended completion event",
+            start_at=now - timedelta(hours=2),
+            timezone="UTC",
+        )
+        actor = User.objects.create_superuser(
+            email="actual-end@example.invalid",
+            password="testpass123",
+        )
+        with self.assertRaises(ValidationError):
+            complete_event(
+                event=event,
+                actor=actor,
+                confirm_completion=True,
+                justification="Missing actual end",
+            )
 
     def test_inherited_exclusion_and_suppression_can_be_restored_with_revision_audit(self):
         now = django_timezone.now()
