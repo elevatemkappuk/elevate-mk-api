@@ -13,6 +13,8 @@ from sponsors.models import (
     ArrangementScope,
     ArrangementStatus,
     ElevateCommitment,
+    HistoricalEventSponsorRecognition,
+    HistoricalEventSponsorshipSource,
     Sponsor,
     SponsorshipArrangement,
     SponsorshipContribution,
@@ -248,6 +250,109 @@ def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=Non
            operation="SPONSOR_ARRANGEMENT_CONFIRMED", request=request, fields={"status"},
            sponsor_id=arrangement.sponsor_id)
     return arrangement
+
+
+@transaction.atomic
+def set_arrangement_public_recognition(*, arrangement_id, actor, expected_revision,
+                                       justification, authorize=True, request=None):
+    """Toggle authorization for already-captured historical recognition facts."""
+    _require_manager(actor)
+    if not str(justification or "").strip():
+        raise ValidationError({"justification": "A justification is required."})
+    try:
+        reference = SponsorshipArrangement.objects.only(
+            "pk", "scope", "event_id", "event_series_id", "sponsor_id"
+        ).get(pk=arrangement_id)
+    except SponsorshipArrangement.DoesNotExist as exc:
+        raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
+
+    # Existing target-scoped arrangement mutations use target -> Sponsor -> arrangement.
+    _lock_target(scope=reference.scope, event_id=reference.event_id, event_series_id=reference.event_series_id)
+    sponsor = _lock_sponsor(reference.sponsor_id)
+    related_arrangement_ids = set(
+        HistoricalEventSponsorshipSource.objects.filter(arrangement_id=arrangement_id)
+        .values_list("recognition__source_arrangements__pk", flat=True)
+    )
+    related_arrangement_ids.add(arrangement_id)
+    locked_arrangements = list(
+        SponsorshipArrangement.objects.select_for_update()
+        .filter(pk__in=related_arrangement_ids)
+        .order_by("pk")
+    )
+    arrangement = next((item for item in locked_arrangements if item.pk == arrangement_id), None)
+    if arrangement is None:
+        raise ValidationError({"arrangement": "The requested arrangement does not exist."})
+    _require_revision(arrangement, expected_revision)
+    if arrangement.status != ArrangementStatus.CONFIRMED:
+        raise ValidationError({"status": "Only confirmed arrangements can manage public recognition."})
+    _validate_arrangement_target(arrangement)
+
+    sources = list(
+        HistoricalEventSponsorshipSource.objects.select_for_update()
+        .filter(arrangement_id=arrangement.pk)
+        .order_by("recognition_id", "pk")
+    )
+    recognition_ids = sorted({source.recognition_id for source in sources})
+
+    recognitions = []
+    for recognition_id in recognition_ids:
+        try:
+            recognition = HistoricalEventSponsorRecognition.objects.select_for_update().select_related(
+                "event", "snapshot"
+            ).get(pk=recognition_id)
+        except HistoricalEventSponsorRecognition.DoesNotExist as exc:
+            raise ValidationError({"recognition": "The captured historical recognition is unavailable."}) from exc
+        if not recognition.snapshot_id or recognition.snapshot.event_id != recognition.event_id:
+            raise ValidationError({"recognition": "The historical relationship is invalid."})
+        if not recognition.historical_display_name.strip():
+            raise ValidationError({"recognition": "Reliable historical display facts are unavailable."})
+        if recognition.event.is_archived or recognition.event.status == Event.Status.CANCELLED:
+            raise ValidationError({"event": "Recognition cannot be changed for an archived or cancelled Event."})
+        recognitions.append(recognition)
+
+    # When a completed recognition has multiple independent arrangement
+    # sources, lock all source arrangements in deterministic order before
+    # recalculating its public state. This keeps one source withdrawal from
+    # invalidating another authorised source.
+    source_arrangements = list(
+        SponsorshipArrangement.objects.select_for_update()
+        .filter(historical_recognition_sources__recognition_id__in=recognition_ids)
+        .order_by("pk")
+        .distinct()
+    ) if recognition_ids else []
+    locked_current = next((item for item in source_arrangements if item.pk == arrangement.pk), arrangement)
+    if locked_current.pk != arrangement.pk:
+        locked_current = _lock_arrangement(arrangement_id)
+    arrangement = locked_current
+    _require_revision(arrangement, expected_revision)
+
+    authorized = bool(authorize)
+    for recognition in recognitions:
+        source_rows = [item for item in source_arrangements if item.historical_recognition_sources.filter(recognition_id=recognition.pk).exists()]
+        other_authorized = any(item.publication_authorized for item in source_rows if item.pk != arrangement.pk)
+        next_authorized = authorized or other_authorized
+        next_withdrawn = not next_authorized
+        if (recognition.public_recognition_authorized, recognition.recognition_withdrawn) != (next_authorized, next_withdrawn):
+            recognition.public_recognition_authorized = next_authorized
+            recognition.recognition_withdrawn = next_withdrawn
+            recognition.revision += 1
+            recognition.save(update_fields=["public_recognition_authorized", "recognition_withdrawn", "revision"])
+
+    arrangement.updated_by = actor
+    arrangement.revision += 1
+    arrangement.save(update_fields=["updated_by", "revision", "updated_at"])
+    operation = (
+        "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED"
+        if authorized else "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN"
+    )
+    _audit(
+        entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
+        operation=operation, request=request,
+        fields={"public_recognition_authorized", "recognition_withdrawn"},
+        sponsor_id=sponsor.pk, arrangement_id=arrangement.pk,
+        recognition_count=len(recognitions), justification_provided=True,
+    )
+    return arrangement, recognitions, operation
 
 
 @transaction.atomic

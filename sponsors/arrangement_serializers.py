@@ -13,6 +13,7 @@ from sponsors.models import (
     SponsorshipContribution,
 )
 from sponsors.serializers import SponsorRepresentationSerializer
+from sponsors.services import can_manage
 
 
 class StrictInputMixin:
@@ -75,6 +76,17 @@ class ArrangementDraftPatchSerializer(StrictInputMixin, ArrangementFinancialFiel
 
 class ArrangementConfirmSerializer(StrictInputMixin, serializers.Serializer):
     expected_revision = serializers.IntegerField(min_value=1, required=True)
+
+
+class ArrangementPublicRecognitionSerializer(StrictInputMixin, serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True)
+    justification = serializers.CharField(max_length=4000, allow_blank=False, required=True)
+
+    def validate_justification(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A justification is required.")
+        return value
 
 
 class ArrangementAmendSerializer(StrictInputMixin, ArrangementFinancialFieldsMixin, serializers.Serializer):
@@ -185,6 +197,8 @@ ARRANGEMENT_ACTIVITY_LABELS = {
     "SPONSOR_ARRANGEMENT_TERMINATED": "Arrangement terminated",
     "SPONSOR_ARRANGEMENT_CANCELLED": "Arrangement cancelled",
     "SPONSOR_ARRANGEMENT_RENEWED": "Arrangement renewed",
+    "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED": "Public recognition authorised",
+    "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN": "Public recognition withdrawn",
     "SPONSOR_ARRANGEMENT_CONTRIBUTION_CREATED": "Non-financial contribution added",
     "SPONSOR_ARRANGEMENT_CONTRIBUTION_UPDATED": "Non-financial contribution updated",
     "SPONSOR_ARRANGEMENT_COMMITMENT_CREATED": "Elevate commitment added",
@@ -248,6 +262,8 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
     is_private_projection = serializers.SerializerMethodField()
     contributions = serializers.SerializerMethodField()
     elevate_commitments = serializers.SerializerMethodField()
+    recognition_status = serializers.SerializerMethodField()
+    available_recognition_actions = serializers.SerializerMethodField()
 
     class Meta:
         model = SponsorshipArrangement
@@ -258,12 +274,22 @@ class ArrangementRepresentationSerializer(serializers.ModelSerializer):
             "total_contribution_estimate", "total_commitment_estimate", "payment_due_date",
             "start_date", "end_date", "status", "effective_status", "payment_status", "payment_overdue", "publication_authorized",
             "revision", "created_at", "updated_at", "is_private_projection", "contributions",
+            "recognition_status", "available_recognition_actions",
             "elevate_commitments",
         ]
         read_only_fields = fields
 
     def _private(self):
         return bool(self.context.get("private_projection", False))
+
+    def get_recognition_status(self, instance):
+        return "AUTHORISED" if instance.publication_authorized else "PRIVATE"
+
+    def get_available_recognition_actions(self, instance):
+        user = self.context.get("request").user if self.context.get("request") else None
+        if not user or not can_manage(user) or instance.status != ArrangementStatus.CONFIRMED or instance.sponsor.is_archived:
+            return []
+        return ["WITHDRAW"] if instance.publication_authorized else ["AUTHORISE"]
 
     def get_sponsor(self, instance):
         return SponsorRepresentationSerializer(

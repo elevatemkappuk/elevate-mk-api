@@ -13,6 +13,8 @@ from sponsors.arrangement_views import (
     ArrangementDirectoryView,
     ArrangementLifecycleView,
     ArrangementRenewView,
+    ArrangementPublicRecognitionView,
+    ArrangementPublicRecognitionWithdrawalView,
     ArrangementTerminateView,
 )
 from sponsors.views import SponsorActivityView, SponsorDetailView, SponsorDirectoryView, SponsorLifecycleView
@@ -73,6 +75,8 @@ urlpatterns = [
     path("sponsors/arrangements/", ArrangementDirectoryView.as_view(), name="sponsor-arrangement-list-create"),
     path("sponsors/arrangements/<int:pk>/", ArrangementDetailView.as_view(), name="sponsor-arrangement-detail"),
     path("sponsors/arrangements/<int:pk>/activity/", ArrangementActivityView.as_view(), name="sponsor-arrangement-activity"),
+    path("sponsors/arrangements/<int:pk>/public-recognition/authorize/", ArrangementPublicRecognitionView.as_view(), name="sponsor-arrangement-public-recognition-authorize"),
+    path("sponsors/arrangements/<int:pk>/public-recognition/withdraw/", ArrangementPublicRecognitionWithdrawalView.as_view(), name="sponsor-arrangement-public-recognition-withdraw"),
     path("sponsors/arrangements/<int:pk>/confirm/", ArrangementConfirmView.as_view(), name="sponsor-arrangement-confirm"),
     path("sponsors/arrangements/<int:pk>/amend/", ArrangementAmendView.as_view(), name="sponsor-arrangement-amend"),
     path("sponsors/arrangements/<int:pk>/lifecycle/", ArrangementLifecycleView.as_view(), name="sponsor-arrangement-lifecycle"),

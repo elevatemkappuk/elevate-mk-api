@@ -23,6 +23,7 @@ from sponsors.arrangement_serializers import (
     ArrangementQuerySerializer,
     ArrangementRepresentationSerializer,
     ArrangementRenewSerializer,
+    ArrangementPublicRecognitionSerializer,
 )
 from sponsors.arrangement_services import (
     amend_arrangement,
@@ -223,6 +224,54 @@ class ArrangementActivityView(ArrangementBaseView):
             many=True,
             context={"private_projection": private_projection(request.user), "request": request},
         ).data)
+
+
+class ArrangementPublicRecognitionView(ArrangementBaseView):
+    authorize = True
+
+    def post(self, request, pk):
+        operation = (
+            "API_POST_SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZE"
+            if self.authorize else
+            "API_POST_SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAW"
+        )
+        if not can_manage(request.user):
+            return self.deny(operation=operation, arrangement_id=pk)
+        serializer = ArrangementPublicRecognitionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            arrangement, recognitions, audit_operation = set_arrangement_public_recognition(
+                arrangement_id=pk,
+                actor=request.user,
+                authorize=self.authorize,
+                request=request,
+                **serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            if "expected_revision" in getattr(exc, "message_dict", {}):
+                return Response(exc.message_dict, status=status.HTTP_409_CONFLICT)
+            return self.validation_error(exc)
+        except PermissionDenied:
+            return self.deny(operation=operation, arrangement_id=pk)
+        return Response({
+            "arrangement_id": arrangement.pk,
+            "revision": arrangement.revision,
+            "operation": audit_operation,
+            "recognition_count": len(recognitions),
+            "recognitions": [
+                {
+                    "id": recognition.pk,
+                    "revision": recognition.revision,
+                    "public_recognition_authorized": recognition.public_recognition_authorized,
+                    "recognition_withdrawn": recognition.recognition_withdrawn,
+                }
+                for recognition in recognitions
+            ],
+        })
+
+
+class ArrangementPublicRecognitionWithdrawalView(ArrangementPublicRecognitionView):
+    authorize = False
 
 
 class ArrangementConfirmView(ArrangementBaseView):

@@ -31,13 +31,33 @@ def _event_local_date(event):
     return timezone.localtime(event.start_at, timezone=ZoneInfo(event.timezone)).date()
 
 
-def resolve_event_recognition(event, *, lock=False):
+def _arrangement_authorized_at(arrangement, cutoff):
+    """Resolve arrangement recognition state at a historical cutoff."""
+    change = AuditEvent.objects.filter(
+        entity_type="SponsorshipArrangement",
+        entity_id=str(arrangement.pk),
+        metadata__operation__in=(
+            "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED",
+            "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN",
+        ),
+        occurred_at__lte=cutoff,
+    ).order_by("-occurred_at", "-id").values("metadata").first()
+    if change:
+        return change["metadata"].get("operation") == "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED"
+    # Existing records created before the dedicated workflow have no
+    # recognition audit event. A value already present at the cutoff remains
+    # usable; a later update must not be projected backwards.
+    return bool(arrangement.publication_authorized and arrangement.updated_at <= cutoff)
+
+
+def resolve_event_recognition(event, *, lock=False, cutoff=None):
     """Resolve eligible arrangements using the Event's local scheduled date.
 
     This is intentionally read-only. It does not expose financial or private
     Sponsor fields and does not infer recognition from current date-derived
     arrangement status.
     """
+    cutoff = cutoff or timezone.now()
     local_date = _event_local_date(event)
     manager = SponsorshipArrangement.objects.select_for_update() if lock else SponsorshipArrangement.objects
     arrangements = manager.select_related("sponsor").filter(
@@ -274,8 +294,8 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
     # organization-wide arrangement creation/confirmation, which has no
     # Event FK on which the completion transaction could otherwise lock.
     sponsors = {s.pk: s for s in Sponsor.objects.select_for_update().order_by("pk")}
-    resolved = resolve_event_recognition(locked, lock=True)
     cutoff = now
+    resolved = resolve_event_recognition(locked, lock=True, cutoff=cutoff)
     snapshot, created = EventSponsorRecognitionSnapshot.objects.select_for_update().get_or_create(
         event=locked,
         defaults={
@@ -302,7 +322,7 @@ def complete_event(*, event, actor, confirm_completion, justification, actual_en
             # never copied into historical projections.
             historical_branding_storage_object_key=f"sponsor-branding:{branding.pk}" if branding else "",
             recognition_order=order,
-            public_recognition_authorized=any(a.publication_authorized for a in row["arrangements"]) and not row["suppressed"],
+            public_recognition_authorized=any(_arrangement_authorized_at(a, cutoff) for a in row["arrangements"]) and not row["suppressed"],
             recognition_withdrawn=row["suppressed"],
             effective_at=cutoff,
         )

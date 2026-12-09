@@ -324,6 +324,8 @@ baseline and working-tree review limitations.
 | `POST` | `/api/v1/sponsors/arrangements/{id}/amend/` | Admin/Manager; expected revision and justification |
 | `POST` | `/api/v1/sponsors/arrangements/{id}/terminate/` or `/cancel/` | Admin/Manager; expected revision and reason |
 | `POST` | `/api/v1/sponsors/arrangements/{id}/renew/` | Admin/Manager; creates a new arrangement |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/public-recognition/authorize/` | Admin/Manager; justified revision-protected recognition authorisation |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/public-recognition/withdraw/` | Admin/Manager; justified revision-protected recognition withdrawal |
 | `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/contributions/` | CRM read; Admin/Manager revision-protected mutation |
 | `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/contributions/{child_id}/` | Parent-scoped CRM access |
 | `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |

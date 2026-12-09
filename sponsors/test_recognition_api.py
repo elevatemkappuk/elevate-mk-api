@@ -79,6 +79,32 @@ class RecognitionReadAPITests(TestCase):
         response = self.client.get("/api/v1/historical-sponsor-recognitions/")
         self.assertEqual(response.data["results"][0]["available_actions"], [])
 
+    def test_arrangement_public_recognition_is_revision_protected_and_manager_only(self):
+        self.client.force_authenticate(self.viewer)
+        denied = self.client.post(
+            f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/public-recognition/withdraw/",
+            {"expected_revision": self.arrangement.revision, "justification": "No longer approved."},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(self.admin)
+        stale = self.client.post(
+            f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/public-recognition/withdraw/",
+            {"expected_revision": self.arrangement.revision + 1, "justification": "No longer approved."},
+            format="json",
+        )
+        self.assertEqual(stale.status_code, 409)
+        withdrawn = self.client.post(
+            f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/public-recognition/withdraw/",
+            {"expected_revision": self.arrangement.revision, "justification": "No longer approved."},
+            format="json",
+        )
+        self.assertEqual(withdrawn.status_code, 200)
+        self.assertEqual(withdrawn.data["recognition_count"], 0)
+        detail = self.client.get(f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/")
+        self.assertEqual(detail.data["recognition_status"], "PRIVATE")
+        self.assertEqual(detail.data["available_recognition_actions"], ["AUTHORISE"])
+
     @patch("sponsors.recognition_views.user_has_capability")
     def test_event_recognition_mutation_requires_events_read(self, has_capability):
         has_capability.side_effect = lambda user, capability, request=None: capability != CapabilityDefinition.EVENTS_READ
