@@ -9,7 +9,7 @@ from events.models import Event
 from people.models import Person
 from sponsors.models import (
     ArrangementScope, ArrangementStatus, ContributionType,
-    EventSponsorRecognitionSnapshot, HistoricalEventSponsorRecognition,
+    EventRecognitionSuppression, EventSponsorRecognitionSnapshot, HistoricalEventSponsorRecognition,
     HistoricalEventSponsorshipSource, HistoricalSourceProvenance, Sponsor,
     SponsorType, SponsorshipArrangement,
 )
@@ -53,9 +53,11 @@ class RecognitionReadAPITests(TestCase):
         hidden = self.client.post(url, {"expected_revision": 1, "reason": "Hide for this Event."}, format="json")
         self.assertEqual(hidden.status_code, 200)
         self.assertTrue(hidden.data["is_active"])
+        self.assertTrue(EventRecognitionSuppression.objects.get(arrangement=self.arrangement, event=self.event).is_active)
         restored = self.client.post(f"{url}restore/", {"expected_revision": 1, "reason": "Restore for this Event."}, format="json")
         self.assertEqual(restored.status_code, 200)
         self.assertFalse(restored.data["is_active"])
+        self.assertFalse(EventRecognitionSuppression.objects.get(arrangement=self.arrangement, event=self.event).is_active)
         exclusion = self.client.post(
             f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/exclusion/",
             {"expected_revision": 1, "reason": "This is not an inherited relationship."}, format="json",

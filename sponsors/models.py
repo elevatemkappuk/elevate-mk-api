@@ -307,8 +307,13 @@ class EventRecognitionSuppression(models.Model):
         constraints = [models.UniqueConstraint(fields=["arrangement", "event"], name="sponsor_recognition_suppression_unique")]
     def clean(self):
         if not self.reason.strip(): raise ValidationError({"reason": "A suppression reason is required."})
-        if self.arrangement_id and self.arrangement.scope != ArrangementScope.EVENT_SERIES: raise ValidationError({"arrangement": "Suppression requires an Event Series arrangement."})
-        if self.arrangement_id and self.event_id and self.event.series_id != self.arrangement.event_series_id: raise ValidationError({"event": "The Event must belong to the arrangement's Event Series."})
+        if self.arrangement_id and self.arrangement.scope not in {ArrangementScope.EVENT, ArrangementScope.EVENT_SERIES}:
+            raise ValidationError({"arrangement": "Suppression requires an Event or Event Series arrangement."})
+        if self.arrangement_id and self.event_id:
+            if self.arrangement.scope == ArrangementScope.EVENT and self.event_id != self.arrangement.event_id:
+                raise ValidationError({"event": "The Event must match the arrangement's Event."})
+            if self.arrangement.scope == ArrangementScope.EVENT_SERIES and self.event.series_id != self.arrangement.event_series_id:
+                raise ValidationError({"event": "The Event must belong to the arrangement's Event Series."})
     def save(self, *args, **kwargs): self.full_clean(); return super().save(*args, **kwargs)
     def delete(self, *args, **kwargs): raise PermissionDenied("Recognition suppressions cannot be permanently deleted.")
 
