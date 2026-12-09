@@ -47,6 +47,42 @@ class RecognitionReadAPITests(TestCase):
         self.assertEqual(response.data[0]["sponsor"]["organization_name"], "Read Sponsor")
         self.assertNotIn("agreed_amount", response.data[0])
 
+    def test_contextual_read_keeps_direct_draft_and_inherited_arrangements_independent(self):
+        series = EventSeries.objects.create(
+            title="Overlapping sponsorship series", timezone="UTC",
+            first_start_at=datetime(2027, 1, 8, tzinfo=timezone.utc),
+            generation_until=datetime(2027, 2, 1, tzinfo=timezone.utc),
+            recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+        event = Event.objects.create(
+            name="Overlapping sponsorship event", series=series,
+            start_at=datetime(2027, 1, 8, tzinfo=timezone.utc), timezone="UTC",
+        )
+        direct = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.DRAFT,
+        )
+        inherited = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT_SERIES, event_series=series,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            publication_authorized=True, start_date=date(2026, 1, 1),
+        )
+
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"/api/v1/events/{event.pk}/sponsorships/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(
+            {item["id"] for item in response.data[0]["arrangements"]},
+            {direct.pk, inherited.pk},
+        )
+        self.assertEqual(
+            {item["status"] for item in response.data[0]["arrangements"]},
+            {ArrangementStatus.DRAFT, ArrangementStatus.CONFIRMED},
+        )
+        self.assertTrue(response.data[0]["recognition_authorized"])
+
     def test_direct_event_recognition_can_be_hidden_and_restored_but_not_excluded(self):
         self.client.force_authenticate(self.admin)
         self.arrangement.revision = 7

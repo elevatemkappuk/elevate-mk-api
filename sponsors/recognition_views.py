@@ -30,7 +30,7 @@ def _event_read_allowed(request):
 
 def _contextual_rows_for_series(series):
     arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
-        status=ArrangementStatus.CONFIRMED,
+        status__in=(ArrangementStatus.DRAFT, ArrangementStatus.CONFIRMED),
     ).filter(Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=series.pk)) \
         .exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
     rows = {}
@@ -43,10 +43,16 @@ def _contextual_rows_for_series(series):
 def _contextual_rows_for_event(event):
     local_date = timezone.localtime(event.start_at, timezone=ZoneInfo(event.timezone)).date()
     arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
-        status=ArrangementStatus.CONFIRMED, start_date__lte=local_date,
-    ).filter(Q(end_date__isnull=True) | Q(end_date__gte=local_date)).filter(
+        status__in=(ArrangementStatus.DRAFT, ArrangementStatus.CONFIRMED),
+    ).filter(
         Q(scope=ArrangementScope.EVENT, event_id=event.pk)
         | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
+    ).filter(
+        Q(status=ArrangementStatus.DRAFT)
+        | (
+            Q(status=ArrangementStatus.CONFIRMED, start_date__lte=local_date)
+            & (Q(end_date__isnull=True) | Q(end_date__gte=local_date))
+        )
     ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
     exclusion_records = dict(EventSponsorshipExclusion.objects.filter(event=event).values_list("arrangement_id", "revision"))
     suppression_records = dict(EventRecognitionSuppression.objects.filter(event=event).values_list("arrangement_id", "revision"))
@@ -74,6 +80,7 @@ def _contextual_data(rows):
             item = value.get("item", value) if isinstance(value, dict) else value
             arrangements.append({
                 "id": item.pk, "scope": item.scope, "revision": item.revision,
+                "status": item.status,
                 "publication_authorized": bool(item.publication_authorized),
                 "provenance": "DIRECT" if item.scope == ArrangementScope.EVENT else "INHERITED",
                 "excluded": bool(value.get("excluded", False)) if isinstance(value, dict) else False,
@@ -84,7 +91,9 @@ def _contextual_data(rows):
         result.append({"sponsor": row["sponsor"], "sponsor_id": row["sponsor"].pk,
                        "arrangements": arrangements,
                        "recognition_authorized": any(
-                           item["publication_authorized"] and not item["excluded"] and not item["suppressed"]
+                           item["status"] == ArrangementStatus.CONFIRMED
+                           and item["publication_authorized"]
+                           and not item["excluded"] and not item["suppressed"]
                            for item in arrangements
                        ),
                        "suppressed": bool(row.get("suppressed"))})

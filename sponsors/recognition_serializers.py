@@ -42,6 +42,7 @@ class RecognitionArrangementSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     scope = serializers.CharField()
     revision = serializers.IntegerField()
+    status = serializers.CharField()
     publication_authorized = serializers.BooleanField()
     provenance = serializers.CharField()
     excluded = serializers.BooleanField()
