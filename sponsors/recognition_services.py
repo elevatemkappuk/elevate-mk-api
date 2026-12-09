@@ -64,8 +64,7 @@ def resolve_event_recognition(event, *, lock=False, cutoff=None):
         status=ArrangementStatus.CONFIRMED,
         start_date__lte=local_date,
     ).filter(Q(end_date__isnull=True) | Q(end_date__gte=local_date)).filter(
-        Q(scope=ArrangementScope.ORGANIZATION_WIDE)
-        | Q(scope=ArrangementScope.EVENT, event_id=event.pk)
+        Q(scope=ArrangementScope.EVENT, event_id=event.pk)
         | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
     ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
     exclusion_manager = EventSponsorshipExclusion.objects.select_for_update() if lock else EventSponsorshipExclusion.objects
@@ -99,14 +98,18 @@ def _require_reason(reason, field="reason"):
     return reason
 
 
-def _event_arrangement_context(event_id, arrangement_id):
+def _event_arrangement_context(event_id, arrangement_id, *, require_inherited):
     try:
         event_ref = Event.objects.only("pk", "series_id").get(pk=event_id)
-        arrangement_ref = SponsorshipArrangement.objects.only("pk", "scope", "event_series_id", "sponsor_id").get(pk=arrangement_id)
+        arrangement_ref = SponsorshipArrangement.objects.only("pk", "scope", "event_id", "event_series_id", "sponsor_id").get(pk=arrangement_id)
     except (Event.DoesNotExist, SponsorshipArrangement.DoesNotExist) as exc:
         raise ValidationError({"resource": "The requested Event or arrangement does not exist."}) from exc
-    if arrangement_ref.scope != ArrangementScope.EVENT_SERIES or arrangement_ref.event_series_id != event_ref.series_id:
+    is_inherited = arrangement_ref.scope == ArrangementScope.EVENT_SERIES and arrangement_ref.event_series_id == event_ref.series_id and event_ref.series_id is not None
+    is_direct = arrangement_ref.scope == ArrangementScope.EVENT and arrangement_ref.event_id == event_ref.pk
+    if require_inherited and not is_inherited:
         raise ValidationError({"arrangement": "The arrangement is not inherited by this Event."})
+    if not require_inherited and not (is_direct or is_inherited):
+        raise ValidationError({"arrangement": "The arrangement is not associated with this Event."})
     if event_ref.series_id:
         EventSeries.objects.select_for_update().get(pk=event_ref.series_id)
     event = Event.objects.select_for_update().get(pk=event_id)
@@ -119,7 +122,7 @@ def _event_arrangement_context(event_id, arrangement_id):
 def set_inheritance_exclusion(*, event_id, arrangement_id, actor, expected_revision, reason, active=True, request=None):
     _require_manager(actor)
     reason = _require_reason(reason)
-    event, arrangement = _event_arrangement_context(event_id, arrangement_id)
+    event, arrangement = _event_arrangement_context(event_id, arrangement_id, require_inherited=True)
     exclusion = EventSponsorshipExclusion.objects.select_for_update().filter(event=event, arrangement=arrangement).first()
     if exclusion is None and not active:
         raise ValidationError({"exclusion": "No excluded relationship exists to restore."})
@@ -147,7 +150,7 @@ def set_inheritance_exclusion(*, event_id, arrangement_id, actor, expected_revis
 def set_recognition_suppression(*, event_id, arrangement_id, actor, expected_revision, reason, active=True, request=None):
     _require_manager(actor)
     reason = _require_reason(reason)
-    event, arrangement = _event_arrangement_context(event_id, arrangement_id)
+    event, arrangement = _event_arrangement_context(event_id, arrangement_id, require_inherited=False)
     suppression = EventRecognitionSuppression.objects.select_for_update().filter(event=event, arrangement=arrangement).first()
     if suppression is None and not active:
         raise ValidationError({"suppression": "No suppressed relationship exists to restore."})

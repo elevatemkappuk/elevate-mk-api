@@ -30,7 +30,7 @@ def _event_read_allowed(request):
 def _contextual_rows_for_series(series):
     arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
         status=ArrangementStatus.CONFIRMED,
-    ).filter(Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=series.pk) | Q(scope=ArrangementScope.ORGANIZATION_WIDE)) \
+    ).filter(Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=series.pk)) \
         .exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
     rows = {}
     for arrangement in arrangements:
@@ -44,8 +44,7 @@ def _contextual_rows_for_event(event):
     arrangements = SponsorshipArrangement.objects.select_related("sponsor", "event_series").filter(
         status=ArrangementStatus.CONFIRMED, start_date__lte=local_date,
     ).filter(Q(end_date__isnull=True) | Q(end_date__gte=local_date)).filter(
-        Q(scope=ArrangementScope.ORGANIZATION_WIDE)
-        | Q(scope=ArrangementScope.EVENT, event_id=event.pk)
+        Q(scope=ArrangementScope.EVENT, event_id=event.pk)
         | Q(scope=ArrangementScope.EVENT_SERIES, event_series_id=event.series_id)
     ).exclude(sponsor__is_archived=True).order_by("sponsor_id", "id")
     excluded = set(EventSponsorshipExclusion.objects.filter(event=event, is_active=True).values_list("arrangement_id", flat=True))

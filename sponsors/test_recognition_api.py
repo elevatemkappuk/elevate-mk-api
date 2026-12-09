@@ -34,6 +34,11 @@ class RecognitionReadAPITests(TestCase):
         )
 
     def test_contextual_read_is_deduplicated_and_no_store(self):
+        SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+        )
         self.client.force_authenticate(self.viewer)
         response = self.client.get(f"/api/v1/events/{self.event.pk}/sponsorships/")
         self.assertEqual(response.status_code, 200)
@@ -41,6 +46,37 @@ class RecognitionReadAPITests(TestCase):
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["sponsor"]["organization_name"], "Read Sponsor")
         self.assertNotIn("agreed_amount", response.data[0])
+
+    def test_direct_event_recognition_can_be_hidden_and_restored_but_not_excluded(self):
+        self.client.force_authenticate(self.admin)
+        url = f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/suppression/"
+        hidden = self.client.post(url, {"expected_revision": 1, "reason": "Hide for this Event."}, format="json")
+        self.assertEqual(hidden.status_code, 200)
+        self.assertTrue(hidden.data["is_active"])
+        restored = self.client.post(f"{url}restore/", {"expected_revision": 1, "reason": "Restore for this Event."}, format="json")
+        self.assertEqual(restored.status_code, 200)
+        self.assertFalse(restored.data["is_active"])
+        exclusion = self.client.post(
+            f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{self.arrangement.pk}/exclusion/",
+            {"expected_revision": 1, "reason": "This is not an inherited relationship."}, format="json",
+        )
+        self.assertEqual(exclusion.status_code, 400)
+        self.assertIn("arrangement", exclusion.data)
+
+    def test_suppression_rejects_an_unrelated_arrangement(self):
+        other_event = Event.objects.create(name="Other Event", start_at=datetime(2027, 2, 1, tzinfo=timezone.utc), timezone="UTC")
+        unrelated = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT, event=other_event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            f"/api/v1/events/{self.event.pk}/sponsorship-arrangements/{unrelated.pk}/suppression/",
+            {"expected_revision": 1, "reason": "Should not be accepted."}, format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("arrangement", response.data)
 
     def test_historical_read_is_paginated_and_viewer_safe(self):
         snapshot = EventSponsorRecognitionSnapshot.objects.create(
