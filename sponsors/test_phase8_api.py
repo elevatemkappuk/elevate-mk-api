@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import TestCase
 from django.core.exceptions import ValidationError
 from rest_framework.test import APIClient
+from events.models import Event, EventSeries
 
 from accounts.models import User
 from config.test_utils import test_actor
@@ -125,6 +126,32 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
         self.assertEqual(response.data["financial"]["outstanding_amount"], "75.00")
         self.assertEqual(response.data["overdue"]["balance_count"], 1)
         self.assertEqual(response.data["overdue"]["balance_amount"], "75.00")
+
+    def test_reporting_counts_overlapping_commercial_arrangements_once_each(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Overlapping Sponsor")
+        event = Event.objects.create(name="Reporting event", start_at=datetime(2026, 4, 1, 10, tzinfo=timezone.utc), timezone="UTC")
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1), agreed_amount=Decimal("100.00"), received_amount=Decimal("10.00"),
+        )
+        series = EventSeries.objects.create(
+            title="Reporting series", timezone="UTC", first_start_at=datetime(2026, 4, 1, 10, tzinfo=timezone.utc),
+            generation_until=datetime(2026, 5, 1, 10, tzinfo=timezone.utc), recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.EVENT_SERIES, event_series=series,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1), agreed_amount=Decimal("200.00"), received_amount=Decimal("20.00"),
+        )
+        self.client.force_authenticate(self.manager)
+        with patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 4, 15)):
+            response = self.client.get("/api/v1/sponsors/reporting/?period=custom&start_date=2026-04-01&end_date=2026-04-30")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["financial"]["arrangement_count"], 2)
+        self.assertEqual(response.data["financial"]["agreed_amount"], "300.00")
+        self.assertEqual(response.data["financial"]["received_amount"], "30.00")
+        self.assertEqual(response.data["financial"]["outstanding_amount"], "270.00")
 
     def test_reporting_classification_expiry_overdue_and_non_financial_summary(self):
         current = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Current Sponsor")

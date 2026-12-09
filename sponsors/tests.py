@@ -12,6 +12,7 @@ from audit.services import record_audit_event
 from audit.models import AuditEvent
 from events.models import Event, EventSeries
 from accounts.models import User
+from people.models import Person
 from sponsors.models import (
     ArrangementScope,
     ArrangementStatus,
@@ -669,6 +670,7 @@ class SponsorModelTests(TestCase):
             snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=event.end_at,
         )
         actor = User.objects.create_superuser(email="correction-state-admin@example.invalid", password="testpass123", person_first_name="State", person_last_name="Admin")
+        StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN), assigned_by=test_actor())
 
         with self.assertRaises(ValidationError):
             update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="No change", public_recognition_authorized=False, recognition_withdrawn=False)
@@ -704,7 +706,13 @@ class SponsorModelTests(TestCase):
         recognition = HistoricalEventSponsorRecognition.objects.create(
             snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=event.end_at,
         )
-        viewer = User.objects.create_user(email="correction-viewer@example.invalid", password="testpass123")
+        viewer = User.objects.create_user(
+            email="correction-viewer@example.invalid",
+            password="testpass123",
+            person_first_name="Correction",
+            person_last_name="Viewer",
+            person_record_type=Person.RecordType.STAFF,
+        )
         with self.assertRaises(PermissionDenied):
             update_historical_recognition(recognition_id=recognition.pk, actor=viewer, expected_revision=1, justification="Unauthorised correction", public_recognition_authorized=False, recognition_withdrawn=True)
 

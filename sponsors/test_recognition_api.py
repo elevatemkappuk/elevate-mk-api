@@ -122,6 +122,69 @@ class RecognitionReadAPITests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("arrangement", response.data)
 
+    def test_source_specific_hiding_preserves_independent_recognition_until_both_sources_are_hidden(self):
+        series = EventSeries.objects.create(
+            title="Independent recognition series", timezone="UTC",
+            first_start_at=datetime(2027, 1, 8, tzinfo=timezone.utc),
+            generation_until=datetime(2027, 2, 1, tzinfo=timezone.utc),
+            recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+        event = Event.objects.create(
+            name="Independent recognition event", series=series,
+            start_at=datetime(2027, 1, 8, tzinfo=timezone.utc), timezone="UTC",
+        )
+        direct = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            publication_authorized=True, start_date=date(2026, 1, 1),
+        )
+        inherited = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT_SERIES, event_series=series,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            publication_authorized=True, start_date=date(2026, 1, 1),
+        )
+        self.client.force_authenticate(self.admin)
+        base = f"/api/v1/events/{event.pk}/sponsorship-arrangements"
+
+        inherited_hidden = self.client.post(
+            f"{base}/{inherited.pk}/suppression/",
+            {"expected_revision": 1, "reason": "Hide inherited source for this Event."}, format="json",
+        )
+        self.assertEqual(inherited_hidden.status_code, 200)
+        contextual = self.client.get(f"/api/v1/events/{event.pk}/sponsorships/")
+        self.assertTrue(contextual.data[0]["recognition_authorized"])
+
+        direct_hidden = self.client.post(
+            f"{base}/{direct.pk}/suppression/",
+            {"expected_revision": 1, "reason": "Hide direct source for this Event."}, format="json",
+        )
+        self.assertEqual(direct_hidden.status_code, 200)
+        contextual = self.client.get(f"/api/v1/events/{event.pk}/sponsorships/")
+        self.assertFalse(contextual.data[0]["recognition_authorized"])
+
+        restored = self.client.post(
+            f"{base}/{direct.pk}/suppression/restore/",
+            {"expected_revision": direct_hidden.data["revision"], "reason": "Restore direct source."}, format="json",
+        )
+        self.assertEqual(restored.status_code, 200)
+        contextual = self.client.get(f"/api/v1/events/{event.pk}/sponsorships/")
+        self.assertTrue(contextual.data[0]["recognition_authorized"])
+
+    def test_draft_arrangement_never_authorises_public_recognition(self):
+        event = Event.objects.create(name="Draft recognition event", start_at=datetime(2027, 1, 2, tzinfo=timezone.utc), timezone="UTC")
+        draft = SponsorshipArrangement.objects.create(
+            sponsor=self.sponsor, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.DRAFT,
+            publication_authorized=True, start_date=date(2026, 1, 1),
+        )
+        self.client.force_authenticate(self.viewer)
+        response = self.client.get(f"/api/v1/events/{event.pk}/sponsorships/")
+        self.assertEqual(response.status_code, 200)
+        arrangements = response.data[0]["arrangements"]
+        self.assertEqual([item["id"] for item in arrangements if item["id"] == draft.pk], [draft.pk])
+        self.assertTrue(any(item["id"] == draft.pk for item in arrangements))
+        self.assertFalse(response.data[0]["recognition_authorized"])
+
     def test_inherited_hide_restore_and_exclude_reinstate_use_relationship_revisions(self):
         series = EventSeries.objects.create(
             title="Recognition series", timezone="UTC", first_start_at=datetime(2027, 1, 1, tzinfo=timezone.utc),
