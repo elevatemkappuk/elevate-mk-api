@@ -277,6 +277,7 @@ def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=Non
     if arrangement.sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be confirmed."})
     _validate_arrangement_target(arrangement)
+    previous_status = arrangement.status
     arrangement.status = ArrangementStatus.CONFIRMED
     arrangement.full_clean()
     arrangement.updated_by = actor
@@ -284,6 +285,8 @@ def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=Non
     arrangement.save(update_fields=["status", "updated_by", "revision", "updated_at"])
     _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
            operation="SPONSOR_ARRANGEMENT_CONFIRMED", request=request, fields={"status"},
+           changes={"status": {"from": previous_status, "to": arrangement.status}},
+           status_before=previous_status, status_after=arrangement.status,
            sponsor_id=arrangement.sponsor_id)
     return arrangement
 
@@ -450,10 +453,13 @@ def close_arrangement(*, arrangement_id, actor, expected_revision, action, reaso
         raise ValidationError({"status": "The arrangement is already closed."})
     if action == ArrangementStatus.TERMINATED and arrangement.status != ArrangementStatus.CONFIRMED:
         raise ValidationError({"status": "Only confirmed arrangements can be terminated."})
+    previous_status = arrangement.status
     arrangement.status = action
     _save_arrangement(arrangement, actor=actor, fields={"status"})
     _audit(entity_type="SponsorshipArrangement", entity_id=arrangement.pk, actor=actor,
            operation=f"SPONSOR_ARRANGEMENT_{action}", request=request, fields={"status", "reason"},
+           changes={"status": {"from": previous_status, "to": arrangement.status}},
+           reason=str(reason).strip(), status_before=previous_status, status_after=arrangement.status,
            sponsor_id=arrangement.sponsor_id)
     return arrangement
 

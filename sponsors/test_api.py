@@ -247,6 +247,34 @@ class SponsorAPITests(TestCase):
         response = self.client.patch(f"{self.url}{sponsor.pk}/", {"organization_name": "New Name", "expected_revision": 9}, format="json")
         self.assertEqual(response.status_code, 409)
 
+    def test_archive_and_restore_activity_preserve_private_reason_and_redact_viewer(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Lifecycle audit sponsor")
+        self.client.force_authenticate(self.admin)
+        archived = self.client.post(f"{self.url}{sponsor.pk}/lifecycle/", {
+            "action": "archive", "expected_revision": sponsor.revision,
+            "justification": "Sponsor requested archival",
+        }, format="json")
+        self.assertEqual(archived.status_code, 200, archived.data)
+        activity = self.client.get(f"{self.url}{sponsor.pk}/activity/")
+        event = next(item for item in activity.data["results"] if item["metadata"].get("operation") == "EVENT_ARCHIVED")
+        self.assertEqual(event["reason"], "Sponsor requested archival")
+        self.assertEqual((event["status_before"], event["status_after"]), ("ACTIVE", "ARCHIVED"))
+        self.assertEqual(event["changes"], {})
+
+        restored = self.client.post(f"{self.url}{sponsor.pk}/lifecycle/", {
+            "action": "restore", "expected_revision": archived.data["revision"],
+            "justification": "Sponsor is active again",
+        }, format="json")
+        self.assertEqual(restored.status_code, 200, restored.data)
+        self.client.force_authenticate(self.viewer)
+        viewer_activity = self.client.get(f"{self.url}{sponsor.pk}/activity/")
+        self.assertEqual(viewer_activity.status_code, 200)
+        for item in viewer_activity.data["results"]:
+            if item["metadata"].get("operation") in {"EVENT_ARCHIVED", "EVENT_RESTORED"}:
+                self.assertIsNone(item["reason"])
+                self.assertIsNone(item["status_before"])
+                self.assertIsNone(item["status_after"])
+
     def test_directory_filters_archived_and_classification_is_derived(self):
         Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Prospective")
         archived = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Archived", is_archived=True)

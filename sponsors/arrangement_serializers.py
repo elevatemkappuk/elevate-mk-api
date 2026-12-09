@@ -295,15 +295,24 @@ class ArrangementActivitySerializer(serializers.Serializer):
         return result
 
     def get_status_before(self, instance):
+        if not self.context.get("private_projection", False):
+            return None
         return (instance.metadata or {}).get("status_before")
 
     def get_status_after(self, instance):
+        if not self.context.get("private_projection", False):
+            return None
         return (instance.metadata or {}).get("status_after")
 
     def get_activity_fields(self, instance):
         if not self.context.get("private_projection", False):
             return []
-        if self._operation(instance) == "SPONSOR_ARRANGEMENT_RENEWED":
+        if self._operation(instance) in {
+            "SPONSOR_ARRANGEMENT_CONFIRMED",
+            "SPONSOR_ARRANGEMENT_TERMINATED",
+            "SPONSOR_ARRANGEMENT_CANCELLED",
+            "SPONSOR_ARRANGEMENT_RENEWED",
+        }:
             return []
         fields = (instance.metadata or {}).get("fields")
         if not isinstance(fields, (list, tuple)):
@@ -314,7 +323,12 @@ class ArrangementActivitySerializer(serializers.Serializer):
     def get_changes(self, instance):
         if not self.context.get("private_projection", False):
             return {}
-        if self._operation(instance) != "SPONSOR_ARRANGEMENT_AMENDED":
+        operation = self._operation(instance)
+        if operation in {"SPONSOR_ARRANGEMENT_CONFIRMED", "SPONSOR_ARRANGEMENT_TERMINATED", "SPONSOR_ARRANGEMENT_CANCELLED"}:
+            changes = instance.changes if isinstance(instance.changes, dict) else {}
+            status = changes.get("status")
+            return {"status": status} if isinstance(status, dict) and ("from" in status or "to" in status) else {}
+        if operation != "SPONSOR_ARRANGEMENT_AMENDED":
             return {}
         allowed_fields = {
             "agreement_summary", "agreed_amount", "received_amount",

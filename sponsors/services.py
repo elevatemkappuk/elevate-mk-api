@@ -134,6 +134,7 @@ def _verify_confirmation(token, values, matches):
 def _audit(*, action, sponsor, actor, request=None, changes=None, reason=None):
     metadata = {"operation": str(action), "outcome": "SUCCEEDED", "fields": sorted((changes or {}).keys())}
     if reason:
+        metadata["reason"] = reason
         metadata["reason_provided"] = True
         metadata["justification_digest"] = hashlib.sha256(reason.encode()).hexdigest()
     return record_audit_event(action=action, actor_user=actor, entity_type="Sponsor", entity_id=sponsor.pk,
@@ -220,6 +221,7 @@ def change_lifecycle(*, sponsor, actor, expected_revision, action, justification
     locked = Sponsor.objects.select_for_update().get(pk=sponsor.pk)
     if expected_revision != locked.revision:
         raise ValidationError({"expected_revision": "The Sponsor changed; refresh and retry."})
+    previous_status = "ARCHIVED" if locked.is_archived else "ACTIVE"
     if action == "archive":
         if locked.is_archived:
             raise ValidationError({"is_archived": "The Sponsor is already archived."})
@@ -241,7 +243,9 @@ def change_lifecycle(*, sponsor, actor, expected_revision, action, justification
     locked.updated_by = actor
     locked.revision += 1
     locked.save(update_fields=["is_archived", "updated_by", "revision", "updated_at"])
+    next_status = "ARCHIVED" if locked.is_archived else "ACTIVE"
     _audit(action=audit_action, sponsor=locked, actor=actor, request=request, reason=justification,
-           changes={"is_archived": {"changed": True}})
+           changes={"is_archived": {"from": previous_status, "to": next_status}},
+           status_before=previous_status, status_after=next_status)
     return locked
 

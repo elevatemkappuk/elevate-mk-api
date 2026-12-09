@@ -48,6 +48,37 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.data["status"], "CONFIRMED")
         self.assertEqual(response.data["outstanding_amount"], "100.00")
 
+    def test_lifecycle_activity_persists_reason_and_status_transition(self):
+        self.client.force_authenticate(self.admin)
+        created = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "FINANCIAL", "agreed_amount": "100.00",
+        }, format="json").data
+        confirmed = self.client.post(
+            f"{self.url}{created['id']}/confirm/",
+            {"expected_revision": created["revision"]}, format="json",
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        terminated = self.client.post(
+            f"{self.url}{created['id']}/terminate/",
+            {"expected_revision": confirmed.data["revision"], "reason": "Agreement ended early"},
+            format="json",
+        )
+        self.assertEqual(terminated.status_code, 200, terminated.data)
+        activity = self.client.get(f"{self.url}{created['id']}/activity/")
+        termination = next(entry for entry in activity.data["results"] if entry["label"] == "Arrangement terminated")
+        self.assertEqual(termination["reason"], "Agreement ended early")
+        self.assertEqual((termination["status_before"], termination["status_after"]), ("CONFIRMED", "TERMINATED"))
+        self.assertEqual(termination["changes"], {"status": {"from": "CONFIRMED", "to": "TERMINATED"}})
+
+        self.client.force_authenticate(self.viewer)
+        viewer_activity = self.client.get(f"{self.url}{created['id']}/activity/")
+        viewer_termination = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Arrangement terminated")
+        self.assertIsNone(viewer_termination["reason"])
+        self.assertIsNone(viewer_termination["status_before"])
+        self.assertIsNone(viewer_termination["status_after"])
+        self.assertEqual(viewer_termination["changes"], {})
+
     def test_payment_status_is_backend_derived_and_overdue_is_separate(self):
         self.client.force_authenticate(self.admin)
         response = self.client.post(self.url, {

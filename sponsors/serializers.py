@@ -131,7 +131,14 @@ class SponsorActivitySerializer(serializers.Serializer):
             return {}
         changes = instance.changes if isinstance(instance.changes, dict) else {}
         operation = (instance.metadata or {}).get("operation")
-        if operation == "SPONSOR_ARRANGEMENT_RENEWED":
+        if operation in {
+            "SPONSOR_ARRANGEMENT_CONFIRMED",
+            "SPONSOR_ARRANGEMENT_TERMINATED",
+            "SPONSOR_ARRANGEMENT_CANCELLED",
+            "SPONSOR_ARRANGEMENT_RENEWED",
+            "SPONSOR_ARCHIVED",
+            "SPONSOR_RESTORED",
+        }:
             return {}
         if operation == "SPONSOR_ARRANGEMENT_AMENDED":
             allowed_fields = {
@@ -195,8 +202,12 @@ class SponsorActivitySerializer(serializers.Serializer):
         return result or None
 
     def get_status_before(self, instance):
+        if not self.context.get("private_projection", False):
+            return None
         return (instance.metadata or {}).get("status_before")
 
     def get_status_after(self, instance):
+        if not self.context.get("private_projection", False):
+            return None
         return (instance.metadata or {}).get("status_after")
 
