@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.db import IntegrityError, close_old_connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone as django_timezone
 
 from audit.services import record_audit_event
@@ -34,6 +35,7 @@ from sponsors.recognition_services import (
     set_inheritance_exclusion, set_recognition_suppression, update_historical_recognition,
 )
 from staff_access.models import StaffRole, StaffRoleAssignment
+from config.test_utils import test_actor
 
 
 class SponsorModelTests(TestCase):
@@ -241,7 +243,7 @@ class SponsorModelTests(TestCase):
         self.assertEqual(resolve_event_recognition(event), [])
 
     def test_event_completion_is_idempotent_and_captures_sources(self):
-        now = django_timezone.now()
+        now = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
         event = Event.objects.create(
             name="Completed recognition event",
             start_at=now - timedelta(hours=3),
@@ -258,7 +260,16 @@ class SponsorModelTests(TestCase):
             publication_authorized=True,
         )
         branding = SponsorBranding.objects.create(sponsor=self.organization, storage_object_key="branding/history.png")
-        actor = User.objects.create_superuser(email="completion@example.invalid", password="testpass123", person_first_name="Completion", person_last_name="Actor")
+        Sponsor.objects.filter(pk=self.organization.pk).update(
+            created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1)
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1)
+        )
+        SponsorBranding.objects.filter(pk=branding.pk).update(
+            created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1)
+        )
+        actor = test_actor()
         completed = complete_event(event=event, actor=actor, confirm_completion=True, justification="The event ended normally")
         self.assertEqual(completed.status, Event.Status.COMPLETED)
         snapshot = EventSponsorRecognitionSnapshot.objects.get(event=event)
@@ -269,7 +280,7 @@ class SponsorModelTests(TestCase):
         self.assertEqual(EventSponsorRecognitionSnapshot.objects.filter(event=event).count(), 1)
 
     def test_completion_uses_event_end_cutoff_and_preserves_scheduled_end(self):
-        now = django_timezone.now()
+        now = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
         scheduled_end = now - timedelta(hours=2)
         event = Event.objects.create(
             name="Delayed recognition event",
@@ -306,10 +317,7 @@ class SponsorModelTests(TestCase):
                     "arrangement_id": arrangement.pk,
                 },
             )
-        actor = User.objects.create_superuser(
-            email="delayed-completion@example.invalid",
-            password="testpass123",
-        )
+        actor = test_actor()
         completed = complete_event(
             event=event,
             actor=actor,
@@ -323,16 +331,13 @@ class SponsorModelTests(TestCase):
         self.assertLess(recognition.effective_at, completed.completed_at)
 
     def test_completion_requires_validated_actual_end_when_schedule_is_open_ended(self):
-        now = django_timezone.now()
+        now = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
         event = Event.objects.create(
             name="Open ended completion event",
             start_at=now - timedelta(hours=2),
             timezone="UTC",
         )
-        actor = User.objects.create_superuser(
-            email="actual-end@example.invalid",
-            password="testpass123",
-        )
+        actor = test_actor()
         with self.assertRaises(ValidationError):
             complete_event(
                 event=event,
@@ -340,6 +345,286 @@ class SponsorModelTests(TestCase):
                 confirm_completion=True,
                 justification="Missing actual end",
             )
+
+    def test_completion_accepts_validated_actual_end_without_rewriting_schedule(self):
+        now = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
+        actual_end = now - timedelta(hours=1)
+        event = Event.objects.create(
+            name="Actual end completion event",
+            start_at=actual_end - timedelta(hours=2),
+            timezone="UTC",
+        )
+        actor = test_actor()
+        completed = complete_event(
+            event=event,
+            actor=actor,
+            confirm_completion=True,
+            justification="Validated actual end recorded",
+            actual_end_at=actual_end,
+        )
+        self.assertEqual(completed.end_at, actual_end)
+        self.assertEqual(completed.completed_at.date(), django_timezone.localdate())
+        snapshot = EventSponsorRecognitionSnapshot.objects.get(event=event)
+        self.assertEqual(snapshot.historical_cutoff_at, actual_end)
+        self.assertLess(snapshot.historical_cutoff_at, completed.completed_at)
+
+    def test_late_created_arrangement_is_excluded_from_historical_capture(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(
+            name="Late arrangement event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        actor = test_actor()
+        complete_event(event=event, actor=actor, confirm_completion=True, justification="Complete without late relationship")
+        self.assertFalse(EventSponsorRecognitionSnapshot.objects.get(event=event).recognitions.exists())
+        self.assertGreater(arrangement.created_at, cutoff)
+
+    def test_late_confirmation_is_excluded_from_historical_capture(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(
+            name="Late confirmation event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        with patch("django.utils.timezone.now", return_value=cutoff + timedelta(minutes=30)):
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_UPDATED,
+                entity_type="SponsorshipArrangement",
+                entity_id=arrangement.pk,
+                metadata={"operation": "SPONSOR_ARRANGEMENT_CONFIRMED", "arrangement_id": arrangement.pk},
+            )
+        complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Exclude late confirmation")
+        self.assertFalse(EventSponsorRecognitionSnapshot.objects.get(event=event).recognitions.exists())
+
+    def test_post_cutoff_amendment_fails_closed_and_rolls_back_completion(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(
+            name="Unverifiable amendment event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1), revision=2
+        )
+        with patch("django.utils.timezone.now", return_value=cutoff + timedelta(minutes=30)):
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_UPDATED,
+                entity_type="SponsorshipArrangement",
+                entity_id=arrangement.pk,
+                metadata={"operation": "SPONSOR_ARRANGEMENT_AMENDED", "arrangement_id": arrangement.pk},
+            )
+        with self.assertRaises(ValidationError):
+            complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Reject unverifiable history")
+        event.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.SCHEDULED)
+        self.assertFalse(EventSponsorRecognitionSnapshot.objects.filter(event=event).exists())
+
+    def test_post_cutoff_sponsor_identity_change_fails_closed(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(
+            name="Changed identity event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        with patch("django.utils.timezone.now", return_value=cutoff + timedelta(minutes=30)):
+            record_audit_event(
+                action=AuditEvent.Action.EVENT_UPDATED,
+                entity_type="Sponsor",
+                entity_id=self.organization.pk,
+                metadata={"operation": "SPONSOR_UPDATED", "sponsor_id": self.organization.pk},
+            )
+        with self.assertRaises(ValidationError):
+            complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Reject missing identity evidence")
+
+    def test_historical_branding_preserves_pre_cutoff_logo_after_replacement(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(
+            name="Branding history event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        old_branding = SponsorBranding.objects.create(sponsor=self.organization, storage_object_key="branding/old.png")
+        SponsorBranding.objects.filter(pk=old_branding.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1), is_active=False
+        )
+        AuditEvent.objects.create(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            entity_type="SponsorBranding",
+            entity_id=old_branding.pk,
+            metadata={"operation": "SPONSOR_BRANDING_UPLOADED", "sponsor_id": self.organization.pk},
+            occurred_at=cutoff - timedelta(days=1),
+        )
+        new_branding = SponsorBranding.objects.create(sponsor=self.organization, storage_object_key="branding/new.png")
+        AuditEvent.objects.create(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            entity_type="SponsorBranding",
+            entity_id=new_branding.pk,
+            metadata={"operation": "SPONSOR_BRANDING_REPLACED", "sponsor_id": self.organization.pk},
+            occurred_at=cutoff + timedelta(minutes=30),
+        )
+        recognition = EventSponsorRecognitionSnapshot.objects.get(
+            event=complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Capture historical branding")
+        ).recognitions.get()
+        self.assertEqual(recognition.historical_branding_storage_object_key, f"sponsor-branding:{old_branding.pk}")
+
+    def test_historical_branding_preserves_pre_cutoff_logo_after_removal(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(name="Removed branding event", start_at=cutoff - timedelta(hours=2), end_at=cutoff, timezone="UTC")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        branding = SponsorBranding.objects.create(sponsor=self.organization, storage_object_key="branding/removed.png")
+        SponsorBranding.objects.filter(pk=branding.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1), is_active=False)
+        AuditEvent.objects.create(
+            action=AuditEvent.Action.EVENT_UPDATED, entity_type="SponsorBranding", entity_id=branding.pk,
+            metadata={"operation": "SPONSOR_BRANDING_UPLOADED", "sponsor_id": self.organization.pk},
+            occurred_at=cutoff - timedelta(days=1),
+        )
+        SponsorBranding.objects.filter(pk=branding.pk).update(updated_at=cutoff + timedelta(minutes=30), is_active=False)
+        AuditEvent.objects.create(
+            action=AuditEvent.Action.EVENT_UPDATED, entity_type="SponsorBranding", entity_id=branding.pk,
+            metadata={"operation": "SPONSOR_BRANDING_REMOVED", "sponsor_id": self.organization.pk},
+            occurred_at=cutoff + timedelta(minutes=30),
+        )
+        recognition = EventSponsorRecognitionSnapshot.objects.get(
+            event=complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Capture before logo removal")
+        ).recognitions.get()
+        self.assertEqual(recognition.historical_branding_storage_object_key, f"sponsor-branding:{branding.pk}")
+
+    def test_historical_suppression_at_cutoff_overrides_later_restoration(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(name="Suppression cutoff event", start_at=cutoff - timedelta(hours=2), end_at=cutoff, timezone="UTC")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(), publication_authorized=True,
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        suppression = EventRecognitionSuppression.objects.create(event=event, arrangement=arrangement, reason="Historical privacy decision")
+        EventRecognitionSuppression.objects.filter(pk=suppression.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff + timedelta(minutes=30), is_active=False
+        )
+        AuditEvent.objects.create(
+            action=AuditEvent.Action.EVENT_UPDATED, entity_type="EventRecognitionSuppression", entity_id=suppression.pk,
+            metadata={"operation": "RECOGNITION_SUPPRESSION_UPDATED", "event_id": event.pk, "arrangement_id": arrangement.pk, "active": True},
+            occurred_at=cutoff - timedelta(days=1),
+        )
+        recognition = EventSponsorRecognitionSnapshot.objects.get(
+            event=complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Capture hidden recognition")
+        ).recognitions.get()
+        self.assertTrue(recognition.recognition_withdrawn)
+        self.assertFalse(recognition.public_recognition_authorized)
+
+    def test_multiple_independent_sources_are_preserved_in_historical_capture(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        series = EventSeries.objects.create(
+            title="Independent source series", timezone="UTC",
+            first_start_at=cutoff - timedelta(days=1), generation_until=cutoff + timedelta(days=30),
+            recurrence_rule='{"frequency":"WEEKLY","interval":1}',
+        )
+        event = Event.objects.create(name="Independent sources event", series=series, start_at=cutoff - timedelta(hours=2), end_at=cutoff, timezone="UTC")
+        direct = SponsorshipArrangement.objects.create(
+            sponsor=self.organization, scope=ArrangementScope.EVENT, event=event,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(), publication_authorized=True,
+        )
+        inherited = SponsorshipArrangement.objects.create(
+            sponsor=self.organization, scope=ArrangementScope.EVENT_SERIES, event_series=series,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(), publication_authorized=True,
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        SponsorshipArrangement.objects.filter(pk__in=[direct.pk, inherited.pk]).update(created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1))
+        recognition = EventSponsorRecognitionSnapshot.objects.get(
+            event=complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Capture independent sources")
+        ).recognitions.get()
+        self.assertEqual(set(recognition.source_arrangements.values_list("arrangement_id", flat=True)), {direct.pk, inherited.pk})
+
+    def test_completion_rolls_back_when_historical_recognition_write_fails(self):
+        now = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        event = Event.objects.create(name="Rollback completion event", start_at=now - timedelta(hours=2), end_at=now, timezone="UTC")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=self.organization,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=now.date(),
+        )
+        Sponsor.objects.filter(pk=self.organization.pk).update(created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1))
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1))
+        with patch.object(HistoricalEventSponsorRecognition.objects, "create", side_effect=RuntimeError("test rollback")):
+            with self.assertRaises(RuntimeError):
+                complete_event(event=event, actor=test_actor(), confirm_completion=True, justification="Verify rollback")
+        event.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.SCHEDULED)
+        self.assertFalse(EventSponsorRecognitionSnapshot.objects.filter(event=event).exists())
 
     def test_inherited_exclusion_and_suppression_can_be_restored_with_revision_audit(self):
         now = django_timezone.now()
@@ -398,3 +683,83 @@ class SponsorModelTests(TestCase):
         StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER), assigned_by=actor)
         with self.assertRaises(ValidationError):
             retrospectively_authorize_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Attempted publication")
+
+
+class HistoricalRecognitionConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def test_recognition_suppression_and_completion_are_serialized_safely(self):
+        cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
+        sponsor = Sponsor.objects.create(
+            sponsor_type=SponsorType.ORGANIZATION,
+            organization_name="Concurrent sponsor",
+        )
+        event = Event.objects.create(
+            name="Concurrent recognition event",
+            start_at=cutoff - timedelta(hours=2),
+            end_at=cutoff,
+            timezone="UTC",
+        )
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=sponsor,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=cutoff.date(),
+            publication_authorized=True,
+        )
+        Sponsor.objects.filter(pk=sponsor.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        SponsorshipArrangement.objects.filter(pk=arrangement.pk).update(
+            created_at=cutoff - timedelta(days=2), updated_at=cutoff - timedelta(days=1)
+        )
+        actor = User.objects.create_user(
+            email="concurrent-recognition@example.invalid",
+            password="testpass123",
+            person_first_name="Concurrent",
+            person_last_name="Actor",
+            person_record_type="STAFF",
+        )
+        role = StaffRole.objects.get(code=StaffRole.CRM_MANAGER)
+        StaffRoleAssignment.objects.create(
+            user=actor,
+            role=role,
+            role_family=role.family,
+            assigned_by=actor,
+        )
+
+        def run(operation):
+            close_old_connections()
+            try:
+                if operation == "completion":
+                    complete_event(
+                        event=event,
+                        actor=actor,
+                        confirm_completion=True,
+                        justification="Serialize completion with recognition control",
+                    )
+                else:
+                    set_recognition_suppression(
+                        event_id=event.pk,
+                        arrangement_id=arrangement.pk,
+                        actor=actor,
+                        expected_revision=1,
+                        reason="Concurrent event-specific privacy decision",
+                    )
+                return None
+            except Exception as exc:  # assert the operation outcome below, not a hidden worker failure
+                return exc
+            finally:
+                close_old_connections()
+
+        # Audit persistence is covered by the focused mutation tests above;
+        # isolate this test on the lock ordering itself so test-runner audit
+        # sequence state cannot mask a PostgreSQL locking result.
+        with patch("sponsors.recognition_services.record_audit_event"), patch("audit.services.record_audit_event"):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                outcomes = list(executor.map(run, ("completion", "suppression")))
+        self.assertEqual(outcomes, [None, None])
+        self.assertEqual(EventSponsorRecognitionSnapshot.objects.filter(event=event).count(), 1)
+        self.assertTrue(EventRecognitionSuppression.objects.filter(event=event, arrangement=arrangement, is_active=True).exists())
