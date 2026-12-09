@@ -22,9 +22,11 @@ from sponsors.media_services import (
     update_agreement_document, update_branding, upload_agreement_document,
     upload_branding,
 )
-from sponsors.models import Sponsor, SponsorBranding, SponsorshipAgreementDocument, SponsorshipArrangement
+from sponsors.models import HistoricalEventSponsorRecognition, Sponsor, SponsorBranding, SponsorshipAgreementDocument, SponsorshipArrangement
 from sponsors.services import can_manage, is_crm_user, private_projection, record_sponsor_denial
 from sponsors.views import SponsorAdmissionPermission
+from staff_access.models import CapabilityDefinition
+from staff_access.permissions import user_has_capability
 
 
 logger = logging.getLogger(__name__)
@@ -190,6 +192,33 @@ class SponsorBrandingPreviewView(SponsorBrandingProtectedReadView):
             stream = default_storage.open(branding.storage_object_key, "rb")
         except (FileNotFoundError, OSError):
             raise Http404("Branding file is unavailable.")
+        response = FileResponse(stream, content_type=branding.mime_type or "application/octet-stream")
+        response["Content-Disposition"] = "inline"
+        return response
+
+
+class HistoricalRecognitionBrandingPreviewView(SponsorMediaBaseView):
+    def get(self, request, recognition_id):
+        if not user_has_capability(request.user, CapabilityDefinition.EVENTS_READ, request=request):
+            return self.deny(operation="API_GET_HISTORICAL_RECOGNITION_BRANDING")
+        try:
+            record = HistoricalEventSponsorRecognition.objects.get(pk=recognition_id)
+        except HistoricalEventSponsorRecognition.DoesNotExist:
+            raise Http404
+        key = record.historical_branding_storage_object_key
+        if not key.startswith("sponsor-branding:"):
+            raise Http404
+        try:
+            branding_id = int(key.split(":", 1)[1])
+        except (IndexError, TypeError, ValueError):
+            raise Http404
+        branding = SponsorBranding.objects.filter(pk=branding_id, sponsor_id=record.sponsor_id).first()
+        if not branding:
+            raise Http404
+        try:
+            stream = default_storage.open(branding.storage_object_key, "rb")
+        except (FileNotFoundError, OSError):
+            raise Http404("Historical branding file is unavailable.")
         response = FileResponse(stream, content_type=branding.mime_type or "application/octet-stream")
         response["Content-Disposition"] = "inline"
         return response

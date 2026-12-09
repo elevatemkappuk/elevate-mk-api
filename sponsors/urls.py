@@ -27,6 +27,7 @@ from sponsors.media_views import (
     SponsorBrandingDetailView,
     SponsorBrandingListCreateView,
     SponsorBrandingPreviewView,
+    HistoricalRecognitionBrandingPreviewView,
 )
 from sponsors.recognition_views import (ContextualEventRecognitionView,
     ContextualEventSeriesRecognitionView, HistoricalRecognitionCorrectionView,
@@ -57,6 +58,7 @@ urlpatterns = [
     path("event-series/<int:event_series_id>/sponsorships/", ContextualEventSeriesRecognitionView.as_view(), name="event-series-sponsorships"),
     path("historical-sponsor-recognitions/", HistoricalRecognitionListView.as_view(), name="historical-sponsor-recognition-list"),
     path("historical-sponsor-recognitions/<int:recognition_id>/", HistoricalRecognitionDetailView.as_view(), name="historical-sponsor-recognition-detail"),
+    path("historical-sponsor-recognitions/<int:recognition_id>/branding-preview/", HistoricalRecognitionBrandingPreviewView.as_view(), name="historical-sponsor-recognition-branding-preview"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/exclusion/", RecognitionMutationView.as_view(), name="event-sponsorship-exclusion"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/exclusion/restore/", RestoreInheritanceExclusionView.as_view(), name="event-sponsorship-exclusion-restore"),
     path("events/<int:event_id>/sponsorship-arrangements/<int:arrangement_id>/suppression/", RecognitionSuppressionMutationView.as_view(), name="event-recognition-suppression"),

@@ -129,6 +129,10 @@ class RecognitionReadAPITests(TestCase):
         self.assertIn("results", response.data)
         self.assertEqual(response.data["results"][0]["historical_display_name"], "Historical Read Sponsor")
         self.assertTrue(response.data["results"][0]["historical_branding_available"])
+        self.assertIsNone(response.data["results"][0]["historical_branding_preview_url"])
+        self.assertEqual(response.data["results"][0]["event_timezone"], "UTC")
+        self.assertIsNone(response.data["results"][0]["event_end_at"])
+        self.assertIsNone(response.data["results"][0]["completion_recorded_at"])
         self.assertNotIn("storage_object_key", response.data["results"][0])
 
     def test_viewer_cannot_receive_admin_correction_action(self):

@@ -1,9 +1,10 @@
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.http import Http404
+from django.urls import reverse
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from zoneinfo import ZoneInfo
 
@@ -115,10 +116,20 @@ class ContextualEventSeriesRecognitionView(SponsorBaseView):
 
 
 def _historical_data(record, request):
+    branding_preview_url = None
+    branding_key = record.historical_branding_storage_object_key
+    if branding_key.startswith("sponsor-branding:") and _event_read_allowed(request):
+        branding_preview_url = request.build_absolute_uri(
+            reverse("historical-sponsor-recognition-branding-preview", kwargs={"recognition_id": record.pk})
+        )
     return {
         "id": record.pk, "event_id": record.event_id, "event_name": record.event.name,
+        "event_end_at": record.snapshot.source_event_end_at,
+        "event_timezone": record.event.timezone or "",
+        "completion_recorded_at": record.event.completed_at,
         "sponsor_id": record.sponsor_id, "historical_display_name": record.historical_display_name,
-        "historical_branding_available": bool(record.historical_branding_storage_object_key),
+        "historical_branding_available": bool(branding_key),
+        "historical_branding_preview_url": branding_preview_url,
         "recognition_order": record.recognition_order,
         "public_recognition_authorized": record.public_recognition_authorized,
         "recognition_withdrawn": record.recognition_withdrawn,
@@ -136,7 +147,9 @@ class HistoricalRecognitionListView(SponsorBaseView):
     def get(self, request):
         if not _event_read_allowed(request):
             return self.deny(operation="API_GET_HISTORICAL_SPONSOR_RECOGNITIONS", reason_code="EVENTS_READ_REQUIRED")
-        queryset = HistoricalEventSponsorRecognition.objects.select_related("event").prefetch_related("source_arrangements").order_by("event_id", "recognition_order", "id")
+        queryset = HistoricalEventSponsorRecognition.objects.select_related("event", "snapshot").prefetch_related("source_arrangements").order_by(
+            F("snapshot__source_event_end_at").desc(nulls_last=True), "event_id", "recognition_order", "id"
+        )
         if request.query_params.get("event_id"):
             queryset = queryset.filter(event_id=request.query_params["event_id"])
         if request.query_params.get("sponsor_id"):
@@ -154,7 +167,7 @@ class HistoricalRecognitionDetailView(SponsorBaseView):
         if not _event_read_allowed(request):
             return self.deny(operation="API_GET_HISTORICAL_SPONSOR_RECOGNITION", reason_code="EVENTS_READ_REQUIRED")
         try:
-            record = HistoricalEventSponsorRecognition.objects.select_related("event").prefetch_related("source_arrangements").get(pk=recognition_id)
+            record = HistoricalEventSponsorRecognition.objects.select_related("event", "snapshot").prefetch_related("source_arrangements").get(pk=recognition_id)
         except HistoricalEventSponsorRecognition.DoesNotExist:
             raise Http404
         return Response(HistoricalRecognitionSerializer(_historical_data(record, request)).data)
