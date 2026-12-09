@@ -650,11 +650,63 @@ class SponsorModelTests(TestCase):
         recognition = HistoricalEventSponsorRecognition.objects.create(snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=now - timedelta(days=1))
         actor = User.objects.create_superuser(email="correction-admin@example.invalid", password="testpass123", person_first_name="Correction", person_last_name="Admin")
         StaffRoleAssignment.objects.assign_role(user=actor, role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN), assigned_by=actor)
-        corrected = update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Approved withdrawal", recognition_withdrawn=True)
-        self.assertTrue(corrected.recognition_withdrawn)
+        HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=True)
+        corrected = update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Corrected historical status", public_recognition_authorized=False, recognition_withdrawn=False)
+        self.assertFalse(corrected.recognition_withdrawn)
+        self.assertFalse(corrected.public_recognition_authorized)
         self.assertEqual(corrected.historical_display_name, "Historical sponsor")
-        self.assertEqual(corrected.correction_reason, "Approved withdrawal")
+        self.assertEqual(corrected.correction_reason, "Corrected historical status")
         self.assertEqual(corrected.corrected_by_id, actor.pk)
+
+    def test_historical_recognition_correction_rejects_invalid_and_unchanged_states(self):
+        now = django_timezone.now()
+        event = Event.objects.create(name="Correction state event", start_at=now - timedelta(days=2), end_at=now - timedelta(days=1), timezone="UTC")
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(
+            event=event, historical_cutoff_at=now - timedelta(days=1), source_event_start_at=event.start_at,
+            source_event_end_at=event.end_at, source_event_status=Event.Status.COMPLETED, source_event_updated_at=event.updated_at,
+        )
+        recognition = HistoricalEventSponsorRecognition.objects.create(
+            snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=event.end_at,
+        )
+        actor = User.objects.create_superuser(email="correction-state-admin@example.invalid", password="testpass123", person_first_name="State", person_last_name="Admin")
+
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="No change", public_recognition_authorized=False, recognition_withdrawn=False)
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Dedicated withdrawal required", public_recognition_authorized=False, recognition_withdrawn=True)
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Invalid authorisation", public_recognition_authorized=True, recognition_withdrawn=False)
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Contradictory state", public_recognition_authorized=True, recognition_withdrawn=True)
+
+        HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=True)
+        recognition.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Dedicated withdrawal required", public_recognition_authorized=False, recognition_withdrawn=True)
+
+        HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=False, recognition_withdrawn=True)
+        recognition.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Dedicated authorisation required", public_recognition_authorized=True, recognition_withdrawn=False)
+
+        corrected = update_historical_recognition(recognition_id=recognition.pk, actor=actor, expected_revision=1, justification="Corrected erroneous withdrawal", public_recognition_authorized=False, recognition_withdrawn=False)
+        self.assertFalse(corrected.public_recognition_authorized)
+        self.assertFalse(corrected.recognition_withdrawn)
+        self.assertEqual(corrected.correction_reason, "Corrected erroneous withdrawal")
+
+    def test_historical_recognition_correction_remains_admin_only(self):
+        now = django_timezone.now()
+        event = Event.objects.create(name="Correction permission event", start_at=now - timedelta(days=2), end_at=now - timedelta(days=1), timezone="UTC")
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(
+            event=event, historical_cutoff_at=now - timedelta(days=1), source_event_start_at=event.start_at,
+            source_event_end_at=event.end_at, source_event_status=Event.Status.COMPLETED, source_event_updated_at=event.updated_at,
+        )
+        recognition = HistoricalEventSponsorRecognition.objects.create(
+            snapshot=snapshot, event=event, sponsor=self.organization, historical_display_name="Historical sponsor", effective_at=event.end_at,
+        )
+        viewer = User.objects.create_user(email="correction-viewer@example.invalid", password="testpass123")
+        with self.assertRaises(PermissionDenied):
+            update_historical_recognition(recognition_id=recognition.pk, actor=viewer, expected_revision=1, justification="Unauthorised correction", public_recognition_authorized=False, recognition_withdrawn=True)
 
     def test_retrospective_publication_requires_existing_facts_and_preserves_sources(self):
         now = django_timezone.now()

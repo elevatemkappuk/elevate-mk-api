@@ -276,6 +276,16 @@ def _require_reason(reason, field="reason"):
     return reason
 
 
+def _historical_recognition_status(*, public_recognition_authorized, recognition_withdrawn):
+    if public_recognition_authorized and recognition_withdrawn:
+        raise ValidationError({"changes": "Historical recognition cannot be both authorised and withdrawn."})
+    if recognition_withdrawn:
+        return "WITHDRAWN"
+    if public_recognition_authorized:
+        return "AUTHORISED"
+    return "PRIVATE"
+
+
 def _event_arrangement_context(event_id, arrangement_id, *, require_inherited):
     try:
         event_ref = Event.objects.only("pk", "series_id").get(pk=event_id)
@@ -374,6 +384,22 @@ def update_historical_recognition(*, recognition_id, actor, expected_revision, j
         recognition.public_recognition_authorized = bool(public_recognition_authorized)
     if recognition_withdrawn is not None:
         recognition.recognition_withdrawn = bool(recognition_withdrawn)
+    previous_status = _historical_recognition_status(
+        public_recognition_authorized=previous_authorized,
+        recognition_withdrawn=previous_withdrawn,
+    )
+    resulting_status = _historical_recognition_status(
+        public_recognition_authorized=recognition.public_recognition_authorized,
+        recognition_withdrawn=recognition.recognition_withdrawn,
+    )
+    if resulting_status == previous_status:
+        raise ValidationError({"changes": "The correction must change the historical recognition status."})
+    if previous_status == "PRIVATE" and resulting_status == "WITHDRAWN":
+        raise ValidationError({"recognition_withdrawn": "Use the dedicated withdrawal workflow for public recognition."})
+    if previous_status in ("PRIVATE", "WITHDRAWN") and resulting_status == "AUTHORISED":
+        raise ValidationError({"public_recognition_authorized": "Use the dedicated retrospective authorisation workflow for public recognition."})
+    if previous_status == "AUTHORISED" and resulting_status == "WITHDRAWN":
+        raise ValidationError({"recognition_withdrawn": "Use the dedicated withdrawal workflow for public recognition."})
     recognition.corrected_at = timezone.now()
     recognition.corrected_by = actor
     recognition.correction_reason = justification
@@ -383,8 +409,8 @@ def update_historical_recognition(*, recognition_id, actor, expected_revision, j
                        entity_type="HistoricalEventSponsorRecognition", entity_id=recognition.pk,
                        metadata={"operation": "HISTORICAL_RECOGNITION_CORRECTED", "justification": justification,
                                  "event_id": recognition.event_id, "arrangement_id": recognition.source_arrangements.first().arrangement_id if recognition.source_arrangements.exists() else None,
-                                 "status_before": "WITHDRAWN" if previous_withdrawn else "AUTHORISED" if previous_authorized else "PRIVATE",
-                                 "status_after": "WITHDRAWN" if recognition.recognition_withdrawn else "AUTHORISED" if recognition.public_recognition_authorized else "PRIVATE"},
+                                 "status_before": previous_status,
+                                 "status_after": resulting_status},
                        request_id=getattr(request, "request_id", None))
     return recognition
 

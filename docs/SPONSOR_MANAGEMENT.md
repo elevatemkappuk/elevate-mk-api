@@ -194,7 +194,10 @@ historical recognition projection contains reliable historical display facts,
 source arrangement provenance and preserved branding references. The service
 does not substitute current Sponsor names or branding for missing facts;
 unverifiable historical recognition is rejected with a controlled validation
-response. Previously authorized recognition is not routinely reauthorized.
+response. Withdrawn historical recognition may be explicitly reauthorised through
+this same evidence-backed retrospective workflow; this is not routine
+reauthorisation and remains subject to the existing historical-evidence,
+privacy and Event eligibility checks.
 
 Evidence-supported historical corrections remain separate and
 `CRM_ADMIN`-only:
@@ -202,6 +205,16 @@ Evidence-supported historical corrections remain separate and
 Corrections preserve the original display facts and record correction actor,
 timestamp, reason and revision. Withdrawal, suppression, applicable privacy
 restrictions and Event publication policy remain authoritative.
+
+Historical recognition state transitions are backend-authoritative. The
+dedicated retrospective route owns Private -> Authorised and Withdrawn ->
+Authorised transitions after its historical-evidence, privacy and Event
+eligibility checks. The dedicated withdrawal route owns Private -> Withdrawn
+and Authorised -> Withdrawn. The Admin correction route permits Authorised ->
+Private and Withdrawn -> Private only; it rejects unchanged and contradictory
+states. Available actions are projected per record and role, so the CRM does
+not infer eligibility from the displayed status alone. Every mutation requires
+a justification and current revision and records an append-only audit event.
 
 Read-only CRM sponsorship projections are available at:
 

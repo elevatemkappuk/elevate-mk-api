@@ -149,6 +149,28 @@ class RecognitionReadAPITests(TestCase):
         response = self.client.get("/api/v1/historical-sponsor-recognitions/")
         self.assertEqual(response.data["results"][0]["available_actions"], [])
 
+    def test_manager_actions_are_projected_from_historical_recognition_state(self):
+        snapshot = EventSponsorRecognitionSnapshot.objects.create(
+            event=self.event, historical_cutoff_at=self.event.start_at,
+            source_event_start_at=self.event.start_at, source_event_status=Event.Status.SCHEDULED,
+            source_event_updated_at=self.event.updated_at,
+        )
+        recognition = HistoricalEventSponsorRecognition.objects.create(
+            snapshot=snapshot, event=self.event, sponsor=self.sponsor,
+            historical_display_name="Action projection sponsor", effective_at=self.event.start_at,
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.get("/api/v1/historical-sponsor-recognitions/")
+        self.assertEqual(response.data["results"][0]["available_actions"], ["withdraw", "retrospective", "correct"])
+
+        HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=True)
+        response = self.client.get("/api/v1/historical-sponsor-recognitions/")
+        self.assertEqual(response.data["results"][0]["available_actions"], ["withdraw", "correct"])
+
+        HistoricalEventSponsorRecognition.objects.filter(pk=recognition.pk).update(public_recognition_authorized=False, recognition_withdrawn=True)
+        response = self.client.get("/api/v1/historical-sponsor-recognitions/")
+        self.assertEqual(response.data["results"][0]["available_actions"], ["retrospective", "correct"])
+
     def test_arrangement_public_recognition_is_revision_protected_and_manager_only(self):
         self.client.force_authenticate(self.viewer)
         denied = self.client.post(
