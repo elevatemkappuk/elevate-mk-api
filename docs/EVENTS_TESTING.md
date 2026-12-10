@@ -164,6 +164,27 @@ the broader unverified hardening evidence and the existing deferred media and
 audit findings, not because the separately deferred Event revision enhancement
 was omitted from this stage.
 
+## Increment 1A Agenda archived-Event enforcement
+
+**Implemented and verified locally.** The focused command
+`\.venv\Scripts\python.exe manage.py test events.test_agenda_services
+events.test_agenda_api events.test_speaker_assignments --noinput -v 1`
+passed 35 tests against an isolated test database. Coverage includes direct
+API create rejection, historical Agenda reads, item create/update/delete and
+publish/unpublish rejection, schedule-update and reschedule rejection,
+restoration followed by permitted mutation, Speaker assignment protections,
+rollback/no-partial-write behavior, timezone-only schedule protection, and
+existing revision/permission paths.
+
+Source review confirmed all registered Agenda routes in `events/urls.py`; no
+separate bulk, reorder, restore-Agenda, or alternative Agenda mutation route
+exists. The Event-first `select_for_update()` lock order is shared by archive
+and Agenda-affecting mutation services; preview is advisory and application is
+authoritative under that lock. PostgreSQL/parallel concurrency behavior remains
+unverified locally.
+Full-suite and PostgreSQL/parallel CI evidence remain separate acceptance
+requirements and are recorded only after execution.
+
 ## H2D lifecycle and publication integrity
 
 ### Source-verified behavior

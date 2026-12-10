@@ -22,7 +22,7 @@ from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
-from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, validate_event_schedule_for_agenda
+from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.storage_consistency import cleanup_new_object, save_new_object
@@ -371,7 +371,8 @@ def create_event(*, actor, request=None, **values):
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
     event = Event.objects.select_for_update().get(pk=event.pk)
-    if {"start_at", "end_at"}.intersection(values):
+    if {"start_at", "end_at", "timezone"}.intersection(values):
+        require_event_agenda_writable(event)
         validate_event_schedule_for_agenda(
             event,
             start_at=values.get("start_at", event.start_at),
@@ -881,6 +882,8 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
     if not include_customized:
         events = events.filter(is_customized_occurrence=False)
     for event in events:
+        if "default_duration_minutes" in normalized:
+            require_event_agenda_writable(event)
         for key, value in event_values.items():
             setattr(event, key, value)
         if "default_duration_minutes" in normalized:
@@ -992,6 +995,7 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
 @transaction.atomic
 def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason="", agenda_mode="REJECT_INVALID", expected_event_schedule=None, expected_agenda_revision=None):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    require_event_agenda_writable(event)
     reason = reason.strip()
     if event.status != Event.Status.POSTPONED:
         raise ValidationError({"event": "Only postponed events can be rescheduled."})

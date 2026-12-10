@@ -9,13 +9,14 @@ from events.agenda_services import (
     create_agenda_item,
     delete_agenda_item,
     get_event_agenda,
+    preview_coordinated_reschedule,
     publish_agenda,
     unpublish_agenda,
     update_agenda_item,
 )
 from events.assignment_services import remove_event_speaker
 from events.models import Event, EventAgenda, EventAgendaItem, EventSpeaker, Speaker
-from events.services import reschedule_event, update_event
+from events.services import reschedule_event, transition_event, update_event
 
 
 class EventAgendaServiceTests(TestCase):
@@ -112,7 +113,7 @@ class EventAgendaServiceTests(TestCase):
                 actor=None,
             )
 
-        self.assertIn("affected_item_ids", str(exc.exception))
+        self.assertIn("affected_item_ids", exc.exception.message_dict["assignment"])
         assignment.refresh_from_db()
         self.assertIsNone(assignment.removed_at)
 
@@ -145,3 +146,96 @@ class EventAgendaServiceTests(TestCase):
 
         item.refresh_from_db()
         self.assertEqual(item.start_at, new_start + timedelta(hours=1))
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_archived_agenda_is_historical_read_only_across_mutation_paths(self, _allowed):
+        item = create_agenda_item(
+            event_id=self.event.pk,
+            title="Panel",
+            start_at=self.start,
+            actor=None,
+        )
+        agenda = EventAgenda.objects.get(event=self.event)
+        publish_agenda(event_id=self.event.pk, expected_agenda_revision=agenda.revision, actor=None)
+        agenda.refresh_from_db()
+        transition_event(event=self.event, actor=None, transition="archive")
+        self.event.refresh_from_db()
+
+        with self.assertRaises(ValidationError):
+            create_agenda_item(event_id=self.event.pk, title="Doors", start_at=self.start + timedelta(hours=1), actor=None)
+        with self.assertRaises(ValidationError):
+            update_agenda_item(event_id=self.event.pk, item_id=item.pk, expected_revision=item.revision, title="Changed", actor=None)
+        with self.assertRaises(ValidationError):
+            delete_agenda_item(
+                event_id=self.event.pk,
+                item_id=item.pk,
+                expected_revision=item.revision,
+                expected_agenda_revision=agenda.revision,
+                expected_agenda_publication_status=agenda.publication_status,
+                expected_agenda_item_count=1,
+                actor=None,
+            )
+        with self.assertRaises(ValidationError):
+            unpublish_agenda(event_id=self.event.pk, expected_agenda_revision=agenda.revision, actor=None)
+        with self.assertRaises(ValidationError):
+            preview_coordinated_reschedule(
+                event=self.event,
+                start_at=self.start + timedelta(days=1),
+                end_at=self.start + timedelta(days=1, hours=4),
+                timezone_name="UTC",
+            )
+        with self.assertRaises(ValidationError):
+            update_event(event=self.event, actor=None, start_at=self.start + timedelta(hours=1))
+
+        self.assertIsNotNone(get_event_agenda(self.event.pk))
+        item.refresh_from_db()
+        agenda.refresh_from_db()
+        self.assertEqual(item.title, "Panel")
+        self.assertEqual(agenda.publication_status, EventAgenda.PublicationStatus.PUBLISHED)
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_restored_event_can_mutate_agenda_again(self, _allowed):
+        item = create_agenda_item(event_id=self.event.pk, title="Panel", start_at=self.start, actor=None)
+        transition_event(event=self.event, actor=None, transition="archive")
+        transition_event(event=self.event, actor=None, transition="restore")
+
+        updated = update_agenda_item(
+            event_id=self.event.pk,
+            item_id=item.pk,
+            expected_revision=item.revision,
+            title="Updated panel",
+            actor=None,
+        )
+
+        self.assertEqual(updated.title, "Updated panel")
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_archived_postponed_event_cannot_reschedule_agenda(self, _allowed):
+        agenda = EventAgenda.objects.create(event=self.event)
+        EventAgendaItem.objects.create(agenda=agenda, title="Panel", start_at=self.start)
+        self.event.status = Event.Status.POSTPONED
+        self.event.save(update_fields=["status", "updated_at"])
+        transition_event(event=self.event, actor=None, transition="archive")
+
+        with self.assertRaises(ValidationError):
+            reschedule_event(
+                event=self.event,
+                actor=None,
+                start_at=self.start + timedelta(days=1),
+                end_at=self.start + timedelta(days=1, hours=4),
+                timezone_name="UTC",
+                reason="Move Event",
+                agenda_mode="SHIFT_AGENDA",
+                expected_agenda_revision=agenda.revision,
+            )
+
+        agenda.refresh_from_db()
+        self.assertEqual(agenda.revision, 1)
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_archived_event_rejects_timezone_only_schedule_update(self, _allowed):
+        create_agenda_item(event_id=self.event.pk, title="Panel", start_at=self.start, actor=None)
+        transition_event(event=self.event, actor=None, transition="archive")
+
+        with self.assertRaises(ValidationError):
+            update_event(event=self.event, actor=None, timezone="Europe/London")

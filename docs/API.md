@@ -278,6 +278,19 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
+#### Event Agenda endpoints
+
+The Agenda surface is available at `/api/v1/events/{id}/agenda/` for `GET`,
+`/agenda/items/` for `POST`, `/agenda/items/{item_id}/` for `PATCH`,
+`/agenda/items/{item_id}/remove/` for deletion, `/agenda/publish/` and
+`/agenda/unpublish/` for publication changes, and
+`/reschedule/preview/` for the advisory schedule preview. Agenda reads require
+`EVENTS_READ`; Agenda writes require `EVENTS_EDIT`, and reschedule preview/apply
+also requires `EVENTS_CANCEL`. Archived Events remain readable but reject all
+Agenda-affecting writes until restored. Deterministic validation is `400`,
+stale revision/schedule conflicts are `409`, and capability failures are `403`.
+Agenda boundary errors retain structured nested `affected_item_ids` details.
+
 The Events API routes below are source-inspected in the current committed source
 at API `7d1c813`.
 They are CRM-session-only and capability-controlled; this inventory does not

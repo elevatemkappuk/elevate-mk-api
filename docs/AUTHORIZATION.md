@@ -852,6 +852,18 @@ revision boundary. Runtime authorization and executed regression coverage remain
 **Unverified** until final hardening. No public, Mobile or Community Speaker
 endpoint is introduced.
 
+## Agenda archived-Event write boundary
+
+**Implemented; focused runtime verification passed.** `EVENTS_READ` continues
+to permit historical Agenda reads, while the backend rechecks the locked Event
+inside every Agenda-affecting write service. `EVENTS_EDIT` does not override an
+archived Event: item create/update/removal, Agenda publish/unpublish, schedule
+validation/rescheduling, and Event Speaker assignment changes are rejected
+with a privacy-safe controlled error until the Event is restored. Ownership and
+capability checks remain authoritative and run within the existing service
+transactions. There is no bulk Agenda mutation endpoint; the tested nested and
+alternative service paths share the same parent lifecycle boundary.
+
 ## Sponsor profile API authorization and denial handling
 
 Sponsor profile endpoints use CRM session authentication and active CRM role

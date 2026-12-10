@@ -11,9 +11,27 @@ from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
 
 
+class AgendaValidationError(ValidationError):
+    """Django-compatible exception preserving structured Agenda error payloads."""
+
+    def __init__(self, detail):
+        self._agenda_detail = detail
+        super().__init__("Agenda validation failed.")
+
+    @property
+    def message_dict(self):
+        return self._agenda_detail
+
+
 def _require_edit(actor, request=None):
     if not user_has_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request):
         raise PermissionDenied("You do not have the required Event capability.")
+
+
+def require_event_agenda_writable(event):
+    """Reject agenda-affecting writes while preserving historical reads."""
+    if event.is_archived:
+        raise ValidationError({"event": "Archived Events are read-only. Restore the Event before changing its agenda."})
 
 
 def _audit(*, operation, event, actor, agenda=None, item=None, changes=None, metadata=None):
@@ -57,6 +75,15 @@ def _validate_item_time(event, start_at):
         raise ValidationError({"event": "An Event end time is required before adding agenda items."})
     if start_at < event.start_at or start_at >= event.end_at:
         raise ValidationError({"start_at": "Agenda items must start within the Event schedule."})
+
+
+def _agenda_items_error(message, affected_item_ids=None):
+    return AgendaValidationError({
+        "agenda_items": {
+            "affected_item_ids": sorted(set(affected_item_ids or [])),
+            "detail": message,
+        },
+    })
 
 
 def _lock_event(event_id):
@@ -123,6 +150,7 @@ def get_event_agenda(event_id):
 @transaction.atomic
 def create_agenda_item(*, event_id, title, start_at, description="", event_speaker_ids=None, expected_agenda_revision=None, actor, request=None):
     event = _lock_event(event_id)
+    require_event_agenda_writable(event)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     _require_agenda_revision(agenda, expected_agenda_revision)
@@ -153,6 +181,7 @@ def create_agenda_item(*, event_id, title, start_at, description="", event_speak
 @transaction.atomic
 def update_agenda_item(*, event_id, item_id, expected_revision, actor, request=None, title=None, description=None, start_at=None, event_speaker_ids=None):
     event = _lock_event(event_id)
+    require_event_agenda_writable(event)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     if agenda is None:
@@ -206,6 +235,7 @@ def update_agenda_item(*, event_id, item_id, expected_revision, actor, request=N
 @transaction.atomic
 def delete_agenda_item(*, event_id, item_id, expected_revision, expected_agenda_revision, expected_agenda_publication_status, expected_agenda_item_count, actor, request=None):
     event = _lock_event(event_id)
+    require_event_agenda_writable(event)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     if agenda is None:
@@ -238,6 +268,7 @@ def delete_agenda_item(*, event_id, item_id, expected_revision, expected_agenda_
 @transaction.atomic
 def publish_agenda(*, event_id, expected_agenda_revision, actor, request=None):
     event = _lock_event(event_id)
+    require_event_agenda_writable(event)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     if agenda is None:
@@ -262,6 +293,7 @@ def publish_agenda(*, event_id, expected_agenda_revision, actor, request=None):
 @transaction.atomic
 def unpublish_agenda(*, event_id, expected_agenda_revision, actor, request=None):
     event = _lock_event(event_id)
+    require_event_agenda_writable(event)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     if agenda is None:
@@ -286,10 +318,11 @@ def validate_event_schedule_for_agenda(event, *, start_at, end_at):
     affected = list(agenda.items.select_for_update().filter(start_at__lt=start_at).values_list("id", flat=True))
     affected += list(agenda.items.select_for_update().filter(start_at__gte=end_at).values_list("id", flat=True))
     if affected:
-        raise ValidationError({"agenda_items": {"affected_item_ids": sorted(set(affected)), "detail": "The proposed Event schedule would invalidate agenda items."}})
+        raise _agenda_items_error("The proposed Event schedule would invalidate agenda items.", affected)
 
 
 def preview_coordinated_reschedule(*, event, start_at, end_at, timezone_name=None):
+    require_event_agenda_writable(event)
     if end_at is None or end_at <= start_at:
         raise ValidationError({"end_at": "The replacement end must be after the replacement start."})
     timezone_name = timezone_name or event.timezone
@@ -320,6 +353,7 @@ def preview_coordinated_reschedule(*, event, start_at, end_at, timezone_name=Non
 
 
 def apply_coordinated_reschedule_locked(*, event, start_at, end_at, timezone_name, agenda, expected_agenda_revision, actor, reason):
+    require_event_agenda_writable(event)
     if agenda is None:
         return []
     _require_agenda_revision(agenda, expected_agenda_revision)
@@ -329,7 +363,7 @@ def apply_coordinated_reschedule_locked(*, event, start_at, end_at, timezone_nam
     proposed = [(item, start_at + (item.start_at - event.start_at)) for item in items]
     if any(new_start < start_at or new_start >= end_at for _, new_start in proposed):
         affected = [item.pk for item, new_start in proposed if new_start < start_at or new_start >= end_at]
-        raise ValidationError({"agenda_items": {"affected_item_ids": affected, "detail": "The proposed Event duration cannot contain all agenda items."}})
+        raise _agenda_items_error("The proposed Event duration cannot contain all agenda items.", affected)
     if len({new_start for _, new_start in proposed}) != len(proposed):
         raise ValidationError({"agenda_items": "The proposed agenda contains duplicate start times."})
     with connection.cursor() as cursor:
@@ -353,7 +387,12 @@ def apply_coordinated_reschedule_locked(*, event, start_at, end_at, timezone_nam
 def lock_agenda_references_for_event_speaker_removal(event_id, assignment_id):
     links = list(EventAgendaItemSpeaker.objects.select_for_update().filter(event_speaker_id=assignment_id).values_list("agenda_item_id", flat=True))
     if links:
-        raise ValidationError({"assignment": {"detail": "This EventSpeaker is referenced by agenda items and cannot be removed.", "affected_item_ids": links}})
+        raise AgendaValidationError({
+            "assignment": {
+                "detail": "This EventSpeaker is referenced by agenda items and cannot be removed.",
+                "affected_item_ids": sorted(set(links)),
+            },
+        })
 
 
 def cleanup_event_agenda_locked(*, event, actor):
