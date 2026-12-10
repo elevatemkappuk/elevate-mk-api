@@ -570,6 +570,28 @@ authorization, boundary behavior, scheduler recovery, recurrence edge cases,
 media validation, deletion races, and Admin parity remain unverified unless
 the evidence register says otherwise.
 
+### Agenda archived-Event lifecycle enforcement
+
+**Implemented and runtime-verified for Increment 1A.** An archived Event is
+historical and read-only for Agenda-affecting writes. The locked Event is
+revalidated before agenda item create, update, removal, publication changes,
+reschedule application, ordinary schedule changes, and postponed-event
+rescheduling. The non-mutating reschedule preview is advisory and rechecks the
+current Event on application. Event Speaker assignment services already apply
+the same archived parent rejection. The backend returns a controlled validation error and does
+not create or modify Agenda rows; `GET` Agenda history remains available.
+Restoring the Event re-enables otherwise permitted mutation. The Event row lock
+is acquired before Agenda locks, preserving the existing transaction ordering
+for archive-versus-mutation races. No new restrictions were added for completed,
+cancelled, postponed, or published Events beyond the existing workflows.
+
+Migration `0017_fix_agenda_ownership_triggers` preserves the Agenda database
+integrity guards while replacing the original shared ownership trigger with
+table-specific functions. This avoids PostgreSQL `OLD`/`NEW` record-shape
+errors when enforcing immutable ownership on EventAgenda, EventAgendaItem and
+EventSpeaker rows. The deferred cross-Event Agenda-item/Speaker constraint
+remains in place.
+
 ## Behavior and operational limits
 
 Lifecycle transitions are service-backed and emit `EVENT_*` audit events.

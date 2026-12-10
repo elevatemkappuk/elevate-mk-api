@@ -25,8 +25,8 @@ None is implemented or silently reclassified by the documentation stage.
 | FE-002 | Exceptional Account Recovery                | Deferred | Post V1 |
 | FE-003 | Django Admin Password Security Hardening    | Deferred | Post V1 |
 | EVENTS-AUDIT-001 | Protected denial-audit durability during audit persistence failure | Deferred | Final Events Foundation hardening |
-| EVENTS-MEDIA-001 | Server-authoritative media content validation | Deferred — stakeholder-approved open Medium risk | H8 explicit risk review / separately authorized remediation |
-| EVENTS-MEDIA-002 | Media concurrency and stale-update protection | Deferred — stakeholder-approved open Medium risk | H8 explicit risk review / separately authorized remediation |
+| EVENTS-MEDIA-001 | Server-authoritative media content validation | Implemented for JPEG/PNG/WebP/PDF; MP4 remains framing-only | Phase 9.3 residual media hardening |
+| EVENTS-MEDIA-002 | Media concurrency and stale-update protection | Implemented for Event/Event Series EventMedia; service boundary and post-commit cleanup remediated | Phase 9.3 evidence and release verification |
 | EVENTS-MEDIA-003 | Audience-based media authorization | Deferred - stakeholder-approved open risk | Future Events media authorization phase / H8 risk review |
 | EVENTS-REVISION-001 | General Event optimistic revision protection | Deferred | Separately authorized future Events hardening |
 | EVENTS-AUTO-COMPLETION-001 | Automatic completion of eligible Events | Deferred | Separately authorized Events lifecycle enhancement |
@@ -395,8 +395,9 @@ do not consistently use target-row locking or stale-revision protection. H3A
 confirmed the current implementation at:
 
 - `elevate-mk-api/events/services.py:1482-1511`, where ordinary media updates
-  operate on a passed row without an expected media revision or initial target
-  lock.
+  (This specific EventMedia finding was remediated in Phase 9.3 through
+  `EventMedia.revision`, expected-revision API validation and owner-first row
+  locking; the historical finding is retained here for provenance.)
 - `elevate-mk-api/events/services.py:1580-1590`, where removal lacks target-row
   locking and stale-state protection.
 - `elevate-mk-api/events/views.py:581-590`, where the target is first obtained

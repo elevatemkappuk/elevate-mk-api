@@ -8,7 +8,8 @@ from django.utils import timezone
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
-from events.models import Event, EventSeries, EventSeriesSpeaker, EventSpeaker, Speaker, SpeakerAssignmentRole
+from events.agenda_services import lock_agenda_references_for_event_speaker_removal
+from events.models import Event, EventAgenda, EventSeries, EventSeriesSpeaker, EventSpeaker, Speaker, SpeakerAssignmentRole
 from events.speaker_services import create_speaker
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
@@ -223,12 +224,16 @@ def _lock_assignment(*, parent_model, parent_id, assignment_id):
         candidate = model.objects.get(pk=assignment_id, **{_parent_field(parent): parent})
     except model.DoesNotExist as exc:
         raise ValidationError({"assignment": "The assignment does not belong to this parent resource."}) from exc
+    if isinstance(parent, Event):
+        EventAgenda.objects.select_for_update().filter(event_id=parent.pk).first()
     try:
         speaker = Speaker.objects.select_for_update().get(pk=candidate.speaker_id)
         assignment = model.objects.select_for_update().get(pk=candidate.pk, **{_parent_field(parent): parent})
     except (Speaker.DoesNotExist, model.DoesNotExist) as exc:
         raise ValidationError({"assignment": "The assignment is no longer available."}) from exc
     assignment.speaker = speaker
+    if isinstance(parent, Event):
+        lock_agenda_references_for_event_speaker_removal(parent.pk, assignment_id)
     return parent, assignment
 
 

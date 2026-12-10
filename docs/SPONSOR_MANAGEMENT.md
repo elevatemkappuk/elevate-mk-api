@@ -1,4 +1,4 @@
-# Sponsor Management V1 — Database Foundation
+# Sponsor Management V1
 
 Status: Sponsor identity, sponsorship agreement, recognition, historical capture, protected media, reporting and CRM workflows are implemented. Final hardening and regression verification remain release gates.
 
@@ -93,7 +93,7 @@ Arrangement activity is available through `GET /api/v1/sponsors/arrangements/{id
 
 Arrangement search uses role-specific allowlists: Viewers may search non-confidential Sponsor identity fields only, while Admins and Managers may search authorized private agreement terms. New contributions and commitments are ordinary commercial mutations and are blocked for archived Sponsors, naturally ended arrangements, and terminated or cancelled arrangements. Existing child obligations remain historically manageable after expiry or closure for fulfilment-status updates; non-status rewriting requires an active, authorized arrangement context and current revisions.
 
-Phase 3 findings `SPONSOR-P3-001` and `SPONSOR-P3-002` were remediated with these controls and independently reassessed by the OWASP auditor. No public recognition or payment workflow is activated by this phase.
+Phase 3 findings `SPONSOR-P3-001` and `SPONSOR-P3-002` were remediated with these controls and independently reassessed by the OWASP auditor. Public recognition, Event and Event Series relationship controls, historical recognition and reporting are implemented in the later sections below.
 
 ## Phase 2 profile API
 
@@ -136,7 +136,7 @@ The `sponsors` Django app owns the eleven-model foundation:
 
 The initial migration enforces identity shape, arrangement scope shape, non-negative monetary values, received amount not exceeding the agreed amount, date ordering, active-branding uniqueness, active-suppression uniqueness, historical recognition uniqueness and historical source uniqueness. Foreign keys use `PROTECT` for commercial, identity and historical records; no Sponsor foundation relationship uses destructive cascade deletion.
 
-Revision fields default to one on mutable aggregate and child records. Phase 2 applies expected-revision enforcement and transactional audit persistence to Sponsor profile mutations and lifecycle changes. Arrangement, historical capture, publication decisions, media validation and storage cleanup remain later-phase service responsibilities.
+Revision fields default to one on mutable aggregate and child records. Phase 2 applies expected-revision enforcement and transactional audit persistence to Sponsor profile mutations and lifecycle changes. Agreement management, historical capture, publication decisions, media validation and storage cleanup are implemented by the current services and documented in the later sections. Some semantic rules intentionally remain in service/model validation rather than database constraints.
 
 Financial amounts use exact GBP decimal storage. Zero-valued draft arrangements are representable; the requirement for a positive amount on first Financial/Mixed confirmation is intentionally not encoded as a database constraint because authorized later zero-value amendments are valid.
 
@@ -285,4 +285,4 @@ performed.
 
 ## Deferred lifecycle enhancement
 
-Automatic Event completion remains deferred as `EVENTS-AUTO-COMPLETION-001`. Phase 1 does not create completion commands, snapshot-generation services, scheduled jobs or competing Event lifecycle states.
+Manual Event completion and transactional historical recognition capture are implemented as documented in Phase 5. Automatic or scheduled Event completion remains deferred as `EVENTS-AUTO-COMPLETION-001`; V1 does not include a scheduler or background auto-completion job.

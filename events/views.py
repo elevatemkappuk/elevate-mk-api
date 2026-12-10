@@ -18,9 +18,10 @@ from django.utils.http import content_disposition_header
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from events.media_access import can_read_media, media_access_payload
+from events.agenda_serializers import EventDeletionAgendaReviewSerializer
 from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
 from audit.models import AuditEvent
-from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
+from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaRemovalSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
     EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesRecurrencePreviewSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     event_taxonomy_impact, recurrence_preview, recurrence_preview_from_configuration, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
@@ -361,6 +362,7 @@ _MEDIA_ACTIVITY_FIELDS = frozenset({
     "title", "caption", "access_mode", "display_order", "is_active", "alternative_text", "cover",
 })
 _ASSIGNMENT_ACTIVITY_FIELDS = frozenset({"primary_role", "removed_at"})
+_AGENDA_ACTIVITY_FIELDS = frozenset({"start_at", "publication_status"})
 
 
 def _activity_text(value):
@@ -440,16 +442,19 @@ def _activity_response(*, owner_type, owner_id):
         Q(entity_type=entity_type, entity_id=str(owner_id))
         | Q(entity_type="EventMedia", entity_id__in=_media_owner_ids(owner_field=owner_field, owner_id=owner_id))
         | Q(entity_type=assignment_entity_type, **{f"metadata__{assignment_metadata_key}": owner_id})
+        | Q(entity_type="EventAgenda", metadata__event_id=owner_id)
+        | Q(entity_type="EventAgendaItem", metadata__event_id=owner_id)
     ).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
     records = list(query)
     result = []
     for item in records:
         is_media = item.entity_type == "EventMedia"
         is_assignment = item.entity_type in {"EventSpeaker", "EventSeriesSpeaker"}
+        is_agenda = item.entity_type in {"EventAgenda", "EventAgendaItem"}
         metadata = item.metadata if isinstance(item.metadata, dict) else {}
         snapshot = _media_activity_summary(metadata.get("media")) if is_media else None
         previous = _media_activity_summary(metadata.get("previous_media")) if is_media else None
-        operation = metadata.get("operation", "") if (is_media or is_assignment or owner_type == "series") else ""
+        operation = metadata.get("operation", "") if (is_media or is_assignment or is_agenda or owner_type == "series") else ""
         if operation == "created":
             operation = "added" if is_media else "series_created"
         elif operation == "updated":
@@ -460,7 +465,7 @@ def _activity_response(*, owner_type, owner_id):
             "entity_type": item.entity_type,
             "occurred_at": item.occurred_at,
             "actor_name": item.actor_user.get_full_name() or item.actor_user.email if item.actor_user else "System",
-            "changes": _activity_changes(item.changes, allowed_fields=_MEDIA_ACTIVITY_FIELDS if is_media else (_ASSIGNMENT_ACTIVITY_FIELDS if is_assignment else (_EVENT_ACTIVITY_FIELDS if owner_type == "event" else _SERIES_ACTIVITY_FIELDS))),
+            "changes": _activity_changes(item.changes, allowed_fields=_MEDIA_ACTIVITY_FIELDS if is_media else (_ASSIGNMENT_ACTIVITY_FIELDS if is_assignment else (_AGENDA_ACTIVITY_FIELDS if is_agenda else (_EVENT_ACTIVITY_FIELDS if owner_type == "event" else _SERIES_ACTIVITY_FIELDS)))),
             "operation": operation or None,
             "media": snapshot,
             "previous_media": previous,
@@ -525,6 +530,8 @@ class EventRescheduleView(EventsBaseView, APIView):
             event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, **serializer.validated_data)
         except DjangoValidationError as exc:
             detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            if isinstance(detail, dict) and any(key in detail for key in ("expected_agenda_revision", "conflict", "agenda_items")):
+                return Response(detail, status=status.HTTP_409_CONFLICT)
             raise serializers.ValidationError(detail) from exc
         return Response(EventSerializer(event, context={"request": request}).data)
 
@@ -630,7 +637,20 @@ class EventRecurrenceGenerateView(EventsBaseView, APIView):
 class EventDeleteView(EventsBaseView, APIView):
     def delete(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_DELETE, request): return Response({"detail": "You do not have the required capability."}, status=403)
-        evidence = delete_event(event=get_object_or_404(Event, pk=pk), actor=request.user, confirmation_text=request.data.get("confirmation_text", ""))
+        event = get_object_or_404(Event, pk=pk)
+        serializer = EventDeletionAgendaReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if hasattr(event, "agenda"):
+            required = ("expected_agenda_revision", "expected_agenda_publication_status", "expected_agenda_item_count")
+            if any(field not in serializer.validated_data for field in required):
+                raise serializers.ValidationError({"agenda": "Review the current agenda state before deleting this Event."})
+        try:
+            evidence = delete_event(event=event, actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            if isinstance(detail, dict) and "agenda" in detail:
+                return Response(detail, status=status.HTTP_409_CONFLICT)
+            raise serializers.ValidationError(detail) from exc
         return Response({"deleted": True, "evidence_id": evidence.pk})
 
 
@@ -658,17 +678,27 @@ class EventMediaDetailView(EventsBaseView, APIView):
         if media is None:
             logger.warning("Event media update unavailable: status=404 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             raise Http404
-        media = _update_media_from_request(
-            media=media,
-            actor=request.user,
-            values=serializer.validated_data,
-        )
+        try:
+            media = _update_media_from_request(media=media, actor=request.user, values=serializer.validated_data)
+        except serializers.ValidationError as exc:
+            if isinstance(exc.detail, dict) and "expected_revision" in exc.detail:
+                return Response(exc.detail, status=status.HTTP_409_CONFLICT)
+            raise
         return Response(EventMediaSerializer(media).data)
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
             logger.warning("Event media delete denied: status=403 event_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             return Response({"detail": "You do not have the required capability."}, status=403)
-        remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user); return Response(status=204)
+        serializer = EventMediaRemovalSerializer(data=request.data or {}, partial=False)
+        serializer.is_valid(raise_exception=True)
+        try:
+            remove_media(media=get_object_or_404(EventMedia, pk=media_id, event_id=pk), actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            if isinstance(detail, dict) and "expected_revision" in detail:
+                return Response(detail, status=status.HTTP_409_CONFLICT)
+            raise serializers.ValidationError(detail) from exc
+        return Response(status=204)
 
 
 class ProtectedMediaReadView(EventsBaseView, APIView):
@@ -773,18 +803,27 @@ class EventSeriesMediaDetailView(EventsBaseView, APIView):
         if media is None:
             logger.warning("Event Series media update unavailable: status=404 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             raise Http404
-        media = _update_media_from_request(
-            media=media,
-            actor=request.user,
-            values=serializer.validated_data,
-        )
+        try:
+            media = _update_media_from_request(media=media, actor=request.user, values=serializer.validated_data)
+        except serializers.ValidationError as exc:
+            if isinstance(exc.detail, dict) and "expected_revision" in exc.detail:
+                return Response(exc.detail, status=status.HTTP_409_CONFLICT)
+            raise
         return Response(EventMediaSerializer(media).data)
 
     def delete(self, request, pk, media_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_MEDIA_MANAGE, request):
             logger.warning("Event Series media delete denied: status=403 series_id=%s media_id=%s actor_id=%s", pk, media_id, request.user.pk)
             return Response({"detail": "You do not have the required capability."}, status=403)
-        remove_media(media=get_object_or_404(EventMedia, pk=media_id, series_id=pk), actor=request.user)
+        serializer = EventMediaRemovalSerializer(data=request.data or {}, partial=False)
+        serializer.is_valid(raise_exception=True)
+        try:
+            remove_media(media=get_object_or_404(EventMedia, pk=media_id, series_id=pk), actor=request.user, **serializer.validated_data)
+        except DjangoValidationError as exc:
+            detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            if isinstance(detail, dict) and "expected_revision" in detail:
+                return Response(detail, status=status.HTTP_409_CONFLICT)
+            raise serializers.ValidationError(detail) from exc
         return Response(status=204)
 
 
