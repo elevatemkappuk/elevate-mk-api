@@ -851,3 +851,56 @@ and reads use `EVENTS_READ`. Speaker photographs use `EVENTS_EDIT` for mutation,
 revision boundary. Runtime authorization and executed regression coverage remain
 **Unverified** until final hardening. No public, Mobile or Community Speaker
 endpoint is introduced.
+
+## Sponsor profile API authorization and denial handling
+
+Sponsor profile endpoints use CRM session authentication and active CRM role
+admission. CRM Admin and Manager may manage profiles; CRM Viewer is read-only
+and receives privacy-safe projections. Archive and restoration are Admin-only.
+Sponsor authorization denials are recorded with the existing append-only audit
+service using safe operation and reason codes, hashed resource references and
+no request payload or restricted field values. Denial auditing is duplicate
+guarded and cannot convert a denied operation into an authorized one. Sponsor
+directory, detail, mutation, duplicate-review and activity responses enforce
+`Cache-Control: private, no-store`.
+
+Sponsorship arrangement and nested contribution/commitment endpoints use the
+same CRM-session admission boundary. Admins and Managers may perform
+commercial mutations with revision protection; Viewers receive only the
+non-confidential read projection. Financial amounts, agreement terms,
+estimated values and private notes are omitted for Viewers, and submitted
+restricted fields are rejected rather than silently accepted. Cross-arrangement
+child identifiers are parent-scoped. Arrangement denials use the same safe,
+duplicate-guarded audit pattern and all arrangement responses are private and
+non-cacheable.
+
+Arrangement directory search is role-projected: CRM Viewers cannot search or
+infer agreement summaries, private commercial notes or restricted fields;
+Admins and Managers retain authorized private-term search. Nested arrangement
+mutations distinguish new obligations from historical fulfilment. New child
+records are denied for archived Sponsors, naturally ended arrangements and
+terminated or cancelled arrangements. Existing obligations may receive
+authorized fulfilment-status updates after expiry or closure, with parent and
+child revision checks; ordinary historical rewriting remains restricted.
+### Sponsor media authorization
+
+Sponsor branding metadata and protected image access require an authenticated
+active CRM role. CRM Admin and CRM Manager capabilities are required for
+branding and agreement-document upload, replacement, metadata mutation and
+soft removal. CRM Viewers do not receive agreement-document metadata or
+binary access, and cannot mutate branding. Every media route rechecks the
+Sponsor or arrangement parent scope, lifecycle restrictions and current
+session capability; denial events use privacy-safe operation and reason codes.
+
+### Public Sponsor recognition
+
+Public recognition is a separate unauthenticated read surface, not a Sponsor
+directory or arbitrary Sponsor lookup. The API rechecks public Event or Series
+visibility, publication/lifecycle state, arrangement dates, explicit
+authorization, exclusions, suppression, Sponsor lifecycle and historical
+withdrawal before returning a row or logo. Public serializers never reuse CRM
+projections or disclose private commercial, representative, audit, revision,
+provenance or storage-key data.
+Historical descriptions and websites are current public-safe Sponsor fields by
+approved contract; historical display names, branding and ordering remain
+snapshot-derived and are never reconstructed from current Sponsor data.

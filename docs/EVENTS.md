@@ -1030,6 +1030,35 @@ recurrence recovery, and scheduled publication recovery. `venue_snapshot` is
 never client-writable; response projection remains capability-aware and legacy
 free-text records remain readable through compatibility readers.
 
+## Manual completion and Sponsor historical capture
+
+`POST /api/v1/events/{id}/complete/` is a manual, explicitly confirmed
+`EVENTS_EDIT` operation. It requires a justification and a timezone-aware end
+time (or uses the stored end time/current time when valid), rejects archived,
+cancelled, postponed and future Events, and returns an already completed Event
+without creating duplicate historical records. Completion stores actor and
+timestamp metadata and captures approved Sponsor recognition facts in the
+same transaction. Recognition uses the Event-local scheduled date and
+revalidates direct, Event Series and organization-wide arrangements,
+exclusions and suppression after deterministic Event → Sponsor → arrangement
+locking (Event Series first when present). No public recognition delivery is activated by this command.
+
+Inherited Sponsor relationships can be excluded or restored per Event through
+the authenticated staff endpoints documented in `docs/SPONSOR_MANAGEMENT.md`.
+Recognition suppression uses the same scoped relationship and does not remove
+the underlying arrangement. Both operations require a current revision and
+justification; direct and organization-wide arrangements remain independently
+applicable.
+
+Event and Event Series upload writes use pending markers, rollback
+compensation, post-commit marker cleanup and reference-safe orphan recovery.
+Production PostgreSQL upload and recovery operations coordinate on a stable
+per-object transaction advisory lock before checking references or deleting
+objects; this prevents recovery from racing a transaction that can still
+commit a valid reference. This does not make external storage atomic with the
+database: provider failures and crash-window orphan markers remain operational
+recovery cases.
+
 ## Postponement and rescheduling
 
 `POST /api/v1/events/{id}/postpone/` is an authenticated `EVENTS_CANCEL`

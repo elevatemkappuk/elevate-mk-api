@@ -1,4 +1,5 @@
 import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import serializers
 
@@ -96,6 +97,39 @@ class EventSeriesFutureUpdateSerializer(serializers.Serializer):
         return value
 
 
+class EventSeriesRecurrencePreviewSerializer(serializers.Serializer):
+    """Validated, non-persistent recurrence configuration for pre-creation preview."""
+
+    timezone = serializers.CharField(max_length=64)
+    first_start_at = serializers.DateTimeField()
+    default_duration_minutes = serializers.IntegerField(min_value=1, max_value=1440)
+    frequency = serializers.ChoiceField(choices=["WEEKLY", "MONTHLY", "ANNUALLY"])
+    interval = serializers.IntegerField(min_value=1, max_value=52, default=1)
+    generation_mode = serializers.ChoiceField(choices=["FINITE", "ROLLING"])
+    generation_until = serializers.DateTimeField(required=False, allow_null=True)
+    rolling_horizon_days = serializers.IntegerField(min_value=1, max_value=366, default=180)
+
+    def validate_timezone(self, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, TypeError):
+            raise serializers.ValidationError("Enter a valid IANA timezone.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["first_start_at"].tzinfo is None:
+            raise serializers.ValidationError({"first_start_at": "The first occurrence must include a timezone."})
+        if attrs["generation_mode"] == "FINITE":
+            boundary = attrs.get("generation_until")
+            if boundary is None:
+                raise serializers.ValidationError({"generation_until": "Finite series require an end boundary."})
+            if boundary < attrs["first_start_at"]:
+                raise serializers.ValidationError({"generation_until": "The finite end boundary must not precede the first occurrence."})
+        else:
+            attrs["generation_until"] = None
+        return attrs
+
+
 class EventSeriesExcludedOccurrenceSerializer(serializers.Serializer):
     occurrence_key = serializers.CharField(max_length=160, allow_blank=False)
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
@@ -138,6 +172,7 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
     location_details = serializers.JSONField(required=False, allow_null=True)
     venue_space = serializers.PrimaryKeyRelatedField(queryset=VenueSpace.objects.all(), required=False, allow_null=True)
     tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
+    deletion_eligible = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -146,17 +181,21 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
             "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
-            "publication_status", "first_published_at", "publication_at", "is_archived",
-            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "created_at", "updated_at",
+            "publication_status", "first_published_at", "publication_at", "is_archived", "completed_at", "completed_by",
+            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "deletion_eligible", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
             "venue_snapshot", "status", "publication_status", "first_published_at", "publication_at",
-            "is_archived", "cancelled_at", "cancellation_reason", "created_at", "updated_at",
+            "is_archived", "cancelled_at", "cancellation_reason", "completed_at", "completed_by", "created_at", "updated_at",
         ]
 
     def validate_description_html(self, value):
         return sanitize_description_html(value)
+
+    def get_deletion_eligible(self, instance):
+        from events.services import event_deletion_eligibility
+        return event_deletion_eligibility(instance)["eligible"]
 
     def get_location_source(self, instance):
         if instance.location_source:
@@ -352,6 +391,17 @@ class EventRescheduleSerializer(serializers.Serializer):
         if attrs.get("end_at") is not None and attrs["end_at"] <= attrs["start_at"]:
             raise serializers.ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         return attrs
+
+
+class EventCompletionSerializer(serializers.Serializer):
+    confirm_completion = serializers.BooleanField()
+    justification = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)
+    actual_end_at = serializers.DateTimeField(required=False, allow_null=True)
+
+    def validate_actual_end_at(self, value):
+        if value is not None and value.tzinfo is None:
+            raise serializers.ValidationError("A timezone-aware datetime is required.")
+        return value
 
 
 class EventMediaCreateSerializer(serializers.Serializer):
