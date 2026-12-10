@@ -3,7 +3,7 @@ from django.http import Http404
 from rest_framework.permissions import BasePermission
 
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
-from rest_framework.authentication import SessionAuthentication
+from accounts.authentication import CrmSessionAuthentication
 
 
 class ApiDocumentationAccessPermission(BasePermission):
@@ -29,7 +29,7 @@ class ApiDocumentationAccessPermission(BasePermission):
 
 
 class ProtectedDocumentationMixin:
-    authentication_classes = (SessionAuthentication,)
+    authentication_classes = (CrmSessionAuthentication,)
     permission_classes = (ApiDocumentationAccessPermission,)
 
 

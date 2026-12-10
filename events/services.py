@@ -3,6 +3,7 @@ import calendar
 import hashlib
 import json
 import uuid
+import warnings
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from html import escape
@@ -17,13 +18,15 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.text import slugify
+from PIL import Image
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
+from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -370,6 +373,13 @@ def create_event(*, actor, request=None, **values):
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    if {"start_at", "end_at", "timezone"}.intersection(values):
+        require_event_agenda_writable(event)
+        validate_event_schedule_for_agenda(
+            event,
+            start_at=values.get("start_at", event.start_at),
+            end_at=values.get("end_at", event.end_at),
+        )
     if event.status == Event.Status.POSTPONED and {"start_at", "end_at", "timezone"}.intersection(values):
         raise ValidationError({"event": "Postponed events must be rescheduled through the reschedule workflow."})
     tags = values.pop("tags", None)
@@ -874,10 +884,13 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
     if not include_customized:
         events = events.filter(is_customized_occurrence=False)
     for event in events:
+        if "default_duration_minutes" in normalized:
+            require_event_agenda_writable(event)
         for key, value in event_values.items():
             setattr(event, key, value)
         if "default_duration_minutes" in normalized:
             event.end_at = event.start_at + timedelta(minutes=normalized["default_duration_minutes"])
+        validate_event_schedule_for_agenda(event, start_at=event.start_at, end_at=event.end_at)
         event.updated_by = actor
         event.full_clean()
         event.save()
@@ -982,8 +995,9 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
 
 
 @transaction.atomic
-def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason=""):
+def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason="", agenda_mode="REJECT_INVALID", expected_event_schedule=None, expected_agenda_revision=None):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    require_event_agenda_writable(event)
     reason = reason.strip()
     if event.status != Event.Status.POSTPONED:
         raise ValidationError({"event": "Only postponed events can be rescheduled."})
@@ -1009,6 +1023,30 @@ def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None,
         raise ValidationError({"venue": "Only active venues may be assigned."})
     if space and not space.is_active:
         raise ValidationError({"venue_space": "Only active venue spaces may be assigned."})
+    agenda = EventAgenda.objects.select_for_update().filter(event_id=event.pk).first()
+    if expected_event_schedule is not None:
+        reviewed_schedule = {
+            "start_at": event.start_at.isoformat(),
+            "end_at": event.end_at.isoformat() if event.end_at else None,
+            "timezone": event.timezone,
+        }
+        if expected_event_schedule != reviewed_schedule:
+            raise ValidationError({"conflict": "The Event schedule changed; refresh and retry."})
+    if agenda_mode == "SHIFT_AGENDA":
+        apply_coordinated_reschedule_locked(
+            event=event,
+            start_at=start_at,
+            end_at=end_at,
+            timezone_name=timezone_name,
+            agenda=agenda,
+            expected_agenda_revision=expected_agenda_revision,
+            actor=actor,
+            reason=reason,
+        )
+    elif agenda_mode == "REJECT_INVALID":
+        validate_event_schedule_for_agenda(event, start_at=start_at, end_at=end_at)
+    else:
+        raise ValidationError({"agenda_mode": "Unsupported agenda rescheduling mode."})
     old_schedule = {"start_at": _audit_value(event.start_at), "end_at": _audit_value(event.end_at), "timezone": event.timezone}
     event.start_at = start_at
     event.end_at = end_at
@@ -1351,7 +1389,7 @@ def event_deletion_eligibility(event):
 
 
 @transaction.atomic
-def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason=""):
+def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason="", expected_agenda_revision=None, expected_agenda_publication_status=None, expected_agenda_item_count=None):
     if confirmation_text != "DELETE EVENT":
         raise ValidationError({"confirmation_text": "Explicit confirmation is required."})
     if administrative_override:
@@ -1361,6 +1399,19 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     event = Event.objects.select_for_update().get(pk=event.pk)
+    agenda = EventAgenda.objects.select_for_update().filter(event_id=event.pk).first()
+    if expected_agenda_revision is not None or expected_agenda_publication_status is not None or expected_agenda_item_count is not None:
+        if agenda is None:
+            if any(value is not None for value in (expected_agenda_revision, expected_agenda_publication_status, expected_agenda_item_count)):
+                raise ValidationError({"agenda": "The reviewed agenda state is stale; refresh and retry."})
+        else:
+            actual_count = agenda.items.count()
+            if (
+                expected_agenda_revision != agenda.revision
+                or expected_agenda_publication_status != agenda.publication_status
+                or expected_agenda_item_count != actual_count
+            ):
+                raise ValidationError({"agenda": "The reviewed agenda state is stale; refresh and retry."})
     eligibility = event_deletion_eligibility(event)
     if not eligibility["eligible"] and (not administrative_override or "sponsorship arrangement" in eligibility["reason"]):
         raise ValidationError({"event": eligibility["reason"]})
@@ -1405,6 +1456,7 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override:
         metadata.update({"administrative_override": True, "override_reason": reason.strip()})
     record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventDeletion", entity_id=str(evidence.event_public_id), metadata=metadata)
+    cleanup_event_agenda_locked(event=event, actor=actor)
     event.delete()
     for storage_key in storage_keys:
         transaction.on_commit(lambda key=storage_key: default_storage.delete(key))
@@ -1420,20 +1472,79 @@ def validate_external_video(*, provider, video_id):
 
 def validate_media_upload(*, uploaded_file, media_kind):
     allowed = {"image/jpeg", "image/png", "image/webp", "video/mp4", "application/pdf"}
-    if uploaded_file.content_type not in allowed:
+    verified_mime = _verified_media_mime(uploaded_file)
+    if verified_mime not in allowed:
         raise ValidationError({"file": "Unsupported media type."})
-    if media_kind == EventMedia.Kind.IMAGE and not uploaded_file.content_type.startswith("image/"):
+    if media_kind == EventMedia.Kind.IMAGE and not verified_mime.startswith("image/"):
         raise ValidationError({"media_kind": "Image media requires an image upload."})
-    if media_kind == EventMedia.Kind.VIDEO and uploaded_file.content_type != "video/mp4":
+    if media_kind == EventMedia.Kind.VIDEO and verified_mime != "video/mp4":
         raise ValidationError({"media_kind": "Video media requires an MP4 upload."})
-    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != PDF_MIME:
+    if media_kind == EventMedia.Kind.DOCUMENT and verified_mime != PDF_MIME:
         raise ValidationError({"media_kind": "Resource media requires a PDF upload."})
     if media_kind == EventMedia.Kind.DOCUMENT:
-        validate_pdf_upload(uploaded_file, max_bytes=PDF_MAX_BYTES, label="resource PDF")
-        return
-    limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
+        return verified_mime
+    limit = 10 * 1024 * 1024 if verified_mime.startswith("image/") else 100 * 1024 * 1024
     if uploaded_file.size > limit:
         raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
+    return verified_mime
+
+
+def _verified_media_mime(uploaded_file):
+    """Derive the accepted media type from file framing, not multipart metadata."""
+    try:
+        original_position = uploaded_file.tell()
+        uploaded_file.seek(0)
+        header = uploaded_file.read(32)
+    except (AttributeError, OSError) as exc:
+        raise ValidationError({"file": "The uploaded media could not be read safely."}) from exc
+    try:
+        if header.startswith(b"%PDF-"):
+            validate_pdf_upload(uploaded_file, max_bytes=PDF_MAX_BYTES, label="resource PDF")
+            return PDF_MIME
+        if header.startswith(b"\xff\xd8\xff"):
+            _verify_image_structure(uploaded_file, "image/jpeg")
+            return "image/jpeg"
+        if header.startswith(b"\x89PNG\r\n\x1a\n"):
+            _verify_image_structure(uploaded_file, "image/png")
+            return "image/png"
+        if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+            _verify_image_structure(uploaded_file, "image/webp")
+            return "image/webp"
+        if len(header) >= 16 and header[4:8] == b"ftyp":
+            return "video/mp4"
+        return ""
+    finally:
+        try:
+            uploaded_file.seek(original_position)
+        except (AttributeError, OSError):
+            pass
+
+
+def _verify_image_structure(uploaded_file, expected_mime):
+    """Parse images before storage and enforce safe dimensions and pixel counts."""
+    try:
+        uploaded_file.seek(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            image = Image.open(uploaded_file)
+            image.verify()
+        uploaded_file.seek(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            image = Image.open(uploaded_file)
+            image.load()
+            actual_format = image.format
+            width, height = image.size
+        format_mime = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}.get(actual_format)
+        if format_mime != expected_mime or width <= 0 or height <= 0 or width > 8000 or height > 8000 or width * height > 40_000_000:
+            raise ValueError("image constraints exceeded")
+    except Exception as exc:
+        raise ValidationError({"file": "The uploaded image is malformed or exceeds the safe image limits."}) from exc
+    finally:
+        try:
+            uploaded_file.seek(0)
+        except (AttributeError, OSError):
+            pass
 
 
 def _media_audit_snapshot(media):
@@ -1478,6 +1589,15 @@ def _record_media_audit(*, media, actor, operation, changes=None, previous_media
     )
 
 
+def _require_media_revision(media, expected_revision):
+    try:
+        expected = int(expected_revision)
+    except (TypeError, ValueError):
+        raise ValidationError({"expected_revision": "A valid current media revision is required."})
+    if expected != media.revision:
+        raise ValidationError({"expected_revision": "The media item has changed. Refresh it and try again."})
+
+
 @transaction.atomic
 def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose, media_kind, title="", caption="", alt_text="", access_mode=EventMedia.AccessMode.STAFF_ONLY, provider="", video_id=""):
     if bool(event) == bool(series):
@@ -1492,7 +1612,7 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
     if purpose == EventMedia.Purpose.COVER:
         previous_cover = owner_media.select_for_update().filter(purpose=purpose, is_active=True).first()
     if uploaded_file:
-        validate_media_upload(uploaded_file=uploaded_file, media_kind=media_kind)
+        verified_mime = validate_media_upload(uploaded_file=uploaded_file, media_kind=media_kind)
         filename = PurePosixPath((uploaded_file.name or "upload").replace("\\", "/")).name or "upload"
         try:
             original_position = uploaded_file.tell()
@@ -1512,7 +1632,7 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
                 pass
         source_type = EventMedia.SourceType.UPLOAD
         external_provider = external_video_id = ""
-        mime_type = uploaded_file.content_type
+        mime_type = verified_mime
     else:
         external_provider, external_video_id = validate_external_video(provider=provider, video_id=video_id)
         key = ""
@@ -1520,7 +1640,8 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         mime_type = ""
     if previous_cover is not None:
         previous_cover.is_active = False
-        previous_cover.save(update_fields=["is_active", "updated_at"])
+        previous_cover.revision += 1
+        previous_cover.save(update_fields=["is_active", "revision", "updated_at"])
     last_order = owner_media.filter(purpose=purpose, is_active=True).order_by("-display_order", "-id").values_list("display_order", flat=True).first()
     media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor, display_order=(last_order + 1 if last_order is not None else 0))
     try:
@@ -1544,8 +1665,13 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
 
 
 @transaction.atomic
-def update_media(*, media, actor, **values):
+def update_media(*, media, actor, expected_revision, **values):
     requested_order = values.pop("display_order", None)
+    owner_model = Event if media.event_id else EventSeries
+    owner_id = media.event_id or media.series_id
+    owner_model.objects.select_for_update().get(pk=owner_id)
+    media = EventMedia.objects.select_for_update().get(pk=media.pk)
+    _require_media_revision(media, expected_revision)
     previous_cover = None
     if values.get("is_active") is True and not media.is_active and media.source_type == EventMedia.SourceType.UPLOAD and not default_storage.exists(media.storage_object_key):
         raise ValidationError({"is_active": "Removed uploaded media is no longer available for restoration."})
@@ -1554,7 +1680,8 @@ def update_media(*, media, actor, **values):
         previous_cover = owner_media.select_for_update().filter(purpose=EventMedia.Purpose.COVER, is_active=True).exclude(pk=media.pk).first()
         if previous_cover is not None:
             previous_cover.is_active = False
-            previous_cover.save(update_fields=["is_active", "updated_at"])
+            previous_cover.revision += 1
+            previous_cover.save(update_fields=["is_active", "revision", "updated_at"])
     previous_values = {field: getattr(media, field) for field in ("title", "caption", "alt_text", "access_mode", "is_active")}
     for field in ("title", "caption", "alt_text", "access_mode", "is_active"):
         if field in values:
@@ -1572,6 +1699,7 @@ def update_media(*, media, actor, **values):
         changes["cover"] = {"from": _media_audit_snapshot(previous_cover), "to": _media_audit_snapshot(media)}
     if changes:
         media.full_clean()
+        media.revision += 1
         media.save()
     if requested_order is not None:
         media, order_delta = _reorder_media(media=media, display_order=requested_order)
@@ -1637,20 +1765,27 @@ def _reorder_media(*, media, display_order):
         if previous_position == position:
             continue
         sibling.display_order = position
-        sibling.save(update_fields=["display_order", "updated_at"])
+        sibling.revision += 1
+        sibling.save(update_fields=["display_order", "revision", "updated_at"])
     return moved, {"from": original_position, "to": moved.display_order}
 
 
 @transaction.atomic
-def remove_media(*, media, actor):
+def remove_media(*, media, actor, expected_revision):
+    owner_model = Event if media.event_id else EventSeries
+    owner_id = media.event_id or media.series_id
+    owner_model.objects.select_for_update().get(pk=owner_id)
+    media = EventMedia.objects.select_for_update().get(pk=media.pk)
+    _require_media_revision(media, expected_revision)
     if not media.is_active:
         return media
     storage_key = media.storage_object_key
     media.is_active = False
-    media.save(update_fields=["is_active", "updated_at"])
+    media.revision += 1
+    media.save(update_fields=["is_active", "revision", "updated_at"])
     _record_media_audit(media=media, actor=actor, operation="removed", changes={"is_active": {"from": True, "to": False}})
     if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
-        default_storage.delete(storage_key)
+        transaction.on_commit(lambda key=storage_key: default_storage.delete(key))
     return media
 
 

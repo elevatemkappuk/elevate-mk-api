@@ -173,6 +173,7 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
     venue_space = serializers.PrimaryKeyRelatedField(queryset=VenueSpace.objects.all(), required=False, allow_null=True)
     tag_names = serializers.SlugRelatedField(source="tags", many=True, read_only=True, slug_field="name")
     deletion_eligible = serializers.SerializerMethodField()
+    agenda_deletion_consequences = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -182,7 +183,7 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
             "publication_status", "first_published_at", "publication_at", "is_archived", "completed_at", "completed_by",
-            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "deletion_eligible", "created_at", "updated_at",
+            "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "deletion_eligible", "agenda_deletion_consequences", "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "public_id", "series", "series_occurrence_key", "is_customized_occurrence",
@@ -196,6 +197,18 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
     def get_deletion_eligible(self, instance):
         from events.services import event_deletion_eligibility
         return event_deletion_eligibility(instance)["eligible"]
+
+    def get_agenda_deletion_consequences(self, instance):
+        agenda = getattr(instance, "agenda", None)
+        if agenda is None:
+            return None
+        return {
+            "agenda_id": agenda.pk,
+            "publication_status": agenda.publication_status,
+            "revision": agenda.revision,
+            "item_count": agenda.items.count(),
+            "will_be_removed": True,
+        }
 
     def get_location_source(self, instance):
         if instance.location_source:
@@ -362,9 +375,10 @@ class EventActivityEntrySerializer(serializers.Serializer):
 
 
 class EventMediaSerializer(serializers.ModelSerializer):
+    revision = serializers.IntegerField(read_only=True)
     class Meta:
         model = EventMedia
-        fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "external_provider", "external_video_id", "original_filename", "mime_type", "file_size", "title", "caption", "alt_text", "duration_seconds", "width", "height", "display_order", "access_mode", "is_active", "created_at", "updated_at"]
+        fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "external_provider", "external_video_id", "original_filename", "mime_type", "file_size", "title", "caption", "alt_text", "duration_seconds", "width", "height", "display_order", "revision", "access_mode", "is_active", "created_at", "updated_at"]
         read_only_fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "original_filename", "mime_type", "file_size", "created_at", "updated_at"]
 
 
@@ -382,8 +396,11 @@ class EventPublicationScheduleRequestSerializer(serializers.Serializer):
 class EventRescheduleSerializer(serializers.Serializer):
     start_at = serializers.DateTimeField()
     end_at = serializers.DateTimeField(required=False, allow_null=True)
-    timezone = serializers.CharField(max_length=64, required=False, allow_blank=False, trim_whitespace=True)
+    timezone = serializers.CharField(source="timezone_name", max_length=64, required=False, allow_blank=False, trim_whitespace=True)
     reason = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)
+    agenda_mode = serializers.ChoiceField(choices=("REJECT_INVALID", "SHIFT_AGENDA"), default="REJECT_INVALID")
+    expected_event_schedule = serializers.DictField(required=False)
+    expected_agenda_revision = serializers.IntegerField(min_value=1, required=False)
 
     def validate(self, attrs):
         if attrs["start_at"].tzinfo is None or (attrs.get("end_at") is not None and attrs["end_at"].tzinfo is None):
@@ -424,12 +441,17 @@ class EventMediaCreateSerializer(serializers.Serializer):
 
 
 class EventMediaUpdateSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
     caption = serializers.CharField(required=False, allow_blank=True)
     alt_text = serializers.CharField(max_length=255, required=False, allow_blank=True)
     access_mode = serializers.ChoiceField(choices=EventMedia.AccessMode.choices, required=False)
     display_order = serializers.IntegerField(min_value=0, required=False)
     is_active = serializers.BooleanField(required=False)
+
+
+class EventMediaRemovalSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
 
 
 class VenuePhotoSerializer(serializers.Serializer):

@@ -15,6 +15,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.test import RequestFactory
 from django.utils import timezone
 from pypdf import PdfWriter
+from PIL import Image
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
@@ -32,6 +33,14 @@ from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIEL
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
 from sponsors.models import ArrangementScope, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
+
+
+def valid_png_bytes():
+    stream = BytesIO()
+    image = Image.new("RGB", (128, 128))
+    image.putdata([((index * 37) % 256, (index * 71) % 256, (index * 113) % 256) for index in range(128 * 128)])
+    image.save(stream, format="PNG")
+    return stream.getvalue()
 
 
 def pdf_bytes():
@@ -1459,7 +1468,7 @@ class EventAuthorizationEndpointTests(TestCase):
             "source_type": "UPLOAD", "external_provider": "", "external_video_id": "",
             "title": "Admin media", "caption": "", "alt_text": "", "access_mode": "STAFF_ONLY",
             "display_order": "0",
-        }, files={"upload": SimpleUploadedFile("admin.png", b"image", content_type="image/png")})
+        }, files={"upload": SimpleUploadedFile("admin.png", valid_png_bytes(), content_type="image/png")})
         self.assertTrue(form.is_valid(), form.errors)
         obj = form.save(commit=False)
         request = RequestFactory().post("/admin/events/eventmedia/add/")
@@ -1501,7 +1510,7 @@ class EventAuthorizationEndpointTests(TestCase):
 
     def test_manager_can_upload_and_retrieve_media(self):
         client = self._client(self.manager)
-        upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
+        upload = SimpleUploadedFile("cover.png", valid_png_bytes(), content_type="image/png")
         received_types = []
         def save_in_memory_upload(key, uploaded_file):
             if hasattr(uploaded_file, "content_type"):
@@ -1546,7 +1555,7 @@ class EventAuthorizationEndpointTests(TestCase):
         video = ftyp + struct.pack(">I4s", video_size - len(ftyp), b"free") + bytes(video_size - len(ftyp) - 8)
         uploads = [
             (f"/api/v1/events/{self.event.pk}/media/", "video.mp4", video, "video/mp4", "GALLERY", "VIDEO"),
-            (f"/api/v1/events/{self.event.pk}/media/", "gallery.png", b"i" * 2048, "image/png", "GALLERY", "IMAGE"),
+            (f"/api/v1/events/{self.event.pk}/media/", "gallery.png", valid_png_bytes(), "image/png", "GALLERY", "IMAGE"),
             (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", pdf_bytes(), "application/pdf", "RESOURCE", "DOCUMENT"),
         ]
         with patch("events.services.default_storage.save", side_effect=stream_to_storage):
@@ -1592,8 +1601,8 @@ class EventAuthorizationEndpointTests(TestCase):
                 format="multipart",
             )
         self.assertEqual(response.status_code, 400)
-        self.assertIn("purpose", response.data)
-        delete.assert_any_call("events/test/invalid-cover.mp4")
+        self.assertIn("file", response.data)
+        delete.assert_not_called()
         self.assertFalse(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.COVER).exists())
 
     def test_unsupported_upload_type_is_a_controlled_validation_error(self):
@@ -1612,8 +1621,24 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertIn("file", response.data)
         save.assert_not_called()
 
+    def test_media_upload_rejects_client_mime_spoofing(self):
+        client = self._client(self.manager)
+        with patch("events.services.default_storage.save") as save:
+            response = client.post(
+                f"/api/v1/events/{self.event.pk}/media/",
+                {
+                    "file": SimpleUploadedFile("spoofed.png", b"not-a-png", content_type="image/png"),
+                    "purpose": "GALLERY",
+                    "media_kind": "IMAGE",
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        save.assert_not_called()
+
     def test_storage_receives_full_file_from_start_and_service_restores_original_pointer(self):
-        upload = SimpleUploadedFile("pointer.png", b"abcdefghij", content_type="image/png")
+        upload = SimpleUploadedFile("pointer.png", valid_png_bytes(), content_type="image/png")
         upload.seek(4)
         streamed = []
 
@@ -1629,11 +1654,11 @@ class EventAuthorizationEndpointTests(TestCase):
                 purpose=EventMedia.Purpose.GALLERY,
                 media_kind=EventMedia.Kind.IMAGE,
             )
-        self.assertEqual(streamed[-1], b"abcdefghij")
+        self.assertEqual(streamed[-1], valid_png_bytes())
         self.assertEqual(upload.tell(), 4)
 
     def test_audit_failure_rolls_back_media_and_cleans_uploaded_object(self):
-        upload = SimpleUploadedFile("audit.png", b"image", content_type="image/png")
+        upload = SimpleUploadedFile("audit.png", valid_png_bytes(), content_type="image/png")
         with patch("events.services.default_storage.save", return_value="events/test/audit.png"), patch(
             "events.services.default_storage.delete"
         ) as delete, patch("events.services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
@@ -1658,7 +1683,7 @@ class EventAuthorizationEndpointTests(TestCase):
 
         response = client.patch(
             f"/api/v1/events/{self.event.pk}/media/{gallery[2].pk}/",
-            {"display_order": 0},
+            {"expected_revision": gallery[2].revision, "display_order": 0},
             format="json",
         )
 
@@ -1673,6 +1698,27 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(audit.get().metadata["operation"], "reordered")
         self.assertEqual(audit.get().changes["display_order"], {"from": 2, "to": 0})
 
+    def test_media_mutations_require_current_revision_and_reject_stale_writes(self):
+        media = EventMedia.objects.create(
+            event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD, storage_object_key="private/revision.png", title="Initial",
+        )
+        client = self._client(self.manager)
+        first = client.patch(
+            f"/api/v1/events/{self.event.pk}/media/{media.pk}/",
+            {"expected_revision": media.revision, "title": "Authoritative"}, format="json",
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data["revision"], media.revision + 1)
+        stale = client.patch(
+            f"/api/v1/events/{self.event.pk}/media/{media.pk}/",
+            {"expected_revision": media.revision, "title": "Stale"}, format="json",
+        )
+        self.assertEqual(stale.status_code, 409)
+        media.refresh_from_db()
+        self.assertEqual(media.title, "Authoritative")
+        self.assertEqual(media.revision, 2)
+
     def test_media_audits_snapshot_identity_and_skip_noop_metadata_updates(self):
         media = EventMedia.objects.create(
             event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE,
@@ -1680,9 +1726,9 @@ class EventAuthorizationEndpointTests(TestCase):
             title="Original title", original_filename="photo.png", access_mode=EventMedia.AccessMode.STAFF_ONLY,
         )
         before = AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk)).count()
-        update_media(media=media, actor=None, title="Original title", access_mode=EventMedia.AccessMode.STAFF_ONLY)
+        update_media(media=media, actor=None, expected_revision=media.revision, title="Original title", access_mode=EventMedia.AccessMode.STAFF_ONLY)
         self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk)).count(), before)
-        updated = update_media(media=media, actor=None, title="Updated title", access_mode=EventMedia.AccessMode.PUBLIC)
+        updated = update_media(media=media, actor=None, expected_revision=media.revision, title="Updated title", access_mode=EventMedia.AccessMode.PUBLIC)
         audit = AuditEvent.objects.get(entity_type="EventMedia", entity_id=str(media.pk))
         self.assertEqual(audit.metadata["operation"], "details_updated")
         self.assertEqual(audit.metadata["owner_type"], "event")
@@ -1695,9 +1741,9 @@ class EventAuthorizationEndpointTests(TestCase):
 
     def test_cover_replacement_is_one_audited_logical_operation(self):
         with patch("events.services.default_storage.save", side_effect=["events/old-cover.png.pending", "events/old-cover.png", "events/new-cover.png.pending", "events/new-cover.png"]):
-            old = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("old.png", b"old", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
+            old = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("old.png", valid_png_bytes(), content_type="image/png"), purpose="COVER", media_kind="IMAGE")
             old_audit_count = AuditEvent.objects.filter(entity_type="EventMedia").count()
-            new = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("new.png", b"new", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
+            new = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("new.png", valid_png_bytes(), content_type="image/png"), purpose="COVER", media_kind="IMAGE")
         old.refresh_from_db()
         records = list(AuditEvent.objects.filter(entity_type="EventMedia").order_by("id"))
         self.assertFalse(old.is_active)
@@ -1708,10 +1754,12 @@ class EventAuthorizationEndpointTests(TestCase):
 
     def test_repeated_media_removal_does_not_create_duplicate_activity(self):
         media = EventMedia.objects.create(event=self.event, purpose="GALLERY", media_kind="IMAGE", source_type="UPLOAD", storage_object_key="events/remove.png", original_filename="remove.png")
-        with patch("events.services.default_storage.delete"):
+        with patch("events.services.default_storage.delete") as delete:
             from events.services import remove_media
-            remove_media(media=media, actor=None)
-            remove_media(media=media, actor=None)
+            with self.captureOnCommitCallbacks(execute=True):
+                removed = remove_media(media=media, actor=None, expected_revision=media.revision)
+            remove_media(media=removed, actor=None, expected_revision=removed.revision)
+            delete.assert_called_once_with("events/remove.png")
         self.assertEqual(AuditEvent.objects.filter(entity_type="EventMedia", entity_id=str(media.pk), metadata__operation="removed").count(), 1)
 
     def test_series_gallery_reorder_uses_the_same_atomic_position_contract(self):
@@ -1727,7 +1775,7 @@ class EventAuthorizationEndpointTests(TestCase):
         ]
         response = self._client(self.manager).patch(
             f"/api/v1/event-series/{series.pk}/media/{gallery[0].pk}/",
-            {"display_order": 2},
+            {"expected_revision": gallery[0].revision, "display_order": 2},
             format="json",
         )
         self.assertEqual(response.status_code, 200)
@@ -1738,11 +1786,11 @@ class EventAuthorizationEndpointTests(TestCase):
     def test_gallery_reorder_rejects_out_of_range_position_and_requires_media_capability(self):
         media = EventMedia.objects.create(event=self.event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.IMAGE, source_type=EventMedia.SourceType.UPLOAD, storage_object_key="events/gallery.png")
         manager = self._client(self.manager)
-        self.assertEqual(manager.patch(f"/api/v1/events/{self.event.pk}/media/{media.pk}/", {"display_order": 1}, format="json").status_code, 400)
+        self.assertEqual(manager.patch(f"/api/v1/events/{self.event.pk}/media/{media.pk}/", {"expected_revision": media.revision, "display_order": 1}, format="json").status_code, 400)
         self.assertEqual(self._client(self.viewer).patch(f"/api/v1/events/{self.event.pk}/media/{media.pk}/", {"display_order": 0}, format="json").status_code, 403)
 
         other_event = Event.objects.create(name="Different owner", start_at=timezone.now(), timezone="Europe/London")
-        response = manager.patch(f"/api/v1/events/{other_event.pk}/media/{media.pk}/", {"display_order": 0}, format="json")
+        response = manager.patch(f"/api/v1/events/{other_event.pk}/media/{media.pk}/", {"expected_revision": media.revision, "display_order": 0}, format="json")
         self.assertEqual(response.status_code, 404)
         media.refresh_from_db()
         self.assertEqual(media.display_order, 0)
@@ -1754,7 +1802,7 @@ class EventAuthorizationEndpointTests(TestCase):
         ]
         with patch("events.services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
             with self.assertRaises(RuntimeError):
-                update_media(media=gallery[2], actor=self.manager, display_order=0)
+                update_media(media=gallery[2], actor=self.manager, expected_revision=gallery[2].revision, display_order=0)
         self.assertEqual(list(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.GALLERY).values_list("display_order", flat=True)), [0, 0, 0])
 
     def test_authorized_preview_streams_owned_media_without_exposing_storage_key(self):
@@ -1827,7 +1875,7 @@ class EventAuthorizationEndpointTests(TestCase):
             capability=CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_MEDIA_MANAGE),
             restricted_by=self.admin,
         )
-        upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
+        upload = SimpleUploadedFile("cover.png", valid_png_bytes(), content_type="image/png")
         response = self._client(self.manager).post(
             f"/api/v1/events/{self.event.pk}/media/",
             {"file": upload, "purpose": "GALLERY", "media_kind": "IMAGE", "title": "Blocked"},

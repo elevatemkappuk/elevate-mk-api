@@ -57,11 +57,11 @@ security advisories must be reviewed during dependency maintenance.
 
 The Sponsor branding and agreement-document workflows additionally use
 pending markers and reference-safe compensation for database rollback and
-crash recovery. Event and Event Series media currently retain their existing
-best-effort deletion on database failure but do not yet use that Sponsor
-orphan-recovery mechanism. Extending storage compensation to those domains is
-a separately tracked hardening item and was not included in this targeted PDF
-remediation.
+crash recovery. Event and Event Series EventMedia removal now defers storage
+deletion until the database transaction commits, preventing a rolled-back
+mutation from deleting the still-referenced object. This is not cross-system
+atomicity or orphan recovery; provider cleanup and real-S3 behaviour remain
+release verification requirements.
 
 An already issued signed URL remains usable until its expiry; revoking CRM capability cannot recall bytes already delivered to a browser. No storage keys, credentials, signed URLs, or protected payloads may be logged or persisted.
 

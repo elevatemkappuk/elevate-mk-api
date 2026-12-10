@@ -278,6 +278,19 @@ The following is the current route inventory under `/api/v1/`. Authentication la
 
 ### Events V1
 
+#### Event Agenda endpoints
+
+The Agenda surface is available at `/api/v1/events/{id}/agenda/` for `GET`,
+`/agenda/items/` for `POST`, `/agenda/items/{item_id}/` for `PATCH`,
+`/agenda/items/{item_id}/remove/` for deletion, `/agenda/publish/` and
+`/agenda/unpublish/` for publication changes, and
+`/reschedule/preview/` for the advisory schedule preview. Agenda reads require
+`EVENTS_READ`; Agenda writes require `EVENTS_EDIT`, and reschedule preview/apply
+also requires `EVENTS_CANCEL`. Archived Events remain readable but reject all
+Agenda-affecting writes until restored. Deterministic validation is `400`,
+stale revision/schedule conflicts are `409`, and capability failures are `403`.
+Agenda boundary errors retain structured nested `affected_item_ids` details.
+
 The Events API routes below are source-inspected in the current committed source
 at API `7d1c813`.
 They are CRM-session-only and capability-controlled; this inventory does not
@@ -296,7 +309,7 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
 | `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
-| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE`; body requires the current server-managed `expected_revision`, with stale mutations returning `409` |
 | `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the event |
 | `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE` and explicit confirmation |
@@ -343,13 +356,45 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Admin/Manager metadata; Admin/Manager revision-protected metadata/replacement/removal |
 | `GET` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` or `/preview/` | Admin/Manager session; active parent-scoped document only |
 
+#### Sponsor Management V1 current contract status
+
+The Sponsor Management contract is implemented across Sponsor/agreement,
+Event-scoped recognition and historical-recognition routes. The internal
+`SponsorshipArrangement` model and API response property names remain stable;
+the CRM uses “Sponsorship agreement” as the staff-facing business term.
+
+Event and Event Series contextual sponsorship projections are available at
+`GET /api/v1/events/{event_id}/sponsorships/` and
+`GET /api/v1/event-series/{event_series_id}/sponsorships/`. Event-specific
+recognition controls are exposed at:
+
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/suppression/`
+  and `/suppression/restore/` for source-specific public-recognition hiding.
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/exclusion/`
+  and `/exclusion/restore/` for inherited Event Series relationship exclusion.
+
+Historical recognition is available through the paginated directory and detail
+routes under `/api/v1/historical-sponsor-recognitions/`, with dedicated
+`/correct/`, `/retrospective/` and `/withdraw/` mutations. Event completion is
+an explicit manual command at `POST /api/v1/events/{id}/complete/`; it captures
+historical recognition using the validated Event-end cutoff and keeps that
+cutoff distinct from the completion recording timestamp.
+
+Recognition authorisation is separate from public visibility: arrangement
+authorisation, Event publication, source-specific hiding/exclusion, Sponsor
+lifecycle and historical withdrawal are evaluated independently. Organisation-
+wide agreements do not automatically become Event sponsorships. Protected
+branding and agreement-document access remains parent-scoped and active-only;
+historical recognition uses preserved historical evidence rather than current
+Sponsor branding.
+
 Viewer arrangement searches exclude private agreement terms and other
 restricted fields from predicates, counts, ordering and pagination. Existing
 contribution and commitment records remain available for authorized historical
 fulfilment-status management after arrangement expiry or closure; creation of
 new obligations and non-status historical rewriting are lifecycle restricted.
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
-| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE`; body requires the current server-managed `expected_revision`, with stale mutations returning `409` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event Series |
 | `GET` / `POST` | `/api/v1/event-categories/` | GET: `EVENTS_READ`; POST: `EVENTS_CATEGORY_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |
