@@ -343,6 +343,38 @@ baseline and working-tree review limitations.
 | `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Admin/Manager metadata; Admin/Manager revision-protected metadata/replacement/removal |
 | `GET` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` or `/preview/` | Admin/Manager session; active parent-scoped document only |
 
+#### Sponsor Management V1 current contract status
+
+The Sponsor Management contract is implemented across Sponsor/agreement,
+Event-scoped recognition and historical-recognition routes. The internal
+`SponsorshipArrangement` model and API response property names remain stable;
+the CRM uses “Sponsorship agreement” as the staff-facing business term.
+
+Event and Event Series contextual sponsorship projections are available at
+`GET /api/v1/events/{event_id}/sponsorships/` and
+`GET /api/v1/event-series/{event_series_id}/sponsorships/`. Event-specific
+recognition controls are exposed at:
+
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/suppression/`
+  and `/suppression/restore/` for source-specific public-recognition hiding.
+- `POST /api/v1/events/{event_id}/sponsorship-arrangements/{arrangement_id}/exclusion/`
+  and `/exclusion/restore/` for inherited Event Series relationship exclusion.
+
+Historical recognition is available through the paginated directory and detail
+routes under `/api/v1/historical-sponsor-recognitions/`, with dedicated
+`/correct/`, `/retrospective/` and `/withdraw/` mutations. Event completion is
+an explicit manual command at `POST /api/v1/events/{id}/complete/`; it captures
+historical recognition using the validated Event-end cutoff and keeps that
+cutoff distinct from the completion recording timestamp.
+
+Recognition authorisation is separate from public visibility: arrangement
+authorisation, Event publication, source-specific hiding/exclusion, Sponsor
+lifecycle and historical withdrawal are evaluated independently. Organisation-
+wide agreements do not automatically become Event sponsorships. Protected
+branding and agreement-document access remains parent-scoped and active-only;
+historical recognition uses preserved historical evidence rather than current
+Sponsor branding.
+
 Viewer arrangement searches exclude private agreement terms and other
 restricted fields from predicates, counts, ordering and pagination. Existing
 contribution and commitment records remain available for authorized historical

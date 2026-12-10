@@ -33,6 +33,67 @@ rather than renumbering historical migrations. Migration application and
 runtime export verification remain pending for final GDPR hardening.
 
 ## Current Domain Model
+
+## Sponsor Management V1 data model and integrity
+
+The `sponsors` app stores Sponsor identity, lifecycle, agreement, recognition,
+branding and fulfilment records. The following is the current source-defined
+model contract; it describes database structure and service-enforced rules
+separately where appropriate.
+
+- `Sponsor` is an independent individual or organisation identity. Archive and
+  restoration are lifecycle operations; historical agreements, obligations,
+  documents and recognition evidence are retained.
+- `SponsorBranding` stores protected branding references. At most one active
+  branding row is allowed per Sponsor; inactive rows remain available to
+  authorised historical workflows. Ordinary current-branding access filters
+  to active, correctly parent-scoped records and does not substitute current
+  branding for missing historical evidence.
+- `SponsorshipArrangement` belongs to one Sponsor and targets exactly one
+  Event, Event Series or organisation-wide scope. Its persisted workflow state
+  is Draft, Confirmed, Terminated or Cancelled; Scheduled, Active and Ended
+  are derived from dates and lifecycle state. A revision protects mutable
+  aggregate and child mutations.
+- `SponsorshipContribution`, `ElevateCommitment` and
+  `SponsorshipAgreementDocument` are arrangement-owned child records. Existing
+  financial obligations and documents remain historically addressable after
+  expiry or closure, subject to the service's authorization and fulfilment
+  rules.
+- `EventSponsorshipExclusion` records an Event-specific exclusion of an
+  inherited Event Series relationship. `EventRecognitionSuppression` records
+  source-specific public-recognition hiding without deleting the commercial
+  relationship. Neither operation turns an organisation-wide agreement into
+  an individual Event sponsorship.
+- `HistoricalEventSponsorRecognition` stores one historical Event/Sponsor
+  record, while `HistoricalEventSponsorshipSource` stores each independent
+  direct or inherited contributing agreement. `EventSponsorRecognitionSnapshot`
+  preserves the presentation facts needed for historical resolution, including
+  effective and recorded timestamps, Sponsor identity/branding references and
+  recognition ordering. Current Sponsor or agreement state is not used as a
+  substitute for unavailable historical evidence.
+
+Manual Event completion uses the stored scheduled end where available, or a
+validated actual end when no scheduled end exists, as the historical cutoff.
+`historical_cutoff_at` and `completed_at` are distinct persisted facts, and
+completion does not rewrite the original scheduled `end_at`. Historical
+capture and completion are transactional, revision-protected and idempotent;
+canonical locking protects concurrent recognition mutations.
+
+Renewal lineage is currently audit-backed rather than a new relational chain.
+The source agreement is preserved and a separate Draft is created with
+`renewed_from_arrangement_id` metadata, received amount reset to zero and
+Private recognition. Projections accept only verified direct links for the
+same Sponsor, expose bounded predecessor/successor summaries, and do not infer
+lineage from matching names, dates or amounts.
+
+Database constraints cover identity shape, exclusive agreement scope,
+non-negative monetary values, received-not-greater-than-agreed amounts,
+date ordering, active-branding uniqueness, active-suppression uniqueness and
+historical recognition/source uniqueness. Eligibility, authorization,
+historical cutoff resolution, privacy and transition rules remain deliberately
+service/model validation concerns. Current source and isolated PostgreSQL
+regression evidence support the implementation; operational database
+migration or production-record verification is not claimed here.
 The current Elevate-owned models are:
 
 - `people.Person`
