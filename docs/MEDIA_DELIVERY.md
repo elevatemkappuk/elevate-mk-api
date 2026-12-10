@@ -22,6 +22,8 @@ This is the cross-repository reference for protected media delivery. The API own
 | Uploaded Event/Event Series video | Native browser `<video>` playback through the existing protected preview route | Do not use JavaScript whole-file buffering for ordinary playback |
 | PDF.js documents | Protected binary retrieval through `/access/` followed by validated API-stream or signed-storage fetch | Signed-storage fetch omits credentials, rejects redirects, requires an exact HTTPS `MEDIA_STORAGE_ORIGINS` match, and caps access at 300 seconds |
 | Protected document download/open-in-new-tab | The same protected binary retrieval service | Fresh access is requested for each operation; object URLs are temporary and revoked after consumption |
+| Protected Sponsor branding | Authenticated API `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` or `/access/` | Sponsor parent authorization is rechecked by the API; storage keys and provider URLs are not exposed in metadata |
+| Protected Sponsor agreement documents | Authenticated API `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/preview/` or `/access/` | CRM Manager/Admin access is required; CRM Viewers receive no document metadata or binary access |
 | External YouTube/Vimeo | Existing provider integration, loaded only after an explicit user action | Provider privacy and access rules remain separate from Elevate MK authorization |
 
 JavaScript binary retrieval is an exception for consumers that need bytes, such as PDF.js and downloads. It is not the default for ordinary image display or video playback.
@@ -31,6 +33,35 @@ JavaScript binary retrieval is an exception for consumers that need bytes, such 
 The API checks the authenticated CRM session, active staff access, the required Events capability, active media state, and the requested parent identity on every protected request. Event media is scoped to its Event or Event Series; Venue and Space photographs are scoped to their owning Venue or Space. API preview responses use `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
 
 For binary consumers, `/access/` returns only `delivery`, `url`, and `expires_in`. Local storage returns a relative authorized API preview route. Private S3 storage returns a fresh short-lived signed URL, capped at 300 seconds and created by the existing storage signer. The CRM validates the destination against its exact HTTPS `MEDIA_STORAGE_ORIGINS` allowlist before a credential-free storage request. Missing or malformed configuration fails closed for signed delivery.
+
+Sponsor media writes create an opaque pending marker before the storage object
+is written. The marker is removed after the surrounding database transaction
+commits. Rollback or crash paths may leave a marker and object; recovery must
+delete only objects with no database reference and must never remove historical
+branding or agreement-document assets. This is compensation and recovery
+support, not cross-system atomicity.
+
+## Shared PDF upload validation
+
+Sponsor agreement uploads and replacements, Event resource uploads, Event
+Series resource uploads, and Django Admin Event media uploads use the shared
+`events.pdf_validation` service. It requires the server-declared
+`application/pdf` MIME type to match the PDF signature, checks the terminal EOF
+marker, and parses the document with `pypdf==7.3.0` before any permanent
+storage write. The validator rejects malformed, truncated and encrypted PDFs,
+and applies a 100 MiB byte limit, 500-page limit, 10,000-object limit, three
+second parser timeout and best-effort 256 MiB POSIX parser-worker address-space
+limit. These controls are structural validation only; they are not malware
+scanning and do not provide cross-system storage atomicity. Upstream pypdf
+security advisories must be reviewed during dependency maintenance.
+
+The Sponsor branding and agreement-document workflows additionally use
+pending markers and reference-safe compensation for database rollback and
+crash recovery. Event and Event Series media currently retain their existing
+best-effort deletion on database failure but do not yet use that Sponsor
+orphan-recovery mechanism. Extending storage compensation to those domains is
+a separately tracked hardening item and was not included in this targeted PDF
+remediation.
 
 An already issued signed URL remains usable until its expiry; revoking CRM capability cannot recall bytes already delivered to a browser. No storage keys, credentials, signed URLs, or protected payloads may be logged or persisted.
 
@@ -57,3 +88,13 @@ Native rendering may use more API bandwidth for S3-backed images because the API
 The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space/Speaker rendering, Event/Event Series media, PDF.js/download behavior, and exact-origin signed retrieval. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
 
 See [`EVENTS.md`](EVENTS.md), [`DEPLOYMENT.md`](DEPLOYMENT.md), and the CRM [`events-frontend.md`](../../elevate-mk-crm/docs/events-frontend.md) for repository-specific contracts and evidence.
+
+## Public Sponsor recognition branding
+
+Public Sponsor logos use dedicated eligibility-checked native image routes under
+`/api/v1/public/.../sponsors/{sponsor_id}/logo/` and the historical recognition
+logo route. They expose no storage key or signed URL and never expose agreement
+documents. Responses use `Cache-Control: no-store` to avoid intermediary
+retention after withdrawal or replacement. Bytes already delivered to a browser
+cannot be recalled. Production routing, CDN/CORS and public exposure remain
+deployment review items.

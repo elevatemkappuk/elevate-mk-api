@@ -313,6 +313,41 @@ baseline and working-tree review limitations.
 | `POST` | `/api/v1/event-series/{id}/future-update/` | `EVENTS_SERIES_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/recurrence-preview/` | `EVENTS_READ` |
 | `POST` | `/api/v1/event-series/{id}/generate/` | `EVENTS_SERIES_MANAGE` |
+
+### Sponsor arrangement management
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/` | CRM session; all active CRM roles read, Admin/Manager mutate |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/` | CRM session; Viewer read-only projection, Admin/Manager revision-protected draft edits |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/confirm/` | Admin/Manager; expected revision |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/amend/` | Admin/Manager; expected revision and justification |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/terminate/` or `/cancel/` | Admin/Manager; expected revision and reason |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/renew/` | Admin/Manager; expected revision and non-blank reason; creates a separate Draft only for Active or Ended confirmed arrangements |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/public-recognition/authorize/` | Admin/Manager; justified revision-protected recognition authorisation |
+| `POST` | `/api/v1/sponsors/arrangements/{id}/public-recognition/withdraw/` | Admin/Manager; justified revision-protected recognition withdrawal |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/contributions/` | CRM read; Admin/Manager revision-protected mutation |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/contributions/{child_id}/` | Parent-scoped CRM access |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/` | CRM read; Admin/Manager revision-protected mutation |
+| `GET` / `PATCH` | `/api/v1/sponsors/arrangements/{id}/elevate-commitments/{child_id}/` | Parent-scoped CRM access |
+| `GET` | `/api/v1/sponsors/arrangements/{id}/activity/` | Paginated, parent-scoped arrangement audit projection; private no-store response |
+
+### Sponsor branding and agreement documents
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` / `POST` | `/api/v1/sponsors/{id}/branding/` | Active CRM session reads metadata; Admin/Manager revision-protected upload or replacement |
+| `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/{id}/branding/{branding_id}/` | Active CRM session metadata; Admin/Manager revision-protected metadata/removal |
+| `GET` | `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` or `/access/` | Active CRM session; active parent-scoped branding only |
+| `GET` / `POST` | `/api/v1/sponsors/arrangements/{id}/documents/` | Admin/Manager metadata read; Admin/Manager revision-protected PDF upload |
+| `GET` / `PATCH` / `DELETE` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Admin/Manager metadata; Admin/Manager revision-protected metadata/replacement/removal |
+| `GET` | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` or `/preview/` | Admin/Manager session; active parent-scoped document only |
+
+Viewer arrangement searches exclude private agreement terms and other
+restricted fields from predicates, counts, ordering and pagination. Existing
+contribution and commitment records remain available for authorized historical
+fulfilment-status management after arrangement expiry or closure; creation of
+new obligations and non-status historical rewriting are lifecycle restricted.
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
 | `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
@@ -2898,6 +2933,23 @@ The anonymous join throttle uses the `community_join` DRF scope. Its default rat
 `10/hour` and can be configured with the `COMMUNITY_JOIN_THROTTLE_RATE` environment
 setting.
 
+## Phase 8 Sponsor dashboard and profile readiness
+
+`GET /api/v1/sponsors/dashboard/` provides backend-authoritative CRM
+aggregates for the current calendar year, a selected year, all time or an
+inclusive custom range. Arrangement overlap is counted once without financial
+proration. Admin and Manager projections include lifecycle, financial,
+fulfilment, expiry, overdue and non-financial summaries. Viewer projections
+withhold commercial and financial aggregate sections rather than exposing
+restricted information through counts or inference; Viewer classification
+counts are also withheld. Responses are private and
+no-store. The compatibility route `/api/v1/sponsors/reporting/` uses the same
+contract.
+
+Sponsor profiles now support an optional validated `linkedin_url` through
+staff create, update, detail and public-safe recognition projections. No
+automatic LinkedIn integration or synchronization is performed.
+
 Community national and explicit international phone values are independently parsed
 with the installed `phonenumbers` library. Region and number must agree, and new
 successful Community mobile values are stored as E.164. Existing populated legacy
@@ -3582,3 +3634,42 @@ Speaker directory/detail responses include `photograph: null` or safe metadata
 relative preview URL). Storage keys, bytes, persisted signed URLs, and raw storage
 errors are not response fields. The additive photograph migration and runtime
 storage/browser/CORS behavior remain unverified pending final hardening.
+
+## Sponsor Management V1 Phase 4 media
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| GET/POST | `/api/v1/sponsors/{id}/branding/` | Current/historical safe branding metadata, or multipart upload with `file`, `expected_revision` and optional `alt_text`. |
+| GET/PATCH/DELETE | `/api/v1/sponsors/{id}/branding/{branding_id}/` | Safe metadata read; revision-protected metadata update, replacement or soft removal. |
+| GET | `/api/v1/sponsors/{id}/branding/{branding_id}/access/` | Protected API-stream or short-lived signed-storage descriptor. |
+| GET | `/api/v1/sponsors/{id}/branding/{branding_id}/preview/` | Authenticated native-image stream. |
+| GET/POST | `/api/v1/sponsors/arrangements/{id}/documents/` | Authorized historical metadata list or multipart PDF upload with the arrangement `expected_revision`. |
+| GET/PATCH/DELETE | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/` | Protected metadata, revision-protected replacement/rename, or soft removal. |
+| GET | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/access/` | Protected API-stream or short-lived signed-storage descriptor. |
+| GET | `/api/v1/sponsors/arrangements/{id}/documents/{document_id}/preview/` | Protected PDF stream/download. |
+
+Branding accepts server-decoded JPEG, PNG and WebP content within the existing
+10 MiB and image-dimension limits. Agreement documents accept only PDF content
+with a matching declared MIME type and bounded size. CRM Viewers cannot receive
+agreement-document metadata or content. Media rows are soft-retired and retain
+historical storage references; all responses are private and no-store.
+
+## Phase 7 public Sponsor recognition API readiness
+
+Dedicated unauthenticated read contracts are available for organization-wide
+recognition, published public Events, public Event Series and completed
+historical Event recognition. They do not create an unrestricted Sponsor
+directory or arbitrary Sponsor lookup. Public serializers expose only display
+name, public description, website, an explicit nullable LinkedIn field, safe
+identifier, recognition ordering and an eligibility-checked logo URL.
+
+CRM projections, personal or representative details, financial information,
+agreement terms/documents, audit data, revisions, source provenance and storage
+keys are excluded. Event and historical responses recheck publication,
+lifecycle, date, authorization, exclusion, suppression and withdrawal state.
+Historical responses preserve stored names and reject unavailable facts rather
+than substituting current Sponsor data. This is API readiness only; production
+routing, CDN/CORS configuration and public website exposure remain deployment
+and final-hardening decisions. The public surface is disabled by default and
+requires the explicit `PUBLIC_SPONSOR_RECOGNITION_API_ENABLED` deployment
+setting.

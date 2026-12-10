@@ -47,6 +47,13 @@ API_DOCUMENTATION_PRODUCTION_ENABLED = env.bool(
     "API_DOCUMENTATION_PRODUCTION_ENABLED",
     default=False,
 )
+
+# Public Sponsor recognition remains opt-in until deployment routing and final
+# hardening explicitly approve external exposure.
+PUBLIC_SPONSOR_RECOGNITION_API_ENABLED = env.bool(
+    "PUBLIC_SPONSOR_RECOGNITION_API_ENABLED",
+    default=False,
+)
 API_DOCUMENTATION_PERMISSION = "accounts.access_api_documentation"
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
@@ -73,6 +80,7 @@ INSTALLED_APPS = [
     'brevo_marketing',
     'data_imports',
     'events',
+    'sponsors',
     'external_references',
     'mailchimp',
     'marketing_preferences',

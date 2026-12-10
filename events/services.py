@@ -20,9 +20,11 @@ from django.utils.text import slugify
 
 from audit.models import AuditEvent
 from audit.services import record_audit_event
+from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
     SERVER_MANAGED_LOCATION_FIELDS,
@@ -524,8 +526,8 @@ def _general_snapshot(value):
 def location_snapshot_preview(*, record, actor, request=None):
     if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
         raise PermissionDenied("Location snapshot refresh capability is required.")
-    locked = (Event.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
-              if isinstance(record, Event) else EventSeries.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk))
+    locked = (Event.objects.select_for_update().get(pk=record.pk)
+              if isinstance(record, Event) else EventSeries.objects.select_for_update().get(pk=record.pk))
     if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
         raise ValidationError({"record": "This record is not eligible for location snapshot refresh."})
     values = _snapshot_source_values(locked)
@@ -564,7 +566,7 @@ def location_freshness(*, record, actor, request=None):
     if not user_has_capability(actor, CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH, request=request):
         raise PermissionDenied("Location snapshot refresh capability is required.")
     model = Event if isinstance(record, Event) else EventSeries
-    locked = model.objects.select_for_update().select_related("venue", "venue_space").get(pk=record.pk)
+    locked = model.objects.select_for_update().get(pk=record.pk)
     if not _location_refresh_eligible(event=locked if isinstance(locked, Event) else None, series=locked if isinstance(locked, EventSeries) else None):
         raise ValidationError({"record": "This record is not eligible for location freshness inspection."})
     values = _snapshot_source_values(locked)
@@ -595,7 +597,7 @@ def location_navigation_payload(record):
 def bulk_location_snapshot_refresh(*, model, ids, actor, reason, confirm, expected_revisions=None, request=None):
     if not reason or confirm is not True or not ids:
         raise ValidationError({"records": "At least one record, a reason, and confirmation are required."})
-    records = list(model.objects.select_for_update().select_related("venue", "venue_space").filter(pk__in=ids).order_by("pk"))
+    records = list(model.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     if len(records) != len(set(ids)):
         raise ValidationError({"records": "All selected records must exist."})
     previews = [location_snapshot_preview(record=record, actor=actor, request=request) for record in records]
@@ -890,6 +892,8 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
 def transition_event(*, event, actor, transition, reason="", administrative_override=False):
     event = Event.objects.select_for_update().get(pk=event.pk)
     venue, space = _lock_event_location(event)
+    if event.status == Event.Status.COMPLETED and transition in {"cancel", "postpone"}:
+        raise ValidationError({"event": "Completed Events cannot be cancelled or postponed."})
     before = {
         "status": event.status,
         "publication_status": event.publication_status,
@@ -1030,6 +1034,8 @@ def schedule_publication(*, event, actor, action, execute_at, idempotency_key):
     parsed_execute_at = execute_at if isinstance(execute_at, datetime) else parse_datetime(str(execute_at))
     if not idempotency_key or parsed_execute_at is None or timezone.is_naive(parsed_execute_at):
         raise ValidationError({"execute_at": "A valid ISO datetime and idempotency key are required."})
+    if parsed_execute_at <= timezone.now():
+        raise ValidationError({"execute_at": "Publication actions must be scheduled for a future time."})
     event = Event.objects.select_for_update().get(pk=event.pk)
     venue, space = _lock_event_location(event)
     if action == EventPublicationSchedule.Action.PUBLISH and venue and not venue.is_active:
@@ -1120,25 +1126,60 @@ def _advance_occurrence(value, frequency, interval):
 
 
 def recurrence_preview(*, series, horizon=None, limit=100):
-    rule, interval = _recurrence_rule(series)
-    tz = ZoneInfo(series.timezone)
-    current = series.first_start_at.astimezone(tz)
+    return _recurrence_preview_values(
+        timezone_name=series.timezone,
+        first_start_at=series.first_start_at,
+        default_duration_minutes=series.default_duration_minutes,
+        recurrence_rule=series.recurrence_rule,
+        generation_until=series.generation_until,
+        rolling_horizon_days=series.rolling_horizon_days,
+        horizon=horizon,
+        limit=limit,
+        excluded=series.excluded_occurrences.values_list("occurrence_key", flat=True),
+    )["occurrences"]
+
+
+def recurrence_preview_from_configuration(*, timezone_name, first_start_at, default_duration_minutes, frequency, interval, generation_mode, generation_until=None, rolling_horizon_days=180, limit=100):
+    return _recurrence_preview_values(
+        timezone_name=timezone_name,
+        first_start_at=first_start_at,
+        default_duration_minutes=default_duration_minutes,
+        recurrence_rule=json.dumps({"frequency": frequency, "interval": interval}),
+        generation_until=generation_until if generation_mode == "FINITE" else None,
+        rolling_horizon_days=rolling_horizon_days,
+        limit=limit,
+        excluded=(),
+    )
+
+
+def _recurrence_preview_values(*, timezone_name, first_start_at, default_duration_minutes, recurrence_rule, generation_until, rolling_horizon_days, horizon=None, limit=100, excluded=()):
+    class RecurrenceConfiguration:
+        pass
+
+    configuration = RecurrenceConfiguration()
+    configuration.recurrence_rule = recurrence_rule
+    rule, interval = _recurrence_rule(configuration)
+    tz = ZoneInfo(timezone_name)
+    current = first_start_at.astimezone(tz)
     if limit < 1:
-        return []
+        return {"occurrences": [], "total_count": 0}
     if isinstance(horizon, str):
         horizon = parse_datetime(horizon)
     if horizon is not None and timezone.is_naive(horizon):
         raise ValidationError({"horizon": "The preview horizon must be timezone-aware."})
-    boundary = horizon or series.generation_until or (timezone.now() + timedelta(days=series.rolling_horizon_days))
+    boundary = horizon or generation_until or (timezone.now() + timedelta(days=rolling_horizon_days))
     boundary = boundary.astimezone(tz)
-    excluded = set(series.excluded_occurrences.values_list("occurrence_key", flat=True))
+    excluded = set(excluded)
     values = []
-    while current <= boundary and len(values) < min(limit, 500):
+    total_count = 0
+    while current <= boundary:
         key = current.isoformat()
         if key not in excluded:
-            values.append({"occurrence_key": key, "start_at": current.isoformat(), "end_at": (current + timedelta(minutes=series.default_duration_minutes)).isoformat()})
+            total_count += 1
+            if len(values) < min(limit, 500):
+                values.append({"occurrence_key": key, "start_at": current.isoformat(), "end_at": (current + timedelta(minutes=default_duration_minutes)).isoformat()})
         current = _advance_occurrence(current, rule["frequency"], interval)
-    return values
+    return {"occurrences": values, "total_count": total_count}
 
 
 @transaction.atomic
@@ -1288,6 +1329,27 @@ def process_due_publication_schedules(*, now=None, limit=50):
     return processed
 
 
+def event_deletion_eligibility(event):
+    """Return the authoritative non-administrative deletion eligibility."""
+    if event._state.adding or not event.pk:
+        return {"eligible": False, "reason": "Only saved events can be deleted."}
+    if event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED:
+        return {"eligible": False, "reason": "Only never-published events can be deleted."}
+    if event.status != Event.Status.SCHEDULED or event.is_archived:
+        return {"eligible": False, "reason": "Only active draft events can be deleted."}
+    if event.participations.exists() or event.external_references.exists():
+        return {"eligible": False, "reason": "Operational history or pending publication prevents deletion."}
+    if event.sponsorship_arrangements.exists():
+        return {"eligible": False, "reason": "A sponsorship arrangement protects this Event from deletion."}
+    if LegalHold.objects.filter(status=LegalHold.Status.ACTIVE, scope=LegalHold.Scope.EVENT, audit_event__entity_type="Event", audit_event__entity_id=str(event.pk)).exists():
+        return {"eligible": False, "reason": "An active legal hold prevents deletion."}
+    if event.publication_schedules.filter(status=EventPublicationSchedule.Status.PROCESSING).exists():
+        return {"eligible": False, "reason": "A publication schedule is currently processing and prevents deletion."}
+    if event.publication_schedules.filter(status=EventPublicationSchedule.Status.PENDING).exists():
+        return {"eligible": False, "reason": "Operational history or pending publication prevents deletion."}
+    return {"eligible": True, "reason": None}
+
+
 @transaction.atomic
 def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason=""):
     if confirmation_text != "DELETE EVENT":
@@ -1299,16 +1361,11 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     event = Event.objects.select_for_update().get(pk=event.pk)
-    if not administrative_override and (event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED):
-        raise ValidationError({"event": "Only never-published events can be deleted."})
-    if not administrative_override and (event.status != Event.Status.SCHEDULED or event.is_archived):
-        raise ValidationError({"event": "Only active draft events can be deleted."})
-    if event.participations.exists() or event.external_references.exists():
-        raise ValidationError({"event": "Operational history or pending publication prevents deletion."})
-    if LegalHold.objects.filter(status=LegalHold.Status.ACTIVE, scope=LegalHold.Scope.EVENT, audit_event__entity_type="Event", audit_event__entity_id=str(event.pk)).exists():
-        raise ValidationError({"event": "An active legal hold prevents deletion."})
+    eligibility = event_deletion_eligibility(event)
+    if not eligibility["eligible"] and (not administrative_override or "sponsorship arrangement" in eligibility["reason"]):
+        raise ValidationError({"event": eligibility["reason"]})
     processing_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PROCESSING)
-    if processing_schedules.exists():
+    if processing_schedules.exists() and not administrative_override:
         raise ValidationError({"event": "A publication schedule is currently processing and prevents deletion."})
     pending_schedules = event.publication_schedules.filter(status=EventPublicationSchedule.Status.PENDING)
     had_pending_schedules = pending_schedules.exists()
@@ -1369,8 +1426,11 @@ def validate_media_upload(*, uploaded_file, media_kind):
         raise ValidationError({"media_kind": "Image media requires an image upload."})
     if media_kind == EventMedia.Kind.VIDEO and uploaded_file.content_type != "video/mp4":
         raise ValidationError({"media_kind": "Video media requires an MP4 upload."})
-    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != "application/pdf":
+    if media_kind == EventMedia.Kind.DOCUMENT and uploaded_file.content_type != PDF_MIME:
         raise ValidationError({"media_kind": "Resource media requires a PDF upload."})
+    if media_kind == EventMedia.Kind.DOCUMENT:
+        validate_pdf_upload(uploaded_file, max_bytes=PDF_MAX_BYTES, label="resource PDF")
+        return
     limit = 10 * 1024 * 1024 if uploaded_file.content_type.startswith("image/") else 100 * 1024 * 1024
     if uploaded_file.size > limit:
         raise ValidationError({"file": "The uploaded file exceeds the configured size limit."})
@@ -1440,7 +1500,11 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
             original_position = 0
         try:
             uploaded_file.seek(0)
-            key = default_storage.save(f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}", uploaded_file)
+            key, marker_key = save_new_object(
+                f"events/{event.public_id if event else series.public_id}/{uuid.uuid4().hex}-{filename}",
+                uploaded_file,
+                operation="EVENT_MEDIA_UPLOAD",
+            )
         finally:
             try:
                 uploaded_file.seek(original_position)
@@ -1474,7 +1538,7 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         )
     except Exception:
         if key:
-            default_storage.delete(key)
+            cleanup_new_object(key, marker_key, operation="EVENT_MEDIA_UPLOAD_COMPENSATION")
         raise
     return media
 

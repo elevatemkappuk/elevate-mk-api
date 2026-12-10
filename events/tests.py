@@ -3,6 +3,8 @@ from io import BytesIO
 import json
 import struct
 import importlib
+from zoneinfo import ZoneInfo
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db import IntegrityError, transaction
@@ -12,11 +14,12 @@ from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedF
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test import RequestFactory
 from django.utils import timezone
+from pypdf import PdfWriter
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
 from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
-from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
+from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, event_deletion_eligibility, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
@@ -28,6 +31,15 @@ from staff_access.models import CapabilityDefinition, StaffCapabilityRestriction
 from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIELDS, redact_location_audit_payload
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
+from sponsors.models import ArrangementScope, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
+
+
+def pdf_bytes():
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
 
 
 class VenueSnapshotFoundationTests(TestCase):
@@ -35,6 +47,29 @@ class VenueSnapshotFoundationTests(TestCase):
         self.starts_at = timezone.now()
         self.venue = Venue.objects.create(name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes", postcode="MK1 1AA")
         self.other_venue = Venue.objects.create(name="Gallery", address_line_1="2 High Street", town="Milton Keynes", postcode="MK2 2BB")
+
+    @patch("events.services.user_has_capability", return_value=True)
+    def test_location_freshness_locks_nullable_location_sources_without_outer_join(self, _has_capability):
+        event = Event.objects.create(name="Freshness without venue", start_at=self.starts_at + timedelta(days=2), timezone="Europe/London")
+
+        result = location_freshness(record=event, actor=Mock())
+
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["record_id"], event.pk)
+
+    @patch("events.services.user_has_capability", return_value=True)
+    def test_event_series_location_freshness_uses_the_same_nullable_safe_locking(self, _has_capability):
+        series = EventSeries.objects.create(
+            title="Freshness series without venue",
+            first_start_at=self.starts_at + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency":"WEEKLY"}',
+        )
+
+        result = location_freshness(record=series, actor=Mock())
+
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["record_id"], series.pk)
 
     def test_event_and_series_serializers_reject_client_snapshots(self):
         event = Event(name="Event", start_at=self.starts_at, timezone="Europe/London")
@@ -212,8 +247,10 @@ class EventLocationContractEndpointTests(TestCase):
     def setUp(self):
         self.actor = test_actor()
         self.manager = self._staff("event-location-manager@example.invalid")
+        self.admin = self._staff("event-location-admin@example.invalid")
         self.viewer = self._staff("event-location-viewer@example.invalid")
         StaffRoleAssignment.objects.assign_role(user=self.manager, role=StaffRole.CRM_MANAGER, assigned_by=self.actor)
+        StaffRoleAssignment.objects.assign_role(user=self.admin, role=StaffRole.CRM_ADMIN, assigned_by=self.actor)
         StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.CRM_VIEWER, assigned_by=self.actor)
         self.venue = Venue.objects.create(
             name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes",
@@ -249,6 +286,30 @@ class EventLocationContractEndpointTests(TestCase):
                 restricted_by=self.actor,
             )
         return user
+
+    def test_ineligible_location_freshness_returns_controlled_validation_for_event_and_series(self):
+        client = self._client(self.admin)
+        event = Event.objects.create(
+            name="Completed location event",
+            start_at=timezone.now() - timedelta(days=1),
+            timezone="Europe/London",
+            status=Event.Status.COMPLETED,
+        )
+        series = EventSeries.objects.create(
+            title="Inactive location series",
+            first_start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency":"WEEKLY"}',
+            is_active=False,
+        )
+
+        event_response = client.get(f"/api/v1/events/{event.pk}/location/freshness/")
+        series_response = client.get(f"/api/v1/event-series/{series.pk}/location/freshness/")
+
+        self.assertEqual(event_response.status_code, 400)
+        self.assertEqual(series_response.status_code, 400)
+        self.assertIn("record", event_response.data)
+        self.assertIn("record", series_response.data)
 
     def test_event_create_update_and_privacy_projection(self):
         manager = self._client(self.manager)
@@ -1024,6 +1085,25 @@ class EventOperationsTests(TestCase):
         self.assertEqual(event.start_at, replacement)
         self.assertEqual(AuditEvent.objects.filter(entity_type="Event", entity_id=str(event.pk), metadata__operation="RESCHEDULED").count(), 1)
 
+    def test_publication_schedule_rejects_past_execution_time(self):
+        event = Event.objects.create(
+            name="Past publication request",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="Europe/London",
+            location_source=LocationSource.ONLINE,
+            online_join_url="https://example.invalid/events/past-publication",
+        )
+        with self.assertRaises(ValidationError) as raised:
+            schedule_publication(
+                event=event,
+                actor=None,
+                action=EventPublicationSchedule.Action.PUBLISH,
+                execute_at=timezone.now() - timedelta(minutes=1),
+                idempotency_key="past-publication-request",
+            )
+        self.assertIn("execute_at", raised.exception.message_dict)
+        self.assertFalse(EventPublicationSchedule.objects.filter(idempotency_key="past-publication-request").exists())
+
     def test_postponed_event_cannot_change_schedule_through_ordinary_update(self):
         event = Event.objects.create(name="Protected schedule", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London", status=Event.Status.POSTPONED)
         with self.assertRaises(ValidationError):
@@ -1147,6 +1227,22 @@ class EventOperationsTests(TestCase):
         self.assertFalse(Event.objects.filter(pk=event.pk).exists())
         self.assertTrue(EventDeletionEvidence.objects.filter(pk=evidence.pk, event_public_id=event.public_id).exists())
 
+    def test_sponsorship_arrangements_make_event_deletion_ineligible(self):
+        event = Event.objects.create(name="Protected draft", start_at=timezone.now(), timezone="Europe/London")
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Protected sponsor")
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor,
+            scope=ArrangementScope.EVENT,
+            event=event,
+            contribution_type=ContributionType.NON_FINANCIAL,
+            start_date=timezone.now().date(),
+        )
+
+        eligibility = event_deletion_eligibility(event)
+        self.assertFalse(eligibility["eligible"])
+        with self.assertRaises(ValidationError):
+            delete_event(event=event, actor=None, confirmation_text="DELETE EVENT")
+
     def test_external_media_requires_structured_provider_reference(self):
         event = Event.objects.create(name="Media Event", start_at=timezone.now(), timezone="Europe/London")
         EventMedia.objects.create(event=event, purpose=EventMedia.Purpose.GALLERY, media_kind=EventMedia.Kind.VIDEO, source_type=EventMedia.SourceType.EXTERNAL, external_provider="YOUTUBE", external_video_id="first")
@@ -1268,6 +1364,70 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertIn("owner_type=event", denied.output[0])
         self.assertIn(f"owner_id={self.event.pk}", denied.output[0])
 
+    def test_precreation_recurrence_preview_returns_occurrences_without_persisting_series(self):
+        client = self._client(self.manager)
+        before = EventSeries.objects.count()
+        first = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        response = client.post("/api/v1/event-series/recurrence-preview/", {
+            "timezone": "Europe/London",
+            "first_start_at": first.isoformat(),
+            "default_duration_minutes": 90,
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "generation_mode": "FINITE",
+            "generation_until": (first + timedelta(days=21)).isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total_count"], 4)
+        self.assertEqual(response.data["returned_count"], 4)
+        self.assertFalse(response.data["truncated"])
+        self.assertTrue(response.data["generated_events_unpublished"])
+        self.assertEqual(len(response.data["occurrences"]), 4)
+        self.assertEqual(response.data["occurrences"][0]["start_at"], first.astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(response.data["occurrences"][0]["end_at"], (first + timedelta(minutes=90)).astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(response.data["occurrences"][-1]["start_at"], (first + timedelta(days=21)).astimezone(ZoneInfo("Europe/London")).isoformat())
+        self.assertEqual(EventSeries.objects.count(), before)
+
+    def test_precreation_recurrence_preview_rejects_invalid_boundary(self):
+        client = self._client(self.manager)
+        first = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        response = client.post("/api/v1/event-series/recurrence-preview/", {
+            "timezone": "Europe/London", "first_start_at": first.isoformat(),
+            "default_duration_minutes": 60, "frequency": "WEEKLY", "interval": 1,
+            "generation_mode": "FINITE", "generation_until": (first - timedelta(days=1)).isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_event_series_creation_returns_persisted_series_without_partially_generating_events(self):
+        client = self._client(self.manager)
+        first = (timezone.now() + timedelta(days=2)).replace(microsecond=0)
+        until = first + timedelta(days=21)
+        response = client.post("/api/v1/event-series/", {
+            "title": "Created after preview",
+            "short_description": "A previewed series",
+            "description_html": "",
+            "category": None,
+            "tags": [],
+            "venue": None,
+            "venue_space": None,
+            "format": "IN_PERSON",
+            "location_source": None,
+            "visibility": "PUBLIC",
+            "timezone": "Europe/London",
+            "first_start_at": first.isoformat(),
+            "default_duration_minutes": 60,
+            "recurrence_rule": json.dumps({"frequency": "WEEKLY", "interval": 1}),
+            "generation_mode": "FINITE",
+            "generation_until": until.isoformat(),
+            "rolling_horizon_days": 180,
+        }, format="json")
+        self.assertEqual(response.status_code, 201)
+        series = EventSeries.objects.get(pk=response.data["id"])
+        self.assertEqual(series.title, "Created after preview")
+        self.assertFalse(Event.objects.filter(series=series).exists())
+
     def test_series_activity_is_additive_scoped_and_does_not_include_occurrence_media(self):
         now = timezone.now()
         series = EventSeries.objects.create(
@@ -1344,7 +1504,8 @@ class EventAuthorizationEndpointTests(TestCase):
         upload = SimpleUploadedFile("cover.png", b"png-bytes", content_type="image/png")
         received_types = []
         def save_in_memory_upload(key, uploaded_file):
-            received_types.append(type(uploaded_file))
+            if hasattr(uploaded_file, "content_type"):
+                received_types.append(type(uploaded_file))
             return "events/test/cover.png"
 
         with patch("events.services.default_storage.save", side_effect=save_in_memory_upload):
@@ -1374,8 +1535,9 @@ class EventAuthorizationEndpointTests(TestCase):
         streamed_sizes = []
 
         def stream_to_storage(key, uploaded_file):
-            spooled_types.append(type(uploaded_file))
-            streamed_sizes.append(sum(len(chunk) for chunk in uploaded_file.chunks()))
+            if hasattr(uploaded_file, "content_type"):
+                spooled_types.append(type(uploaded_file))
+                streamed_sizes.append(sum(len(chunk) for chunk in uploaded_file.chunks()))
             return key
 
         # A structurally framed MP4 payload above the 1 KiB memory threshold.
@@ -1385,7 +1547,7 @@ class EventAuthorizationEndpointTests(TestCase):
         uploads = [
             (f"/api/v1/events/{self.event.pk}/media/", "video.mp4", video, "video/mp4", "GALLERY", "VIDEO"),
             (f"/api/v1/events/{self.event.pk}/media/", "gallery.png", b"i" * 2048, "image/png", "GALLERY", "IMAGE"),
-            (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", b"p" * 2048, "application/pdf", "RESOURCE", "DOCUMENT"),
+            (f"/api/v1/event-series/{series.pk}/media/", "guide.pdf", pdf_bytes(), "application/pdf", "RESOURCE", "DOCUMENT"),
         ]
         with patch("events.services.default_storage.save", side_effect=stream_to_storage):
             responses = [
@@ -1403,7 +1565,7 @@ class EventAuthorizationEndpointTests(TestCase):
             ]
 
         self.assertEqual([response.status_code for response in responses], [201, 201, 201])
-        self.assertEqual(spooled_types, [TemporaryUploadedFile] * 3)
+        self.assertEqual(spooled_types, [TemporaryUploadedFile, TemporaryUploadedFile, InMemoryUploadedFile])
         self.assertEqual(streamed_sizes, [len(upload[2]) for upload in uploads])
         created_ids = [response.data["id"] for response in responses]
         self.assertEqual(
@@ -1431,7 +1593,7 @@ class EventAuthorizationEndpointTests(TestCase):
             )
         self.assertEqual(response.status_code, 400)
         self.assertIn("purpose", response.data)
-        delete.assert_called_once_with("events/test/invalid-cover.mp4")
+        delete.assert_any_call("events/test/invalid-cover.mp4")
         self.assertFalse(EventMedia.objects.filter(event=self.event, purpose=EventMedia.Purpose.COVER).exists())
 
     def test_unsupported_upload_type_is_a_controlled_validation_error(self):
@@ -1467,7 +1629,7 @@ class EventAuthorizationEndpointTests(TestCase):
                 purpose=EventMedia.Purpose.GALLERY,
                 media_kind=EventMedia.Kind.IMAGE,
             )
-        self.assertEqual(streamed, [b"abcdefghij"])
+        self.assertEqual(streamed[-1], b"abcdefghij")
         self.assertEqual(upload.tell(), 4)
 
     def test_audit_failure_rolls_back_media_and_cleans_uploaded_object(self):
@@ -1483,7 +1645,7 @@ class EventAuthorizationEndpointTests(TestCase):
                     purpose=EventMedia.Purpose.GALLERY,
                     media_kind=EventMedia.Kind.IMAGE,
                 )
-        delete.assert_called_once_with("events/test/audit.png")
+        delete.assert_any_call("events/test/audit.png")
         self.assertFalse(EventMedia.objects.filter(event=self.event, original_filename="audit.png").exists())
 
     def test_gallery_reorder_moves_into_position_and_normalizes_duplicate_legacy_orders(self):
@@ -1532,7 +1694,7 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(updated.title, "Updated title")
 
     def test_cover_replacement_is_one_audited_logical_operation(self):
-        with patch("events.services.default_storage.save", side_effect=["events/old-cover.png", "events/new-cover.png"]):
+        with patch("events.services.default_storage.save", side_effect=["events/old-cover.png.pending", "events/old-cover.png", "events/new-cover.png.pending", "events/new-cover.png"]):
             old = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("old.png", b"old", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
             old_audit_count = AuditEvent.objects.filter(entity_type="EventMedia").count()
             new = create_media(actor=None, event=self.event, uploaded_file=SimpleUploadedFile("new.png", b"new", content_type="image/png"), purpose="COVER", media_kind="IMAGE")
@@ -1649,7 +1811,7 @@ class EventAuthorizationEndpointTests(TestCase):
     def test_viewer_can_read_but_cannot_upload_media(self):
         client = self._client(self.viewer)
         self.assertEqual(client.get(f"/api/v1/events/{self.event.pk}/media/").status_code, 200)
-        upload = SimpleUploadedFile("resource.pdf", b"pdf-bytes", content_type="application/pdf")
+        upload = SimpleUploadedFile("resource.pdf", pdf_bytes(), content_type="application/pdf")
         with self.assertLogs("events.views", level="WARNING") as logs:
             response = client.post(
                 f"/api/v1/events/{self.event.pk}/media/",
@@ -1743,6 +1905,11 @@ class Stage2VenueLocationFoundationTests(TestCase):
         self.assertIn("location_name", event_data)
         self.assertEqual(series_data["venue_space_name"], "Room")
         self.assertEqual(series_data["location_details"], {"display_name": "Room", "arrival_instructions": "Use reception"})
+
+    def test_unsaved_event_serializer_reports_deletion_ineligibility_without_relationship_queries(self):
+        event = Event(name="Unsaved event", start_at=timezone.now(), timezone="Europe/London")
+        data = EventSerializer(event).data
+        self.assertFalse(data["deletion_eligible"])
 
     def test_inactive_space_cannot_be_newly_assigned(self):
         venue = Venue.objects.create(name="Hall")
