@@ -1,0 +1,139 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.core.exceptions import ValidationError
+from django.test import TestCase
+from django.utils import timezone
+
+from events.agenda_services import (
+    create_agenda_item,
+    delete_agenda_item,
+    get_event_agenda,
+    publish_agenda,
+    unpublish_agenda,
+    update_agenda_item,
+)
+from events.assignment_services import remove_event_speaker
+from events.models import Event, EventAgenda, EventAgendaItem, EventSpeaker, Speaker
+from events.services import reschedule_event, update_event
+
+
+class EventAgendaServiceTests(TestCase):
+    def setUp(self):
+        self.start = timezone.now().replace(microsecond=0) + timedelta(days=2)
+        self.event = Event.objects.create(
+            name="Agenda service event",
+            start_at=self.start,
+            end_at=self.start + timedelta(hours=4),
+            timezone="UTC",
+        )
+
+    def test_retrieval_of_missing_agenda_has_no_side_effect(self):
+        self.assertIsNone(get_event_agenda(self.event.pk))
+        self.assertFalse(EventAgenda.objects.filter(event=self.event).exists())
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_first_item_creation_lazily_creates_agenda_and_revisions(self, _allowed):
+        item = create_agenda_item(event_id=self.event.pk, title="Doors open", start_at=self.start, actor=None)
+
+        agenda = EventAgenda.objects.get(event=self.event)
+        self.assertEqual(agenda.revision, 2)
+        self.assertEqual(item.revision, 1)
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_failed_first_item_creation_does_not_leave_an_agenda(self, _allowed):
+        with self.assertRaises(ValidationError):
+            create_agenda_item(
+                event_id=self.event.pk,
+                title="Outside",
+                start_at=self.event.end_at,
+                actor=None,
+            )
+
+        self.assertFalse(EventAgenda.objects.filter(event=self.event).exists())
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_item_update_noop_does_not_increment_revisions(self, _allowed):
+        item = create_agenda_item(event_id=self.event.pk, title="Doors open", start_at=self.start, actor=None)
+        agenda = EventAgenda.objects.get(event=self.event)
+
+        updated = update_agenda_item(
+            event_id=self.event.pk,
+            item_id=item.pk,
+            expected_revision=item.revision,
+            title=item.title,
+            description=item.description,
+            start_at=item.start_at,
+            actor=None,
+        )
+
+        self.assertEqual(updated.revision, 1)
+        self.assertEqual(EventAgenda.objects.get(pk=agenda.pk).revision, 2)
+
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_published_final_item_deletion_returns_agenda_to_draft(self, _allowed):
+        item = create_agenda_item(event_id=self.event.pk, title="Doors open", start_at=self.start, actor=None)
+        agenda = EventAgenda.objects.get(event=self.event)
+        publish_agenda(event_id=self.event.pk, expected_agenda_revision=agenda.revision, actor=None)
+        agenda.refresh_from_db()
+
+        delete_agenda_item(event_id=self.event.pk, item_id=item.pk, expected_revision=item.revision, actor=None)
+
+        agenda.refresh_from_db()
+        self.assertEqual(agenda.publication_status, EventAgenda.PublicationStatus.DRAFT)
+        self.assertEqual(agenda.items.count(), 0)
+
+    @patch("events.assignment_services.user_has_capability", return_value=True)
+    @patch("events.agenda_services.user_has_capability", return_value=True)
+    def test_referenced_event_speaker_cannot_be_removed(self, _agenda_allowed, _assignment_allowed):
+        speaker = Speaker.objects.create(first_name="Alan", last_name="Turing")
+        assignment = EventSpeaker.objects.create(event=self.event, speaker=speaker)
+        create_agenda_item(
+            event_id=self.event.pk,
+            title="Keynote",
+            start_at=self.start,
+            event_speaker_ids=[assignment.pk],
+            actor=None,
+        )
+
+        with self.assertRaises(ValidationError) as exc:
+            remove_event_speaker(
+                event_id=self.event.pk,
+                assignment_id=assignment.pk,
+                expected_revision=assignment.revision,
+                actor=None,
+            )
+
+        self.assertIn("affected_item_ids", str(exc.exception))
+        assignment.refresh_from_db()
+        self.assertIsNone(assignment.removed_at)
+
+    def test_ordinary_event_schedule_change_rejects_affected_items(self):
+        agenda = EventAgenda.objects.create(event=self.event)
+        EventAgendaItem.objects.create(agenda=agenda, title="Doors open", start_at=self.start)
+
+        with self.assertRaises(ValidationError):
+            update_event(event=self.event, actor=None, start_at=self.start + timedelta(hours=1))
+
+    def test_coordinated_reschedule_preserves_elapsed_offset(self):
+        agenda = EventAgenda.objects.create(event=self.event)
+        item = EventAgendaItem.objects.create(agenda=agenda, title="Panel", start_at=self.start + timedelta(hours=1))
+        self.event.status = Event.Status.POSTPONED
+        self.event.save(update_fields=["status", "updated_at"])
+        new_start = self.start + timedelta(days=1)
+        new_end = new_start + timedelta(hours=4)
+
+        reschedule_event(
+            event=self.event,
+            actor=None,
+            start_at=new_start,
+            end_at=new_end,
+            timezone_name="UTC",
+            reason="Move Event",
+            agenda_mode="SHIFT_AGENDA",
+            expected_event_schedule={"start_at": self.start.isoformat(), "end_at": self.event.end_at.isoformat(), "timezone": "UTC"},
+            expected_agenda_revision=agenda.revision,
+        )
+
+        item.refresh_from_db()
+        self.assertEqual(item.start_at, new_start + timedelta(hours=1))

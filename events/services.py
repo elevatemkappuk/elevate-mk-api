@@ -22,8 +22,9 @@ from audit.models import AuditEvent
 from audit.services import record_audit_event
 from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
+from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -370,6 +371,12 @@ def create_event(*, actor, request=None, **values):
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    if {"start_at", "end_at"}.intersection(values):
+        validate_event_schedule_for_agenda(
+            event,
+            start_at=values.get("start_at", event.start_at),
+            end_at=values.get("end_at", event.end_at),
+        )
     if event.status == Event.Status.POSTPONED and {"start_at", "end_at", "timezone"}.intersection(values):
         raise ValidationError({"event": "Postponed events must be rescheduled through the reschedule workflow."})
     tags = values.pop("tags", None)
@@ -878,6 +885,7 @@ def apply_series_future_update(*, series, actor, from_occurrence_key, changes, i
             setattr(event, key, value)
         if "default_duration_minutes" in normalized:
             event.end_at = event.start_at + timedelta(minutes=normalized["default_duration_minutes"])
+        validate_event_schedule_for_agenda(event, start_at=event.start_at, end_at=event.end_at)
         event.updated_by = actor
         event.full_clean()
         event.save()
@@ -982,7 +990,7 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
 
 
 @transaction.atomic
-def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason=""):
+def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason="", agenda_mode="REJECT_INVALID", expected_event_schedule=None, expected_agenda_revision=None):
     event = Event.objects.select_for_update().get(pk=event.pk)
     reason = reason.strip()
     if event.status != Event.Status.POSTPONED:
@@ -1009,6 +1017,30 @@ def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None,
         raise ValidationError({"venue": "Only active venues may be assigned."})
     if space and not space.is_active:
         raise ValidationError({"venue_space": "Only active venue spaces may be assigned."})
+    agenda = EventAgenda.objects.select_for_update().filter(event_id=event.pk).first()
+    if expected_event_schedule is not None:
+        reviewed_schedule = {
+            "start_at": event.start_at.isoformat(),
+            "end_at": event.end_at.isoformat() if event.end_at else None,
+            "timezone": event.timezone,
+        }
+        if expected_event_schedule != reviewed_schedule:
+            raise ValidationError({"conflict": "The Event schedule changed; refresh and retry."})
+    if agenda_mode == "SHIFT_AGENDA":
+        apply_coordinated_reschedule_locked(
+            event=event,
+            start_at=start_at,
+            end_at=end_at,
+            timezone_name=timezone_name,
+            agenda=agenda,
+            expected_agenda_revision=expected_agenda_revision,
+            actor=actor,
+            reason=reason,
+        )
+    elif agenda_mode == "REJECT_INVALID":
+        validate_event_schedule_for_agenda(event, start_at=start_at, end_at=end_at)
+    else:
+        raise ValidationError({"agenda_mode": "Unsupported agenda rescheduling mode."})
     old_schedule = {"start_at": _audit_value(event.start_at), "end_at": _audit_value(event.end_at), "timezone": event.timezone}
     event.start_at = start_at
     event.end_at = end_at
@@ -1405,6 +1437,7 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override:
         metadata.update({"administrative_override": True, "override_reason": reason.strip()})
     record_audit_event(action=AuditEvent.Action.EVENT_DELETED, actor_user=actor, entity_type="EventDeletion", entity_id=str(evidence.event_public_id), metadata=metadata)
+    cleanup_event_agenda_locked(event=event, actor=actor)
     event.delete()
     for storage_key in storage_keys:
         transaction.on_commit(lambda key=storage_key: default_storage.delete(key))
