@@ -77,7 +77,15 @@ class EventAgendaServiceTests(TestCase):
         publish_agenda(event_id=self.event.pk, expected_agenda_revision=agenda.revision, actor=None)
         agenda.refresh_from_db()
 
-        delete_agenda_item(event_id=self.event.pk, item_id=item.pk, expected_revision=item.revision, actor=None)
+        delete_agenda_item(
+            event_id=self.event.pk,
+            item_id=item.pk,
+            expected_revision=item.revision,
+            expected_agenda_revision=agenda.revision,
+            expected_agenda_publication_status=agenda.publication_status,
+            expected_agenda_item_count=1,
+            actor=None,
+        )
 
         agenda.refresh_from_db()
         self.assertEqual(agenda.publication_status, EventAgenda.PublicationStatus.DRAFT)

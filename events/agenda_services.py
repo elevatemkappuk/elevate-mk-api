@@ -43,6 +43,8 @@ def _validate_text(title, description):
         raise ValidationError({"title": "Titles must be 255 characters or fewer."})
     if len(description) > 4000:
         raise ValidationError({"description": "Descriptions must be 4,000 characters or fewer."})
+    if any(mark in title for mark in ("<", ">")):
+        raise ValidationError({"title": "Titles must be plain text."})
     if "<" in description or ">" in description:
         raise ValidationError({"description": "Descriptions must be plain text."})
     return title, description
@@ -202,12 +204,18 @@ def update_agenda_item(*, event_id, item_id, expected_revision, actor, request=N
 
 
 @transaction.atomic
-def delete_agenda_item(*, event_id, item_id, expected_revision, actor, request=None):
+def delete_agenda_item(*, event_id, item_id, expected_revision, expected_agenda_revision, expected_agenda_publication_status, expected_agenda_item_count, actor, request=None):
     event = _lock_event(event_id)
     _require_edit(actor, request=request)
     agenda = _lock_agenda(event)
     if agenda is None:
         raise ValidationError({"agenda": "The requested agenda does not exist."})
+    if (
+        expected_agenda_revision != agenda.revision
+        or expected_agenda_publication_status != agenda.publication_status
+        or expected_agenda_item_count != agenda.items.count()
+    ):
+        raise ValidationError({"agenda": "The reviewed agenda state is stale; refresh and retry."})
     item = EventAgendaItem.objects.select_for_update().filter(pk=item_id, agenda_id=agenda.pk).first()
     if item is None:
         raise ValidationError({"item": "The item does not belong to this Event agenda."})
@@ -282,12 +290,19 @@ def validate_event_schedule_for_agenda(event, *, start_at, end_at):
 
 
 def preview_coordinated_reschedule(*, event, start_at, end_at, timezone_name=None):
-    agenda = get_event_agenda(event.pk)
-    if agenda is None:
-        return {"agenda_id": None, "items": []}
     if end_at is None or end_at <= start_at:
         raise ValidationError({"end_at": "The replacement end must be after the replacement start."})
     timezone_name = timezone_name or event.timezone
+    agenda = get_event_agenda(event.pk)
+    if agenda is None:
+        return {
+            "agenda_id": None,
+            "agenda_revision": None,
+            "publication_status": EventAgenda.PublicationStatus.DRAFT,
+            "original_schedule": {"start_at": event.start_at.isoformat(), "end_at": event.end_at.isoformat() if event.end_at else None, "timezone": event.timezone},
+            "proposed_schedule": {"start_at": start_at.isoformat(), "end_at": end_at.isoformat(), "timezone": timezone_name},
+            "items": [],
+        }
     proposed = []
     for item in agenda.items.order_by("start_at", "pk"):
         proposed_start = start_at + (item.start_at - event.start_at)

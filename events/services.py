@@ -1383,7 +1383,7 @@ def event_deletion_eligibility(event):
 
 
 @transaction.atomic
-def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason=""):
+def delete_event(*, event, actor, confirmation_text, administrative_override=False, reason="", expected_agenda_revision=None, expected_agenda_publication_status=None, expected_agenda_item_count=None):
     if confirmation_text != "DELETE EVENT":
         raise ValidationError({"confirmation_text": "Explicit confirmation is required."})
     if administrative_override:
@@ -1393,6 +1393,19 @@ def delete_event(*, event, actor, confirmation_text, administrative_override=Fal
     if administrative_override and len(reason.strip()) > 4000:
         raise ValidationError({"reason": "The administrative reason must be 4,000 characters or fewer."})
     event = Event.objects.select_for_update().get(pk=event.pk)
+    agenda = EventAgenda.objects.select_for_update().filter(event_id=event.pk).first()
+    if expected_agenda_revision is not None or expected_agenda_publication_status is not None or expected_agenda_item_count is not None:
+        if agenda is None:
+            if any(value is not None for value in (expected_agenda_revision, expected_agenda_publication_status, expected_agenda_item_count)):
+                raise ValidationError({"agenda": "The reviewed agenda state is stale; refresh and retry."})
+        else:
+            actual_count = agenda.items.count()
+            if (
+                expected_agenda_revision != agenda.revision
+                or expected_agenda_publication_status != agenda.publication_status
+                or expected_agenda_item_count != actual_count
+            ):
+                raise ValidationError({"agenda": "The reviewed agenda state is stale; refresh and retry."})
     eligibility = event_deletion_eligibility(event)
     if not eligibility["eligible"] and (not administrative_override or "sponsorship arrangement" in eligibility["reason"]):
         raise ValidationError({"event": eligibility["reason"]})

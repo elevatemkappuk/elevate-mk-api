@@ -12,6 +12,10 @@ from events.assignment_views import (
     EventSpeakerAssignmentListView, EventSpeakerAssignmentReinstateView,
     SpeakerAssignmentHistoryView,
 )
+from events.agenda_views import (
+    EventAgendaItemCreateView, EventAgendaItemDetailView, EventAgendaItemRemoveView,
+    EventAgendaPublishView, EventAgendaUnpublishView, EventAgendaView, EventReschedulePreviewView,
+)
 
 urlpatterns = [
     path("events/<int:parent_id>/speakers/", EventSpeakerAssignmentListView.as_view(), name="event-speaker-assignment-list"),
@@ -44,6 +48,13 @@ urlpatterns = [
     path("events/<int:pk>/media/<int:media_id>/access/", EventMediaAccessView.as_view(), name="event-media-access"),
     path("events/<int:pk>/delete/", EventDeleteView.as_view(), name="event-delete"),
     path("events/<int:pk>/reschedule/", EventRescheduleView.as_view(), name="event-reschedule"),
+    path("events/<int:event_id>/agenda/", EventAgendaView.as_view(), name="event-agenda"),
+    path("events/<int:event_id>/agenda/items/", EventAgendaItemCreateView.as_view(), name="event-agenda-item-create"),
+    path("events/<int:event_id>/agenda/items/<int:item_id>/", EventAgendaItemDetailView.as_view(), name="event-agenda-item-detail"),
+    path("events/<int:event_id>/agenda/items/<int:item_id>/remove/", EventAgendaItemRemoveView.as_view(), name="event-agenda-item-remove"),
+    path("events/<int:event_id>/agenda/publish/", EventAgendaPublishView.as_view(), name="event-agenda-publish"),
+    path("events/<int:event_id>/agenda/unpublish/", EventAgendaUnpublishView.as_view(), name="event-agenda-unpublish"),
+    path("events/<int:event_id>/reschedule/preview/", EventReschedulePreviewView.as_view(), name="event-reschedule-preview"),
     path("events/<int:pk>/complete/", EventCompletionView.as_view(), name="event-complete"),
     path("events/<int:pk>/<str:transition>/", EventTransitionView.as_view(), name="event-transition"),
     path("event-series/", EventSeriesListCreateView.as_view(), name="event-series-list-create"),
