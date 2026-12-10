@@ -1,6 +1,6 @@
 # Sponsor Management V1 — Database Foundation
 
-Status: Phase 1 database foundation, Phase 2 Sponsor profile backend, Phase 3 sponsorship arrangement backend, and Phase 4 protected branding/agreement media backend implemented. Recognition and CRM frontend workflows remain future phases.
+Status: Sponsor identity, sponsorship agreement, recognition, historical capture, protected media, reporting and CRM workflows are implemented. Final hardening and regression verification remain release gates.
 
 ## Terminology convention
 
@@ -24,6 +24,7 @@ Agreement documents are nested under
 `/api/v1/sponsors/arrangements/{id}/documents/`. They are confidential
 commercial records: only CRM Admin and CRM Manager may read their metadata or
 protected bytes, and only those roles may mutate them. Only PDF files with an
+`application/pdf` MIME type and valid PDF structure are accepted.
 The shared `events.pdf_validation` service validates the declared
 `application/pdf` MIME type, PDF signature, terminal EOF marker and parsed PDF
 structure before storage, with a 100 MiB input limit, 500-page limit, 10,000

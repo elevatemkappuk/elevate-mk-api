@@ -166,7 +166,7 @@ class SponsorBrandingDetailView(SponsorMediaBaseView):
 class SponsorBrandingProtectedReadView(SponsorMediaBaseView):
     def _get_active(self, pk, branding_id):
         try:
-            return SponsorBranding.objects.get(pk=branding_id, sponsor_id=pk)
+            return SponsorBranding.objects.get(pk=branding_id, sponsor_id=pk, is_active=True)
         except SponsorBranding.DoesNotExist:
             raise Http404
 

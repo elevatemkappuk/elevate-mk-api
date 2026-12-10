@@ -182,6 +182,14 @@ class SponsorMediaAPITests(TestCase):
         response = self.client.get(f"/api/v1/sponsors/{self.sponsor.pk}/branding/{branding_id}/access/")
         self.assertEqual(response.status_code, 200)
 
+        branding = SponsorBranding.objects.get(pk=branding_id)
+        branding.is_active = False
+        branding.save(update_fields=["is_active"])
+        self.assertEqual(
+            self.client.get(f"/api/v1/sponsors/{self.sponsor.pk}/branding/{branding_id}/access/").status_code,
+            404,
+        )
+
     @patch("sponsors.media_services.default_storage.exists", return_value=True)
     @patch("sponsors.media_services.default_storage.save", side_effect=lambda key, content: key)
     def test_agreement_document_upload_metadata_access_and_removal(self, save, exists):
