@@ -615,7 +615,7 @@ class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
                 if field in allowed
             }
             persisted = EventMedia.objects.get(pk=obj.pk)
-            updated = update_media(media=persisted, actor=request.user, **values)
+            updated = update_media(media=persisted, actor=request.user, expected_revision=persisted.revision, **values)
             obj.pk = updated.pk
             for field in allowed:
                 setattr(obj, field, getattr(updated, field))
@@ -646,7 +646,8 @@ class EventMediaAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
         obj.updated_at = created.updated_at
 
     def delete_model(self, request, obj):
-        remove_media(media=obj, actor=request.user)
+        persisted = EventMedia.objects.get(pk=obj.pk)
+        remove_media(media=persisted, actor=request.user, expected_revision=persisted.revision)
 
     def delete_queryset(self, request, queryset):
         for obj in queryset:

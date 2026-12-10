@@ -6,6 +6,9 @@ DROP TRIGGER IF EXISTS events_eventagenda_owner_immutable ON events_eventagenda;
 DROP TRIGGER IF EXISTS events_eventagendaitem_owner_immutable ON events_eventagendaitem;
 DROP TRIGGER IF EXISTS events_eventspeaker_owner_immutable ON events_eventspeaker;
 DROP FUNCTION IF EXISTS events_agenda_ownership_guard();
+DROP FUNCTION IF EXISTS events_eventagenda_ownership_guard();
+DROP FUNCTION IF EXISTS events_eventagendaitem_ownership_guard();
+DROP FUNCTION IF EXISTS events_eventspeaker_ownership_guard();
 
 CREATE FUNCTION events_eventagenda_ownership_guard()
 RETURNS trigger
@@ -57,7 +60,12 @@ FOR EACH ROW EXECUTE FUNCTION events_eventspeaker_ownership_guard();
 """
 
 
-REVERSE_SQL = """
+REVERSE_SQL = ""
+
+# The pre-0017 shared trigger implementation is intentionally not restored on
+# rollback: it references table-specific OLD/NEW columns and is defective.
+# Keeping corrected triggers in place is safer than reintroducing that state.
+LEGACY_REVERSE_SQL = """
 DROP TRIGGER IF EXISTS events_eventspeaker_owner_immutable ON events_eventspeaker;
 DROP TRIGGER IF EXISTS events_eventagendaitem_owner_immutable ON events_eventagendaitem;
 DROP TRIGGER IF EXISTS events_eventagenda_owner_immutable ON events_eventagenda;

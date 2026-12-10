@@ -908,6 +908,7 @@ class EventMedia(models.Model):
     width = models.PositiveIntegerField(null=True, blank=True)
     height = models.PositiveIntegerField(null=True, blank=True)
     display_order = models.PositiveIntegerField(default=0)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
     access_mode = models.CharField(max_length=24, choices=AccessMode.choices, default=AccessMode.STAFF_ONLY)
     is_active = models.BooleanField(default=True)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_media_uploaded")
@@ -922,6 +923,7 @@ class EventMedia(models.Model):
             models.CheckConstraint(condition=Q(source_type="UPLOAD", storage_object_key__gt="") | Q(source_type="EXTERNAL", external_provider__gt="", external_video_id__gt=""), name="event_media_source_shape"),
             models.UniqueConstraint(fields=["event", "purpose"], condition=Q(purpose="COVER", is_active=True), name="event_one_active_cover"),
             models.UniqueConstraint(fields=["series", "purpose"], condition=Q(purpose="COVER", is_active=True), name="series_one_active_cover"),
+            models.CheckConstraint(condition=Q(revision__gt=0), name="event_media_revision_positive"),
         ]
 
     def clean(self):

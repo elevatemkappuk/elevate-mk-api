@@ -553,11 +553,125 @@ cross-repository baseline.
 
 ## Specialist review
 
-No independent Architect, Backend, Frontend, QA, or OWASP specialist sign-off
-is present in the available workspace evidence for this implementation snapshot. This
-documentation pass is a source-level consistency review, not a substitute for
-those reviews or for final hardening.
+The independent Phase 9.3 OWASP review and focused follow-up are recorded in
+the available workspace evidence. No Critical or High issue was confirmed, but
+the follow-up reconfirmed the unresolved Medium EventMedia stale-write risk
+and residual structural media-validation limitation. No specialist approval or
+security acceptance is claimed; runtime and release verification remain
+separate requirements.
 
 ## Source-level verification register
 
 Added but not executed: focused Pillow validation, client-MIME spoof rejection, dimension limits, opaque storage-key generation, and private-storage fail-closed specifications in `events/test_venue_photos.py`. Static AST parsing and `git diff --check` passed. Tests, migrations, operational databases, S3, scanners, dependency changes, and runtime endpoint probes were intentionally not performed.
+
+## Phase 9.3 security hardening evidence — 2026-12-10
+
+An independent OWASP Security Auditor review covered the Events API and
+affected CRM security-sensitive workflows. No Critical or High finding was
+confirmed. The following dispositions are authoritative for Phase 9.3:
+
+- **EVENTS-MEDIA-001 — Partially remediated.** Upload signatures are checked,
+  PDF content uses the existing validator, and the persisted MIME value is
+  derived server-side. Targeted media regression and the complete Events suite
+  passed in an isolated PostgreSQL database. Deeper image/video structural
+  validation, resource-consumption review and real-storage verification remain
+  outstanding.
+- **EVENTS-MEDIA-002 — Deferred / unresolved.** Media-row locking and a
+  client-visible expected-revision contract require separately authorised
+  model/API changes and are not claimed as remediated.
+- **EVENTS-REVISION-001 — Deferred / unresolved.** General Event optimistic
+  revision protection remains outside this stage and requires separate
+  model/API/migration authorization.
+- **EVENTS-MIGRATION-001 — Remediated in source.** Migration 0017 no longer
+  recreates the defective shared trigger on reverse; corrected trigger state is
+  retained. Deployment and rollback validation remain release requirements.
+- **OPENAPI-SESSION-001 — Remediated in source.** Protected documentation
+  routes now use `CrmSessionAuthentication`; runtime session-expiry and
+  revocation verification remain outstanding.
+
+Phase 9.3 verification passed the isolated Events suite (299/299), Django
+system checks, application/specification checks, and the Angular suite
+(1,067/1,067). The migration consistency command reported no model changes but
+also warned that the explicitly named disposable database did not exist for
+migration-history inspection. PostgreSQL archive-versus-Agenda concurrency,
+real S3/provider behavior, browser authorization/privacy UAT, deployment
+parity, and final runtime acceptance remain unverified or deferred.
+
+The complete Django run attempted 1,973 tests on disposable PostgreSQL. The
+four documentation failures were stale assertions about stock session
+authentication and were corrected; the focused documentation class subsequently
+passed 6/6. Eleven remaining full-suite errors were environmental/provider or
+Windows concurrency failures, including unavailable S3 and subprocesses
+observing incomplete test schema state. The full suite is therefore not claimed
+as passed on this workstation.
+
+Phase 9.3 reconciliation reran the complete suite with the Phase 9.1 isolated
+storage configuration (`USE_S3_STORAGE=false`): **1,978/1,978 passed**,
+including five newly added Agenda concurrency tests. The previous 11-error run
+was individually classified: S3-backed compensation tests ran with an
+unavailable provider; Windows concurrency workers observed incomplete test
+schema state; and four documentation failures asserted the superseded stock
+session authenticator. The storage-isolated rerun and the focused documentation
+class (6/6) pass without weakened assertions. Real S3 integration remains a
+separate release verification requirement.
+
+### Phase 9.3 migration and Agenda concurrency reconciliation
+
+Dedicated PostgreSQL concurrency coverage is implemented in
+`events/test_agenda_concurrency.py`. It uses separate Django thread
+connections, deterministic Event-row lock handoff, and covers Agenda item
+creation, editing, removal, publication, unpublication and Event schedule
+changes racing with archival. The focused command passed **5/5**.
+
+Migration 0017 was modified in Phase 9.3 before any evidence of distribution or
+application outside disposable databases was found. Its reverse operation is
+intentionally asymmetric: it leaves corrected table-specific ownership
+triggers in place rather than restoring the defective shared trigger. Reverse/
+reapply verification exposed and corrected a genuine idempotency defect; the
+forward SQL now drops corrected functions before recreating them. Disposable
+PostgreSQL verification completed fresh application, 0017 -> 0016 reverse,
+trigger inspection, and 0016 -> 0017 reapplication. The three expected
+table-specific triggers were present after reapplication.
+
+The reverse path must not be described as restoring the pre-0017 schema. Any
+deployment rollback below 0017 requires release-owner review.
+
+### Phase 9.3 final EventMedia remediation — 2026-12-10
+
+The previously open `EVENTS-MEDIA-002` stale-write finding is remediated for
+Event and Event Series media mutations. `EventMedia.revision` is a server-managed
+positive monotonic value, initialized to `1` by additive migration `0018`.
+Media PATCH and DELETE require `expected_revision`; the service locks the owning
+Event or Event Series first, re-fetches the target media row under lock, validates
+the expected value, and returns a privacy-safe `409` conflict when stale.
+Meaningful metadata, active-state, cover and ordering mutations advance revisions;
+no-op updates and rejected transactions do not. The CRM sends the saved revision
+and preserves an actionable conflict message.
+
+EventMedia creation remains parent-serialized and does not require a media
+revision because no existing row is overwritten. The current EventMedia API has
+no in-place file replacement path, so no legacy replacement endpoint bypasses
+the contract. Event Series media shares the implementation. Venue/Space and
+Speaker photographs remain independently revision-protected by their existing
+services and were not changed here.
+
+JPEG, PNG and WebP uploads are now parsed with Pillow and checked for malformed
+content plus 8,000-pixel dimension and 40-million-pixel limits. PDF validation
+retains the bounded parser; MP4 validation remains framing/signature based. These
+checks are not malware scanning or complete video semantic validation. Real S3
+integration and production storage behavior remain release requirements.
+
+Verification: dedicated EventMedia concurrency **2/2**; Events suite **307/307**;
+complete isolated Django suite **1,981/1,981**; migration `0018` forward, reverse
+to `0016`, and reapplication passed on disposable PostgreSQL; system checks passed;
+CRM Angular **1,067/1,067**; application/specification TypeScript checks passed;
+and production build passed with existing CSS budget warnings. The focused
+independent OWASP follow-up confirmed two residual implementation issues in
+its source review: optional direct-service revision arguments (EM-001) and
+pre-commit storage deletion (EM-002). Both were remediated in this workstream:
+the service boundary now requires expected_revision and Django Admin supplies
+the persisted revision; removal cleanup is registered with transaction.on_commit.
+The follow-up also records that MP4 validation remains framing/signature based
+rather than full container, codec or malware analysis. The review provided
+findings, not specialist approval or acceptance. Operational databases were
+not modified.

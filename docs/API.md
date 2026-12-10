@@ -309,7 +309,7 @@ baseline and working-tree review limitations.
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
 | `GET` / `POST` | `/api/v1/events/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
-| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/events/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE`; body requires the current server-managed `expected_revision`, with stale mutations returning `409` |
 | `GET` | `/api/v1/events/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the event |
 | `GET` | `/api/v1/events/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event |
 | `DELETE` | `/api/v1/events/{id}/delete/` | `EVENTS_DELETE` and explicit confirmation |
@@ -394,7 +394,7 @@ contribution and commitment records remain available for authorized historical
 fulfilment-status management after arrangement expiry or closure; creation of
 new obligations and non-status historical rewriting are lifecycle restricted.
 | `GET` / `POST` | `/api/v1/event-series/{id}/media/` | `EVENTS_READ` / `EVENTS_MEDIA_MANAGE` |
-| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE` |
+| `PATCH` / `DELETE` | `/api/v1/event-series/{id}/media/{media_id}/` | `EVENTS_MEDIA_MANAGE`; body requires the current server-managed `expected_revision`, with stale mutations returning `409` |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | CRM session; `EVENTS_READ`; active media owned by the series |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | CRM session; `EVENTS_READ`; active upload owned by the Event Series |
 | `GET` / `POST` | `/api/v1/event-categories/` | GET: `EVENTS_READ`; POST: `EVENTS_CATEGORY_MANAGE` or legacy `EVENTS_TAXONOMY_MANAGE` |

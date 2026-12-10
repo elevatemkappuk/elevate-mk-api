@@ -375,9 +375,10 @@ class EventActivityEntrySerializer(serializers.Serializer):
 
 
 class EventMediaSerializer(serializers.ModelSerializer):
+    revision = serializers.IntegerField(read_only=True)
     class Meta:
         model = EventMedia
-        fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "external_provider", "external_video_id", "original_filename", "mime_type", "file_size", "title", "caption", "alt_text", "duration_seconds", "width", "height", "display_order", "access_mode", "is_active", "created_at", "updated_at"]
+        fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "external_provider", "external_video_id", "original_filename", "mime_type", "file_size", "title", "caption", "alt_text", "duration_seconds", "width", "height", "display_order", "revision", "access_mode", "is_active", "created_at", "updated_at"]
         read_only_fields = ["id", "public_id", "event", "series", "source_media", "purpose", "media_kind", "source_type", "original_filename", "mime_type", "file_size", "created_at", "updated_at"]
 
 
@@ -440,12 +441,17 @@ class EventMediaCreateSerializer(serializers.Serializer):
 
 
 class EventMediaUpdateSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
     caption = serializers.CharField(required=False, allow_blank=True)
     alt_text = serializers.CharField(max_length=255, required=False, allow_blank=True)
     access_mode = serializers.ChoiceField(choices=EventMedia.AccessMode.choices, required=False)
     display_order = serializers.IntegerField(min_value=0, required=False)
     is_active = serializers.BooleanField(required=False)
+
+
+class EventMediaRemovalSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1, required=True, write_only=True)
 
 
 class VenuePhotoSerializer(serializers.Serializer):
