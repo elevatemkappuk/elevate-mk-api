@@ -67,7 +67,7 @@ class ArrangementBaseView(APIView):
         response["Expires"] = "0"
         return response
 
-    def deny(self, *, operation, arrangement_id=None, reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage sponsorship arrangements."):
+    def deny(self, *, operation, arrangement_id=None, reason_code="SPONSOR_MANAGEMENT_REQUIRED", detail="You do not have permission to manage sponsorship agreements."):
         record_arrangement_denial(
             request=self.request,
             operation=operation,

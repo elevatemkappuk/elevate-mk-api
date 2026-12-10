@@ -157,7 +157,7 @@ def _locked_arrangement_context(arrangement_id):
         sponsor = Sponsor.objects.select_for_update().get(pk=arrangement_ref.sponsor_id)
         arrangement = SponsorshipArrangement.objects.select_for_update().get(pk=arrangement_id)
     except (Sponsor.DoesNotExist, SponsorshipArrangement.DoesNotExist) as exc:
-        raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
+        raise ValidationError({"arrangement": "The requested agreement does not exist."}) from exc
     return sponsor, arrangement
 
 
@@ -165,7 +165,7 @@ def _require_arrangement_writable(sponsor, arrangement):
     if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors are read-only."})
     if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED} or arrangement.effective_status == "ENDED":
-        raise ValidationError({"arrangement": "Ended or closed arrangements are read-only."})
+        raise ValidationError({"arrangement": "Ended or closed agreements are read-only."})
 
 
 @transaction.atomic
@@ -319,7 +319,7 @@ def update_agreement_document(*, arrangement_id, document_id, actor, expected_re
     _require_revision(arrangement, expected_arrangement_revision, "expected_arrangement_revision") if expected_arrangement_revision is not None else None
     document = SponsorshipAgreementDocument.objects.select_for_update().filter(pk=document_id, arrangement=arrangement).first()
     if document is None:
-        raise ValidationError({"document": "The document does not belong to this arrangement."})
+        raise ValidationError({"document": "The document does not belong to this agreement."})
     _require_revision(document, expected_revision)
     _require_arrangement_writable(sponsor, arrangement)
     if not document.is_active:
@@ -377,7 +377,7 @@ def remove_agreement_document(*, arrangement_id, document_id, actor, expected_re
         _require_revision(arrangement, expected_arrangement_revision, "expected_arrangement_revision")
     document = SponsorshipAgreementDocument.objects.select_for_update().filter(pk=document_id, arrangement=arrangement).first()
     if document is None:
-        raise ValidationError({"document": "The document does not belong to this arrangement."})
+        raise ValidationError({"document": "The document does not belong to this agreement."})
     _require_revision(document, expected_revision)
     _require_arrangement_writable(sponsor, arrangement)
     if not document.is_active:

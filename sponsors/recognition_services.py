@@ -95,7 +95,7 @@ def _historical_arrangement_revision(arrangement, cutoff):
     if historical_revision < 1:
         raise ValidationError({
             "historical_recognition":
-            "Reliable historical arrangement revision facts are unavailable for this Event."
+            "Reliable historical agreement revision facts are unavailable for this Event."
         })
     return historical_revision
 
@@ -291,13 +291,13 @@ def _event_arrangement_context(event_id, arrangement_id, *, require_inherited):
         event_ref = Event.objects.only("pk", "series_id").get(pk=event_id)
         arrangement_ref = SponsorshipArrangement.objects.only("pk", "scope", "event_id", "event_series_id", "sponsor_id").get(pk=arrangement_id)
     except (Event.DoesNotExist, SponsorshipArrangement.DoesNotExist) as exc:
-        raise ValidationError({"resource": "The requested Event or arrangement does not exist."}) from exc
+        raise ValidationError({"resource": "The requested Event or agreement does not exist."}) from exc
     is_inherited = arrangement_ref.scope == ArrangementScope.EVENT_SERIES and arrangement_ref.event_series_id == event_ref.series_id and event_ref.series_id is not None
     is_direct = arrangement_ref.scope == ArrangementScope.EVENT and arrangement_ref.event_id == event_ref.pk
     if require_inherited and not is_inherited:
-        raise ValidationError({"arrangement": "The arrangement is not inherited by this Event."})
+        raise ValidationError({"arrangement": "The agreement is not inherited by this Event."})
     if not require_inherited and not (is_direct or is_inherited):
-        raise ValidationError({"arrangement": "The arrangement is not associated with this Event."})
+        raise ValidationError({"arrangement": "The agreement is not associated with this Event."})
     if event_ref.series_id:
         EventSeries.objects.select_for_update().get(pk=event_ref.series_id)
     event = Event.objects.select_for_update().get(pk=event_id)

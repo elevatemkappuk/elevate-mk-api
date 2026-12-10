@@ -275,6 +275,22 @@ class SponsorAPITests(TestCase):
                 self.assertIsNone(item["status_before"])
                 self.assertIsNone(item["status_after"])
 
+    @patch("sponsors.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_lifecycle_audit_failure_rolls_back_archival(self, _record_audit):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Rollback sponsor")
+        self.client.force_authenticate(self.admin)
+        with self.assertRaises(RuntimeError):
+            self.client.post(f"{self.url}{sponsor.pk}/lifecycle/", {
+                "action": "archive", "expected_revision": sponsor.revision,
+                "justification": "Archive for rollback verification",
+            }, format="json")
+        sponsor.refresh_from_db()
+        self.assertFalse(sponsor.is_archived)
+        self.assertEqual(sponsor.revision, 1)
+        self.assertFalse(AuditEvent.objects.filter(
+            entity_type="Sponsor", entity_id=str(sponsor.pk), action=AuditEvent.Action.EVENT_ARCHIVED,
+        ).exists())
+
     def test_directory_filters_archived_and_classification_is_derived(self):
         Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Prospective")
         archived = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Archived", is_archived=True)

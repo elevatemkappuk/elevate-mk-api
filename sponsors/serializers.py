@@ -186,7 +186,7 @@ class SponsorActivitySerializer(serializers.Serializer):
             result.update({"event_id": event.pk, "event_name": event.name})
         if arrangement is not None:
             result["arrangement_id"] = arrangement.pk
-            result["arrangement_label"] = "Sponsorship arrangement"
+            result["arrangement_label"] = "Sponsorship agreement"
         if (metadata.get("operation") or "") == "SPONSOR_ARRANGEMENT_RENEWED" and arrangement is not None:
             predecessor_id = metadata.get("renewed_from_arrangement_id")
             predecessor = arrangements.get(str(predecessor_id)) if predecessor_id is not None else None

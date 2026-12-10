@@ -131,8 +131,12 @@ def _verify_confirmation(token, values, matches):
         raise ValidationError({"confirm_distinct": "The duplicate review is stale; review candidates again."})
 
 
-def _audit(*, action, sponsor, actor, request=None, changes=None, reason=None):
+def _audit(*, action, sponsor, actor, request=None, changes=None, reason=None, status_before=None, status_after=None):
     metadata = {"operation": str(action), "outcome": "SUCCEEDED", "fields": sorted((changes or {}).keys())}
+    if status_before is not None:
+        metadata["status_before"] = str(status_before)
+    if status_after is not None:
+        metadata["status_after"] = str(status_after)
     if reason:
         metadata["reason"] = reason
         metadata["reason_provided"] = True
@@ -232,7 +236,7 @@ def change_lifecycle(*, sponsor, actor, expected_revision, action, justification
             | Q(status=ArrangementStatus.CONFIRMED, end_date__gte=today)
         ).exists()
         if blocked:
-            raise ValidationError({"is_archived": "The Sponsor has an arrangement that must be completed or cancelled before archiving."})
+            raise ValidationError({"is_archived": "The Sponsor has an agreement that must be completed or cancelled before archiving."})
         locked.is_archived = True
         audit_action = AuditEvent.Action.EVENT_ARCHIVED
     else:

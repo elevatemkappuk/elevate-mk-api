@@ -60,11 +60,11 @@ class ArrangementCreateSerializer(StrictInputMixin, ArrangementFinancialFieldsMi
         event_id = attrs.get("event_id")
         series_id = attrs.get("event_series_id")
         if scope == ArrangementScope.EVENT and (not event_id or series_id):
-            raise serializers.ValidationError({"scope": "Event arrangements require exactly one Event target."})
+            raise serializers.ValidationError({"scope": "Event agreements require exactly one Event target."})
         if scope == ArrangementScope.EVENT_SERIES and (not series_id or event_id):
-            raise serializers.ValidationError({"scope": "Event Series arrangements require exactly one Event Series target."})
+            raise serializers.ValidationError({"scope": "Event Series agreements require exactly one Event Series target."})
         if scope == ArrangementScope.ORGANIZATION_WIDE and (event_id or series_id):
-            raise serializers.ValidationError({"scope": "Organization-wide arrangements have no target."})
+            raise serializers.ValidationError({"scope": "Organisation-wide agreements have no target."})
         return attrs
 
 
@@ -195,13 +195,13 @@ class ArrangementChildRepresentationSerializer(serializers.Serializer):
 
 
 ARRANGEMENT_ACTIVITY_LABELS = {
-    "SPONSOR_ARRANGEMENT_CREATED": "Arrangement created",
-    "SPONSOR_ARRANGEMENT_DRAFT_UPDATED": "Draft arrangement updated",
-    "SPONSOR_ARRANGEMENT_CONFIRMED": "Arrangement confirmed",
-    "SPONSOR_ARRANGEMENT_AMENDED": "Arrangement amended",
-    "SPONSOR_ARRANGEMENT_TERMINATED": "Arrangement terminated",
-    "SPONSOR_ARRANGEMENT_CANCELLED": "Arrangement cancelled",
-    "SPONSOR_ARRANGEMENT_RENEWED": "Arrangement renewed",
+    "SPONSOR_ARRANGEMENT_CREATED": "Agreement created",
+    "SPONSOR_ARRANGEMENT_DRAFT_UPDATED": "Draft agreement updated",
+    "SPONSOR_ARRANGEMENT_CONFIRMED": "Agreement confirmed",
+    "SPONSOR_ARRANGEMENT_AMENDED": "Agreement amended",
+    "SPONSOR_ARRANGEMENT_TERMINATED": "Agreement terminated",
+    "SPONSOR_ARRANGEMENT_CANCELLED": "Agreement cancelled",
+    "SPONSOR_ARRANGEMENT_RENEWED": "Agreement renewed",
     "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_AUTHORIZED": "Public recognition authorised",
     "SPONSOR_ARRANGEMENT_PUBLIC_RECOGNITION_WITHDRAWN": "Public recognition withdrawn",
     "SPONSOR_ARRANGEMENT_CONTRIBUTION_CREATED": "Non-financial contribution added",
@@ -240,7 +240,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
 
     def get_label(self, instance):
         operation = self._operation(instance)
-        return ARRANGEMENT_ACTIVITY_LABELS.get(operation, "Arrangement activity")
+        return ARRANGEMENT_ACTIVITY_LABELS.get(operation, "Agreement activity")
 
     def get_actor(self, instance):
         actor = instance.actor_user
@@ -275,7 +275,7 @@ class ArrangementActivitySerializer(serializers.Serializer):
         if event is None:
             event_id = (instance.metadata or {}).get("event_id")
             event = self.context.get("events", {}).get(str(event_id)) if event_id else None
-        result = {"arrangement_id": arrangement.pk, "arrangement_label": "Sponsorship arrangement"}
+        result = {"arrangement_id": arrangement.pk, "arrangement_label": "Sponsorship agreement"}
         if event is not None:
             result.update({"event_id": event.pk, "event_name": event.name})
         if self._operation(instance) == "SPONSOR_ARRANGEMENT_RENEWED":

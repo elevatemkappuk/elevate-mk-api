@@ -48,6 +48,18 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.data["status"], "CONFIRMED")
         self.assertEqual(response.data["outstanding_amount"], "100.00")
 
+    def test_archived_sponsor_cannot_receive_a_new_arrangement(self):
+        self.sponsor.is_archived = True
+        self.sponsor.save(update_fields=["is_archived"])
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "FINANCIAL", "agreed_amount": "100.00",
+        }, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("sponsor_id", response.data)
+        self.assertFalse(SponsorshipArrangement.objects.filter(sponsor=self.sponsor).exists())
+
     def test_lifecycle_activity_persists_reason_and_status_transition(self):
         self.client.force_authenticate(self.admin)
         created = self.client.post(self.url, {
@@ -66,14 +78,14 @@ class SponsorshipArrangementAPITests(TestCase):
         )
         self.assertEqual(terminated.status_code, 200, terminated.data)
         activity = self.client.get(f"{self.url}{created['id']}/activity/")
-        termination = next(entry for entry in activity.data["results"] if entry["label"] == "Arrangement terminated")
+        termination = next(entry for entry in activity.data["results"] if entry["label"] == "Agreement terminated")
         self.assertEqual(termination["reason"], "Agreement ended early")
         self.assertEqual((termination["status_before"], termination["status_after"]), ("CONFIRMED", "TERMINATED"))
         self.assertEqual(termination["changes"], {"status": {"from": "CONFIRMED", "to": "TERMINATED"}})
 
         self.client.force_authenticate(self.viewer)
         viewer_activity = self.client.get(f"{self.url}{created['id']}/activity/")
-        viewer_termination = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Arrangement terminated")
+        viewer_termination = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Agreement terminated")
         self.assertIsNone(viewer_termination["reason"])
         self.assertIsNone(viewer_termination["status_before"])
         self.assertIsNone(viewer_termination["status_after"])
@@ -180,7 +192,7 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertTrue(response.data["results"])
         self.assertTrue({"id", "action", "label", "occurred_at", "entity_type", "entity_id", "actor", "fields"}.issubset(response.data["results"][0]))
         labels = {entry["label"] for entry in response.data["results"]}
-        self.assertIn("Arrangement created", labels)
+        self.assertIn("Agreement created", labels)
         self.assertIn("Non-financial contribution added", labels)
         self.assertTrue(all("agreed_amount" not in entry["fields"] for entry in response.data["results"]))
         self.assertEqual(response.data["results"][0]["actor"]["display_name"], "Arrangement Admin")
@@ -218,7 +230,7 @@ class SponsorshipArrangementAPITests(TestCase):
 
         activity = self.client.get(f"{self.url}{created['id']}/activity/")
         self.assertEqual(activity.status_code, 200)
-        amendment = next(entry for entry in activity.data["results"] if entry["label"] == "Arrangement amended")
+        amendment = next(entry for entry in activity.data["results"] if entry["label"] == "Agreement amended")
         self.assertEqual(amendment["reason"], "Updated sponsorship commitment")
         self.assertEqual(amendment["changes"], {
             "agreement_summary": {"from": "Initial terms", "to": "Updated terms"},
@@ -231,7 +243,7 @@ class SponsorshipArrangementAPITests(TestCase):
         self.client.force_authenticate(self.viewer)
         viewer_activity = self.client.get(f"{self.url}{created['id']}/activity/")
         self.assertEqual(viewer_activity.status_code, 200)
-        viewer_amendment = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Arrangement amended")
+        viewer_amendment = next(entry for entry in viewer_activity.data["results"] if entry["label"] == "Agreement amended")
         self.assertIsNone(viewer_amendment["reason"])
         self.assertEqual(viewer_amendment["changes"], {})
         self.assertEqual(viewer_amendment["fields"], [])

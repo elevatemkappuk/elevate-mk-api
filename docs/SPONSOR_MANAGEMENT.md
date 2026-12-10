@@ -2,6 +2,12 @@
 
 Status: Phase 1 database foundation, Phase 2 Sponsor profile backend, Phase 3 sponsorship arrangement backend, and Phase 4 protected branding/agreement media backend implemented. Recognition and CRM frontend workflows remain future phases.
 
+## Terminology convention
+
+“Sponsorship agreement” is the user-facing CRM term. `SponsorshipArrangement`
+and related arrangement terminology remain internal technical identifiers for
+models, database relationships, API routes, response fields and audit metadata.
+
 ## Phase 4 Sponsor media API
 
 Sponsor branding is managed through `/api/v1/sponsors/{id}/branding/`. Active CRM

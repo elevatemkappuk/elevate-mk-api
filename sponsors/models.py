@@ -171,10 +171,10 @@ class SponsorshipArrangement(models.Model):
         indexes = [models.Index(fields=["sponsor", "status", "start_date", "id"], name="sponsor_arrangement_state_idx"), models.Index(fields=["event", "status", "start_date"], name="sponsor_arrangement_event_idx"), models.Index(fields=["event_series", "status", "start_date"], name="sponsor_arrangement_series_idx")]
     def clean(self):
         errors = {}
-        if self.scope == ArrangementScope.EVENT and (not self.event_id or self.event_series_id): errors["scope"] = "Event arrangements require one Event."
-        if self.scope == ArrangementScope.EVENT_SERIES and (not self.event_series_id or self.event_id): errors["scope"] = "Event Series arrangements require one Event Series."
-        if self.scope == ArrangementScope.ORGANIZATION_WIDE and (self.event_id or self.event_series_id): errors["scope"] = "Organization-wide arrangements have no target."
-        if self.status == ArrangementStatus.CONFIRMED and not self.start_date: errors["start_date"] = "Confirmed arrangements require a start date."
+        if self.scope == ArrangementScope.EVENT and (not self.event_id or self.event_series_id): errors["scope"] = "Event agreements require one Event."
+        if self.scope == ArrangementScope.EVENT_SERIES and (not self.event_series_id or self.event_id): errors["scope"] = "Event Series agreements require one Event Series."
+        if self.scope == ArrangementScope.ORGANIZATION_WIDE and (self.event_id or self.event_series_id): errors["scope"] = "Organisation-wide agreements have no target."
+        if self.status == ArrangementStatus.CONFIRMED and not self.start_date: errors["start_date"] = "Confirmed agreements require a start date."
         if self.status == ArrangementStatus.CONFIRMED and self.contribution_type in {ContributionType.FINANCIAL, ContributionType.MIXED} and (self.agreed_amount is None or self.agreed_amount <= 0) and not getattr(self, "_allow_zero_confirmed_amount", False): errors["agreed_amount"] = "Financial confirmation requires a positive amount."
         if self.agreed_amount is not None and self.received_amount > self.agreed_amount: errors["received_amount"] = "Received amount cannot exceed agreed amount."
         if errors: raise ValidationError(errors)
@@ -221,7 +221,7 @@ class SponsorshipArrangement(models.Model):
         return "ACTIVE"
 
     def save(self, *args, **kwargs): self.full_clean(); return super().save(*args, **kwargs)
-    def delete(self, *args, **kwargs): raise PermissionDenied("Arrangements cannot be permanently deleted.")
+    def delete(self, *args, **kwargs): raise PermissionDenied("Agreements cannot be permanently deleted.")
 
 
 class SponsorshipContribution(models.Model):
@@ -288,8 +288,8 @@ class EventSponsorshipExclusion(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["arrangement", "event"], name="sponsor_event_exclusion_unique")]
     def clean(self):
-        if self.arrangement_id and self.arrangement.scope != ArrangementScope.EVENT_SERIES: raise ValidationError({"arrangement": "Exclusions require Event Series arrangements."})
-        if self.arrangement_id and self.event_id and self.event.series_id != self.arrangement.event_series_id: raise ValidationError({"event": "The Event must belong to the arrangement's Event Series."})
+        if self.arrangement_id and self.arrangement.scope != ArrangementScope.EVENT_SERIES: raise ValidationError({"arrangement": "Exclusions require Event Series agreements."})
+        if self.arrangement_id and self.event_id and self.event.series_id != self.arrangement.event_series_id: raise ValidationError({"event": "The Event must belong to the agreement's Event Series."})
     def save(self, *args, **kwargs): self.full_clean(); return super().save(*args, **kwargs)
     def delete(self, *args, **kwargs): raise PermissionDenied("Sponsorship exclusions cannot be permanently deleted.")
 
@@ -308,12 +308,12 @@ class EventRecognitionSuppression(models.Model):
     def clean(self):
         if not self.reason.strip(): raise ValidationError({"reason": "A suppression reason is required."})
         if self.arrangement_id and self.arrangement.scope not in {ArrangementScope.EVENT, ArrangementScope.EVENT_SERIES}:
-            raise ValidationError({"arrangement": "Suppression requires an Event or Event Series arrangement."})
+            raise ValidationError({"arrangement": "Suppression requires an Event or Event Series agreement."})
         if self.arrangement_id and self.event_id:
             if self.arrangement.scope == ArrangementScope.EVENT and self.event_id != self.arrangement.event_id:
-                raise ValidationError({"event": "The Event must match the arrangement's Event."})
+                raise ValidationError({"event": "The Event must match the agreement's Event."})
             if self.arrangement.scope == ArrangementScope.EVENT_SERIES and self.event.series_id != self.arrangement.event_series_id:
-                raise ValidationError({"event": "The Event must belong to the arrangement's Event Series."})
+                raise ValidationError({"event": "The Event must belong to the agreement's Event Series."})
     def save(self, *args, **kwargs): self.full_clean(); return super().save(*args, **kwargs)
     def delete(self, *args, **kwargs): raise PermissionDenied("Recognition suppressions cannot be permanently deleted.")
 
@@ -373,7 +373,7 @@ class HistoricalEventSponsorshipSource(models.Model):
     def clean(self):
         if self.recognition_id and self.arrangement_id:
             if self.recognition.sponsor_id != self.arrangement.sponsor_id:
-                raise ValidationError({"arrangement": "The source arrangement must belong to the recognition Sponsor."})
+                raise ValidationError({"arrangement": "The source agreement must belong to the recognition Sponsor."})
             if self.recognition.event_id and self.arrangement.scope == ArrangementScope.EVENT and self.arrangement.event_id != self.recognition.event_id:
                 raise ValidationError({"arrangement": "The Event source must match the historical recognition Event."})
             if self.recognition.event_id and self.arrangement.scope == ArrangementScope.EVENT_SERIES and self.recognition.event.series_id != self.arrangement.event_series_id:

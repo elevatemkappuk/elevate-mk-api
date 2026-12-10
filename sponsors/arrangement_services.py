@@ -113,7 +113,7 @@ def _lock_arrangement(arrangement_id):
         # row first; related objects are loaded lazily when needed.
         return SponsorshipArrangement.objects.select_for_update().get(pk=arrangement_id)
     except SponsorshipArrangement.DoesNotExist as exc:
-        raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
+        raise ValidationError({"arrangement": "The requested agreement does not exist."}) from exc
 
 
 def _lock_sponsor(sponsor_id, *, allow_archived=False):
@@ -122,7 +122,7 @@ def _lock_sponsor(sponsor_id, *, allow_archived=False):
     except Sponsor.DoesNotExist as exc:
         raise ValidationError({"sponsor_id": "The requested Sponsor does not exist."}) from exc
     if sponsor.is_archived and not allow_archived:
-        raise ValidationError({"sponsor_id": "Archived Sponsors cannot receive arrangements."})
+        raise ValidationError({"sponsor_id": "Archived Sponsors cannot receive agreements."})
     return sponsor
 
 
@@ -151,38 +151,38 @@ def renewal_available(arrangement, *, sponsor=None):
 def _lock_target(*, scope, event_id=None, event_series_id=None):
     if scope == ArrangementScope.EVENT:
         if not event_id or event_series_id:
-            raise ValidationError({"scope": "Event arrangements require exactly one Event target."})
+            raise ValidationError({"scope": "Event agreements require exactly one Event target."})
         try:
             event = Event.objects.select_for_update().get(pk=event_id)
         except Event.DoesNotExist as exc:
             raise ValidationError({"event_id": "The requested Event does not exist."}) from exc
         if event.is_archived:
-            raise ValidationError({"event_id": "Archived Events cannot receive arrangements."})
+            raise ValidationError({"event_id": "Archived Events cannot receive agreements."})
         return {"event": event, "event_series": None}
     if scope == ArrangementScope.EVENT_SERIES:
         if not event_series_id or event_id:
-            raise ValidationError({"scope": "Event Series arrangements require exactly one Event Series target."})
+            raise ValidationError({"scope": "Event Series agreements require exactly one Event Series target."})
         try:
             series = EventSeries.objects.select_for_update().get(pk=event_series_id)
         except EventSeries.DoesNotExist as exc:
             raise ValidationError({"event_series_id": "The requested Event Series does not exist."}) from exc
         if not series.is_active:
-            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive arrangements."})
+            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive agreements."})
         return {"event": None, "event_series": series}
     if scope == ArrangementScope.ORGANIZATION_WIDE and (event_id or event_series_id):
-        raise ValidationError({"scope": "Organization-wide arrangements have no target."})
+        raise ValidationError({"scope": "Organisation-wide agreements have no target."})
     if scope != ArrangementScope.ORGANIZATION_WIDE:
-        raise ValidationError({"scope": "Choose a valid arrangement scope."})
+        raise ValidationError({"scope": "Choose a valid agreement scope."})
     return {"event": None, "event_series": None}
 
 
 def _validate_arrangement_target(arrangement):
     if arrangement.scope == ArrangementScope.EVENT and arrangement.event_id:
         if arrangement.event.is_archived:
-            raise ValidationError({"event_id": "Archived Events cannot receive arrangements."})
+            raise ValidationError({"event_id": "Archived Events cannot receive agreements."})
     if arrangement.scope == ArrangementScope.EVENT_SERIES and arrangement.event_series_id:
         if not arrangement.event_series.is_active:
-            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive arrangements."})
+            raise ValidationError({"event_series_id": "Inactive Event Series cannot receive agreements."})
 
 
 def _save_arrangement(arrangement, *, actor, fields):
@@ -248,9 +248,9 @@ def update_draft(*, arrangement_id, actor, expected_revision, request=None, **va
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.DRAFT:
-        raise ValidationError({"status": "Only draft arrangements can be edited directly; use amendment for confirmed arrangements."})
+        raise ValidationError({"status": "Only draft agreements can be edited directly; use amendment for confirmed agreements."})
     if sponsor.is_archived:
-        raise ValidationError({"sponsor": "Archived Sponsors cannot have arrangements edited."})
+        raise ValidationError({"sponsor": "Archived Sponsors cannot have agreements edited."})
     fields = _apply_target(arrangement, values)
     for field, value in values.items():
         setattr(arrangement, field, value)
@@ -273,7 +273,7 @@ def confirm_arrangement(*, arrangement_id, actor, expected_revision, request=Non
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.DRAFT:
-        raise ValidationError({"status": "Only draft arrangements can be confirmed."})
+        raise ValidationError({"status": "Only draft agreements can be confirmed."})
     if arrangement.sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be confirmed."})
     _validate_arrangement_target(arrangement)
@@ -303,7 +303,7 @@ def set_arrangement_public_recognition(*, arrangement_id, actor, expected_revisi
             "pk", "scope", "event_id", "event_series_id", "sponsor_id"
         ).get(pk=arrangement_id)
     except SponsorshipArrangement.DoesNotExist as exc:
-        raise ValidationError({"arrangement": "The requested arrangement does not exist."}) from exc
+        raise ValidationError({"arrangement": "The requested agreement does not exist."}) from exc
 
     # Existing target-scoped arrangement mutations use target -> Sponsor -> arrangement.
     _lock_target(scope=reference.scope, event_id=reference.event_id, event_series_id=reference.event_series_id)
@@ -320,10 +320,10 @@ def set_arrangement_public_recognition(*, arrangement_id, actor, expected_revisi
     )
     arrangement = next((item for item in locked_arrangements if item.pk == arrangement_id), None)
     if arrangement is None:
-        raise ValidationError({"arrangement": "The requested arrangement does not exist."})
+        raise ValidationError({"arrangement": "The requested agreement does not exist."})
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.CONFIRMED:
-        raise ValidationError({"status": "Only confirmed arrangements can manage public recognition."})
+        raise ValidationError({"status": "Only confirmed agreements can manage public recognition."})
     _validate_arrangement_target(arrangement)
 
     sources = list(
@@ -411,7 +411,7 @@ def amend_arrangement(*, arrangement_id, actor, expected_revision, request=None,
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status != ArrangementStatus.CONFIRMED:
-        raise ValidationError({"status": "Only confirmed arrangements can be amended."})
+        raise ValidationError({"status": "Only confirmed agreements can be amended."})
     if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be amended."})
     reason = str(values.pop("reason", "")).strip()
@@ -423,7 +423,7 @@ def amend_arrangement(*, arrangement_id, actor, expected_revision, request=None,
         if previous != value:
             changed_values[field] = (previous, value)
     if not changed_values:
-        raise ValidationError({"changes": "The amendment must change at least one arrangement field."})
+        raise ValidationError({"changes": "The amendment must change at least one agreement field."})
     for field, (_, value) in changed_values.items():
         setattr(arrangement, field, value)
     fields = set(changed_values)
@@ -450,9 +450,9 @@ def close_arrangement(*, arrangement_id, actor, expected_revision, action, reaso
     arrangement = _lock_arrangement(arrangement_id)
     _require_revision(arrangement, expected_revision)
     if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED}:
-        raise ValidationError({"status": "The arrangement is already closed."})
+        raise ValidationError({"status": "The agreement is already closed."})
     if action == ArrangementStatus.TERMINATED and arrangement.status != ArrangementStatus.CONFIRMED:
-        raise ValidationError({"status": "Only confirmed arrangements can be terminated."})
+        raise ValidationError({"status": "Only confirmed agreements can be terminated."})
     previous_status = arrangement.status
     arrangement.status = action
     _save_arrangement(arrangement, actor=actor, fields={"status"})
@@ -477,7 +477,7 @@ def renew_arrangement(*, arrangement_id, actor, expected_revision, reason, reque
     if sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot be renewed."})
     if not renewal_available(source, sponsor=sponsor):
-        raise ValidationError({"status": "Only active or ended confirmed arrangements can be renewed."})
+        raise ValidationError({"status": "Only active or ended confirmed agreements can be renewed."})
     if not str(reason or "").strip():
         raise ValidationError({"reason": "A reason is required when recording a renewal."})
     values = {
@@ -529,7 +529,7 @@ def create_child(*, arrangement_id, kind, actor, expected_revision, request=None
     if arrangement.sponsor.is_archived:
         raise ValidationError({"sponsor": "Archived Sponsors cannot receive new obligations."})
     if arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED} or arrangement.effective_status == "ENDED":
-        raise ValidationError({"status": "Ended or closed arrangements cannot receive new obligations."})
+        raise ValidationError({"status": "Ended or closed agreements cannot receive new obligations."})
     model, entity_type = _child_model(kind)
     child = model(arrangement=arrangement, **values)
     child.full_clean()
@@ -554,7 +554,7 @@ def update_child(*, arrangement_id, child_id, kind, actor, expected_revision,
     try:
         child = model.objects.select_for_update().get(pk=child_id, arrangement_id=arrangement.pk)
     except model.DoesNotExist as exc:
-        raise ValidationError({kind: "The child record does not belong to this arrangement."}) from exc
+        raise ValidationError({kind: "The child record does not belong to this agreement."}) from exc
     _require_revision(child, expected_revision)
     historical_only = arrangement.sponsor.is_archived or arrangement.status in {ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED} or arrangement.effective_status == "ENDED"
     if historical_only and set(values) - {"status"}:
