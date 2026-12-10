@@ -1,14 +1,14 @@
 from datetime import timedelta
 
 from django.db import IntegrityError, connection, transaction
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from unittest import skipUnless
 
 from events.models import Event, EventAgenda, EventAgendaItem, EventAgendaItemSpeaker, EventSpeaker, Speaker
 
 
-class EventAgendaModelTests(TestCase):
+class EventAgendaModelTests(TransactionTestCase):
     def setUp(self):
         self.start = timezone.now().replace(microsecond=0)
         self.event = Event.objects.create(
@@ -87,6 +87,27 @@ class EventAgendaModelTests(TestCase):
             with self.assertRaises(IntegrityError):
                 EventAgendaItemSpeaker.objects.create(agenda_item=item, event_speaker=assignment)
 
+    @skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL constraint behavior.")
+    def test_cross_event_association_update_is_rejected_by_database_trigger(self):
+        other_event = Event.objects.create(
+            name="Other agenda test event",
+            start_at=self.start + timedelta(days=1),
+            end_at=self.start + timedelta(days=1, hours=4),
+            timezone="UTC",
+        )
+        agenda = EventAgenda.objects.create(event=self.event)
+        item = EventAgendaItem.objects.create(agenda=agenda, title="Panel", start_at=self.start)
+        first_speaker = Speaker.objects.create(first_name="Grace", last_name="Hopper")
+        second_speaker = Speaker.objects.create(first_name="Katherine", last_name="Johnson")
+        first_assignment = EventSpeaker.objects.create(event=self.event, speaker=first_speaker)
+        second_assignment = EventSpeaker.objects.create(event=other_event, speaker=second_speaker)
+        link = EventAgendaItemSpeaker.objects.create(agenda_item=item, event_speaker=first_assignment)
+
+        with transaction.atomic():
+            with self.assertRaises(IntegrityError):
+                link.event_speaker = second_assignment
+                link.save(update_fields=["event_speaker"])
+
     @skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL deferrable uniqueness.")
     def test_valid_timestamp_swap_succeeds_when_constraint_is_deferred(self):
         agenda = EventAgenda.objects.create(event=self.event)
@@ -96,7 +117,7 @@ class EventAgendaModelTests(TestCase):
 
         with transaction.atomic():
             with connection.cursor() as cursor:
-                cursor.execute("SET CONSTRAINTS events_event_agenda_item_start_unique DEFERRED")
+                cursor.execute("SET CONSTRAINTS event_agenda_item_start_unique DEFERRED")
             first.start_at = second_time
             first.save(update_fields=["start_at", "updated_at"])
             second.start_at = self.start
@@ -115,7 +136,7 @@ class EventAgendaModelTests(TestCase):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 with connection.cursor() as cursor:
-                    cursor.execute("SET CONSTRAINTS events_event_agenda_item_start_unique DEFERRED")
+                    cursor.execute("SET CONSTRAINTS event_agenda_item_start_unique DEFERRED")
                 first.start_at = second_time
                 first.save(update_fields=["start_at", "updated_at"])
 

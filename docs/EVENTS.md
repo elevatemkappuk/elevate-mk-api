@@ -585,6 +585,13 @@ is acquired before Agenda locks, preserving the existing transaction ordering
 for archive-versus-mutation races. No new restrictions were added for completed,
 cancelled, postponed, or published Events beyond the existing workflows.
 
+Migration `0017_fix_agenda_ownership_triggers` preserves the Agenda database
+integrity guards while replacing the original shared ownership trigger with
+table-specific functions. This avoids PostgreSQL `OLD`/`NEW` record-shape
+errors when enforcing immutable ownership on EventAgenda, EventAgendaItem and
+EventSpeaker rows. The deferred cross-Event Agenda-item/Speaker constraint
+remains in place.
+
 ## Behavior and operational limits
 
 Lifecycle transitions are service-backed and emit `EVENT_*` audit events.

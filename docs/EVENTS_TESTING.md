@@ -185,6 +185,27 @@ unverified locally.
 Full-suite and PostgreSQL/parallel CI evidence remain separate acceptance
 requirements and are recorded only after execution.
 
+### Phase 9.1 Agenda trigger correction
+
+Migration `events.0017_fix_agenda_ownership_triggers` replaces the shared
+ownership trigger from migration 0016 with table-specific PostgreSQL trigger
+functions. Each function references only the ownership column present on its
+table, while the deferred `events_agenda_item_speaker_same_event` constraint
+trigger remains unchanged. This preserves immutable Event, Agenda and
+EventSpeaker ownership and cross-Event speaker-assignment enforcement.
+
+The focused Agenda model, API and service coverage passed 29 tests on a fresh
+isolated PostgreSQL database after the migration was applied. The complete
+Django suite passed 1,972 tests under the same migration chain. Dedicated
+archive-versus-Agenda concurrent race verification remains a separate Phase 9
+acceptance requirement; the existing Windows multiprocessing limitation does
+not change that requirement.
+
+The migration reverse operation restores the exact 0016 trigger definitions so
+the migration graph remains reversible. Rolling back below 0017 therefore
+restores the historical trigger defect; production databases must remain at
+0017 or later unless the corrected forward migration is reapplied.
+
 ## H2D lifecycle and publication integrity
 
 ### Source-verified behavior
