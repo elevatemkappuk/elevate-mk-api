@@ -132,6 +132,57 @@ class Event(models.Model):
         return self.name
 
 
+class EventAgenda(models.Model):
+    class PublicationStatus(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PUBLISHED = "PUBLISHED", "Published"
+
+    event = models.OneToOneField(Event, on_delete=models.PROTECT, related_name="agenda")
+    publication_status = models.CharField(max_length=16, choices=PublicationStatus.choices, default=PublicationStatus.DRAFT)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_agendas_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_agendas_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(publication_status__in=["DRAFT", "PUBLISHED"]), name="event_agenda_publication_status_valid"),
+            models.CheckConstraint(condition=Q(revision__gte=1), name="event_agenda_revision_positive"),
+        ]
+
+
+class EventAgendaItem(models.Model):
+    agenda = models.ForeignKey(EventAgenda, on_delete=models.PROTECT, related_name="items")
+    title = models.CharField(max_length=255)
+    description = models.TextField(max_length=4000, blank=True)
+    start_at = models.DateTimeField()
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_agenda_items_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_agenda_items_updated")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["start_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["agenda", "start_at"], name="event_agenda_item_start_unique", deferrable=models.Deferrable.IMMEDIATE),
+            models.CheckConstraint(condition=Q(revision__gte=1), name="event_agenda_item_revision_positive"),
+        ]
+
+
+class EventAgendaItemSpeaker(models.Model):
+    agenda_item = models.ForeignKey(EventAgendaItem, on_delete=models.PROTECT, related_name="speaker_links")
+    event_speaker = models.ForeignKey("events.EventSpeaker", on_delete=models.PROTECT, related_name="agenda_item_links")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="event_agenda_speaker_links_created")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["agenda_item", "event_speaker"], name="event_agenda_item_speaker_unique"),
+        ]
+
+
 class EventParticipation(models.Model):
     class Status(models.TextChoices):
         REGISTERED = "REGISTERED", "Registered"

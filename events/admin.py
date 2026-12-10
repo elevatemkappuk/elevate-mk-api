@@ -2,7 +2,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from events.models import (Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
+from events.models import (Event, EventAgenda, EventAgendaItem, EventAgendaItemSpeaker, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventTag, ExternalEventReference, FacilityCategory, FacilityDefinition, LayoutType, Venue, VenueContact, VenueFacility, VenueHireRate, VenueLayoutCapacity, VenuePhoto, VenueSpace, VenueSpaceFacility, VenueSpaceHireRate, VenueSpaceLayoutCapacity, VenueSpacePhoto)
 from events.photo_services import create_photo, remove_photo, update_photo
 from events.services import create_event_series, create_event_taxonomy, create_media, delete_event, remove_media, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, validate_external_video, validate_media_upload
 from events.venue_services import (assign_facility, create_space, create_venue, save_contact, save_facility_definition, save_space_rate, save_venue_rate, transition_space, transition_venue, update_space, update_venue, upsert_space_layout, upsert_venue_layout)
@@ -108,6 +108,40 @@ class EventsCapabilityAdminMixin:
 
     def has_delete_permission(self, request, obj=None):
         return super().has_delete_permission(request, obj=obj)
+
+
+class EventAgendaDiagnosticAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
+    """Read-only diagnostics; operational Agenda mutations belong in the CRM."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(EventAgenda)
+class EventAgendaAdmin(EventAgendaDiagnosticAdmin):
+    list_display = ("id", "event", "publication_status", "revision", "updated_at")
+    list_filter = ("publication_status",)
+    search_fields = ("event__name",)
+    readonly_fields = tuple(field.name for field in EventAgenda._meta.fields)
+
+
+@admin.register(EventAgendaItem)
+class EventAgendaItemAdmin(EventAgendaDiagnosticAdmin):
+    list_display = ("id", "agenda", "title", "start_at", "revision")
+    search_fields = ("title", "agenda__event__name")
+    readonly_fields = tuple(field.name for field in EventAgendaItem._meta.fields)
+
+
+@admin.register(EventAgendaItemSpeaker)
+class EventAgendaItemSpeakerAdmin(EventAgendaDiagnosticAdmin):
+    list_display = ("id", "agenda_item", "event_speaker", "created_at")
+    readonly_fields = tuple(field.name for field in EventAgendaItemSpeaker._meta.fields)
 
 
 class EventTaxonomyAdmin(EventsCapabilityAdminMixin, admin.ModelAdmin):
