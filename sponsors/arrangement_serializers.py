@@ -11,6 +11,7 @@ from sponsors.models import (
     Sponsor,
     SponsorshipArrangement,
     SponsorshipContribution,
+    validate_contribution_financial_fields,
 )
 from sponsors.serializers import SponsorRepresentationSerializer
 from sponsors.services import can_manage
@@ -45,6 +46,14 @@ class ArrangementFinancialFieldsMixin(serializers.Serializer):
         received = attrs.get("received_amount", getattr(self.instance, "received_amount", Decimal("0.00")))
         if agreed is not None and received > agreed:
             raise serializers.ValidationError({"received_amount": "Received amount cannot exceed agreed amount."})
+        errors = validate_contribution_financial_fields(
+            contribution_type=attrs.get("contribution_type", getattr(self.instance, "contribution_type", None)),
+            agreed_amount=agreed,
+            received_amount=received,
+            payment_due_date=attrs.get("payment_due_date", getattr(self.instance, "payment_due_date", None)),
+        )
+        if errors:
+            raise serializers.ValidationError(errors)
         return attrs
 
 

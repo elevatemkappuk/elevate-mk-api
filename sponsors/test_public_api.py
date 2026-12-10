@@ -53,6 +53,12 @@ class PublicSponsorRecognitionAPITests(TestCase):
         self.assertNotIn("agreement_summary", response.data["results"][0])
         self.assertNotIn("revision", response.data["results"][0])
 
+    def test_event_logo_route_rejects_a_sponsor_without_an_event_arrangement(self):
+        response = self.client.get(
+            f"/api/v1/public/events/{self.event.public_id}/sponsors/{self.other.pk}/logo/"
+        )
+        self.assertEqual(response.status_code, 404)
+
     def test_unpublished_event_is_not_enumerable(self):
         self.event.publication_status = Event.PublicationStatus.UNPUBLISHED
         self.event.save(update_fields=["publication_status"])

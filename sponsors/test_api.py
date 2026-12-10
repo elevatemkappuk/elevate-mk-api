@@ -21,9 +21,11 @@ class SponsorAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.admin = User.objects.create_user(email="sponsor-admin@example.invalid", password="testpass123", person_first_name="Sponsor", person_last_name="Admin", person_record_type=Person.RecordType.STAFF)
+        self.manager = User.objects.create_user(email="sponsor-manager@example.invalid", password="testpass123", person_first_name="Sponsor", person_last_name="Manager", person_record_type=Person.RecordType.STAFF)
         self.viewer = User.objects.create_user(email="sponsor-viewer@example.invalid", password="testpass123", person_first_name="Sponsor", person_last_name="Viewer", person_record_type=Person.RecordType.STAFF)
         actor = test_actor()
         StaffRoleAssignment.objects.assign_role(user=self.admin, role=StaffRole.objects.get(code=StaffRole.CRM_ADMIN), assigned_by=actor)
+        StaffRoleAssignment.objects.assign_role(user=self.manager, role=StaffRole.objects.get(code=StaffRole.CRM_MANAGER), assigned_by=actor)
         StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.objects.get(code=StaffRole.CRM_VIEWER), assigned_by=actor)
         self.url = "/api/v1/sponsors/"
 
@@ -142,6 +144,7 @@ class SponsorAPITests(TestCase):
             "sponsor_id": sponsor.pk, "scope": "ORGANIZATION_WIDE",
             "contribution_type": "FINANCIAL", "agreement_summary": "Initial terms",
             "agreed_amount": "10000.00", "received_amount": "2000.00",
+            "start_date": "2026-01-01",
         }, format="json")
         self.assertEqual(created.status_code, 201, created.data)
         confirmed = self.client.post(
@@ -204,6 +207,18 @@ class SponsorAPITests(TestCase):
         self.assertNotIn("organization_name", str(denied.metadata))
         self.assertEqual(Sponsor.objects.get(pk=sponsor.pk).organization_name, "Protected Org")
 
+    def test_role_revocation_denies_subsequent_protected_requests(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Revocation Sponsor")
+        assignment = StaffRoleAssignment.objects.get(user=self.manager)
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(self.client.get(f"{self.url}{sponsor.pk}/").status_code, 200)
+        assignment.is_active = False
+        assignment.revoked_at = datetime.now(timezone.utc)
+        assignment.revoked_by = self.admin
+        assignment.save(update_fields=["is_active", "revoked_at", "revoked_by", "updated_at"])
+        response = self.client.get(f"{self.url}{sponsor.pk}/")
+        self.assertEqual(response.status_code, 403)
+
     @patch("sponsors.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
     def test_audit_failure_does_not_grant_denied_access(self, _record_audit):
         self.client.force_authenticate(self.viewer)
@@ -259,7 +274,7 @@ class SponsorAPITests(TestCase):
         event = next(item for item in activity.data["results"] if item["metadata"].get("operation") == "EVENT_ARCHIVED")
         self.assertEqual(event["reason"], "Sponsor requested archival")
         self.assertEqual((event["status_before"], event["status_after"]), ("ACTIVE", "ARCHIVED"))
-        self.assertEqual(event["changes"], {})
+        self.assertEqual(event["changes"], {"is_archived": {"changed": True}})
 
         restored = self.client.post(f"{self.url}{sponsor.pk}/lifecycle/", {
             "action": "restore", "expected_revision": archived.data["revision"],

@@ -9,6 +9,7 @@ from config.test_utils import test_actor
 from people.models import Person
 from staff_access.models import StaffRole, StaffRoleAssignment
 from sponsors.models import ArrangementScope, ArrangementStatus, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
+from audit.models import AuditEvent
 
 
 class ArrangementRenewalAPITests(TestCase):
@@ -70,6 +71,12 @@ class ArrangementRenewalAPITests(TestCase):
         self.assertEqual(response.data["available_actions"], [])
         duplicate = self.renew(active)
         self.assertEqual(duplicate.status_code, 400)
+        renewal_audit = AuditEvent.objects.get(
+            entity_type="SponsorshipArrangement", entity_id=str(renewal.pk),
+            metadata__operation="SPONSOR_ARRANGEMENT_RENEWED",
+        )
+        self.assertEqual(renewal_audit.metadata["reason"], "Prepare the next sponsorship period.")
+        self.assertEqual(renewal_audit.metadata["renewed_from_arrangement_id"], active.pk)
 
     def test_draft_scheduled_closed_and_archived_arrangements_are_not_renewable(self):
         today = date.today()
@@ -92,6 +99,22 @@ class ArrangementRenewalAPITests(TestCase):
         self.client.force_authenticate(self.viewer)
         self.assertEqual(self.detail(arrangement).data["available_actions"], [])
         self.assertEqual(self.renew(arrangement).status_code, 403)
+
+    def test_renewal_lineage_is_isolated_between_sponsors(self):
+        source = self.arrangement(start=date.today() - timedelta(days=5), end=date.today() - timedelta(days=1))
+        other_sponsor = Sponsor.objects.create(
+            sponsor_type=SponsorType.ORGANIZATION, organization_name="Other Renewal Sponsor",
+        )
+        other_source = self.arrangement(
+            start=date.today() - timedelta(days=5), end=date.today() - timedelta(days=1), sponsor=other_sponsor,
+        )
+        self.client.force_authenticate(self.manager)
+        response = self.renew(source)
+        self.assertEqual(response.status_code, 201, response.data)
+        other_detail = self.detail(other_source)
+        self.assertEqual(other_detail.status_code, 200)
+        self.assertIsNone(other_detail.data["renewal_lineage"]["predecessor"])
+        self.assertEqual(other_detail.data["renewal_lineage"]["successors"], [])
 
     def test_renewal_requires_reason(self):
         arrangement = self.arrangement(start=date.today() - timedelta(days=1))

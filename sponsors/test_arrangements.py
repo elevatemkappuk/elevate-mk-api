@@ -1,7 +1,8 @@
 from decimal import Decimal
-from datetime import date
+from datetime import date, timedelta
 
 from django.test import TestCase
+from unittest.mock import patch
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -55,16 +56,69 @@ class SponsorshipArrangementAPITests(TestCase):
         response = self.client.post(self.url, {
             "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
             "contribution_type": "FINANCIAL", "agreed_amount": "100.00",
+            "start_date": str(date.today()),
         }, format="json")
         self.assertEqual(response.status_code, 400, response.data)
         self.assertIn("sponsor_id", response.data)
         self.assertFalse(SponsorshipArrangement.objects.filter(sponsor=self.sponsor).exists())
+
+    def test_non_financial_creation_rejects_meaningful_cash_terms(self):
+        self.client.force_authenticate(self.admin)
+        cases = (
+            {"agreed_amount": "10.00"},
+            {"received_amount": "1.00"},
+            {"payment_due_date": str(date.today())},
+        )
+        for financial_values in cases:
+            with self.subTest(financial_values=financial_values):
+                response = self.client.post(self.url, {
+                    "sponsor_id": self.sponsor.pk,
+                    "scope": "ORGANIZATION_WIDE",
+                    "contribution_type": "NON_FINANCIAL",
+                    **financial_values,
+                }, format="json")
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertTrue(set(financial_values) & set(response.data))
+        self.assertFalse(SponsorshipArrangement.objects.filter(sponsor=self.sponsor).exists())
+
+    def test_non_financial_draft_and_amendment_cannot_introduce_cash_terms(self):
+        self.client.force_authenticate(self.admin)
+        draft = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk,
+            "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "NON_FINANCIAL",
+        }, format="json")
+        self.assertEqual(draft.status_code, 201, draft.data)
+        draft_response = self.client.patch(f"{self.url}{draft.data['id']}/", {
+            "expected_revision": draft.data["revision"], "agreed_amount": "10.00",
+        }, format="json")
+        self.assertEqual(draft_response.status_code, 400, draft_response.data)
+
+        financial = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk,
+            "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "FINANCIAL",
+            "agreed_amount": "100.00",
+            "start_date": str(date.today()),
+        }, format="json").data
+        confirmed = self.client.post(f"{self.url}{financial['id']}/confirm/", {
+            "expected_revision": financial["revision"],
+        }, format="json")
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        amendment = self.client.post(f"{self.url}{financial['id']}/amend/", {
+            "expected_revision": confirmed.data["revision"],
+            "reason": "Keep the cash terms explicit.",
+            "contribution_type": "NON_FINANCIAL",
+        }, format="json")
+        self.assertEqual(amendment.status_code, 400, amendment.data)
+        self.assertIn("agreed_amount", amendment.data)
 
     def test_lifecycle_activity_persists_reason_and_status_transition(self):
         self.client.force_authenticate(self.admin)
         created = self.client.post(self.url, {
             "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
             "contribution_type": "FINANCIAL", "agreed_amount": "100.00",
+            "start_date": str(date.today()),
         }, format="json").data
         confirmed = self.client.post(
             f"{self.url}{created['id']}/confirm/",
@@ -91,12 +145,35 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertIsNone(viewer_termination["status_after"])
         self.assertEqual(viewer_termination["changes"], {})
 
+    def test_cancellation_activity_persists_reason_and_status_transition(self):
+        self.client.force_authenticate(self.admin)
+        created = self.client.post(self.url, {
+            "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
+            "contribution_type": "NON_FINANCIAL", "start_date": str(date.today()),
+        }, format="json").data
+        confirmed = self.client.post(
+            f"{self.url}{created['id']}/confirm/",
+            {"expected_revision": created["revision"]}, format="json",
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        cancelled = self.client.post(
+            f"{self.url}{created['id']}/cancel/",
+            {"expected_revision": confirmed.data["revision"], "reason": "Agreement no longer required"},
+            format="json",
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.data)
+        activity = self.client.get(f"{self.url}{created['id']}/activity/")
+        cancellation = next(entry for entry in activity.data["results"] if entry["label"] == "Agreement cancelled")
+        self.assertEqual(cancellation["reason"], "Agreement no longer required")
+        self.assertEqual((cancellation["status_before"], cancellation["status_after"]), ("CONFIRMED", "CANCELLED"))
+        self.assertEqual(cancellation["changes"], {"status": {"from": "CONFIRMED", "to": "CANCELLED"}})
+
     def test_payment_status_is_backend_derived_and_overdue_is_separate(self):
         self.client.force_authenticate(self.admin)
         response = self.client.post(self.url, {
             "sponsor_id": self.sponsor.pk, "scope": "ORGANIZATION_WIDE",
             "contribution_type": "FINANCIAL", "agreed_amount": "1250000.00",
-            "received_amount": "400.00", "payment_due_date": str(date.today()),
+            "received_amount": "400.00", "payment_due_date": str(date.today() - timedelta(days=1)),
         }, format="json")
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["payment_status"], "PARTIALLY_PAID")
@@ -108,6 +185,59 @@ class SponsorshipArrangementAPITests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["payment_status"], "PAID")
         self.assertFalse(response.data["payment_overdue"])
+
+    def test_payment_due_date_boundary_and_payment_states(self):
+        today = date(2026, 12, 10)
+        with patch("sponsors.models.timezone.localdate", return_value=today):
+            due_yesterday = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("0.00"),
+                payment_due_date=today - timedelta(days=1), start_date=today,
+            )
+            due_today_zero = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("0.00"),
+                payment_due_date=today, start_date=today,
+            )
+            due_today_partial = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("25.00"),
+                payment_due_date=today, start_date=today,
+            )
+            due_tomorrow = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("0.00"),
+                payment_due_date=today + timedelta(days=1), start_date=today,
+            )
+            no_due_date = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("0.00"),
+                start_date=today,
+            )
+            fully_paid = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.FINANCIAL,
+                agreed_amount=Decimal("100.00"), received_amount=Decimal("100.00"),
+                payment_due_date=today - timedelta(days=1), start_date=today,
+            )
+            non_financial = SponsorshipArrangement.objects.create(
+                sponsor=self.sponsor, scope="ORGANIZATION_WIDE", contribution_type=ContributionType.NON_FINANCIAL,
+                start_date=today,
+            )
+
+        self.assertEqual(due_yesterday.payment_status, "UNPAID")
+        self.assertTrue(due_yesterday.payment_overdue)
+        self.assertEqual(due_today_zero.payment_status, "AGREED")
+        self.assertFalse(due_today_zero.payment_overdue)
+        self.assertEqual(due_today_partial.payment_status, "PARTIALLY_PAID")
+        self.assertFalse(due_today_partial.payment_overdue)
+        self.assertEqual(due_tomorrow.payment_status, "AGREED")
+        self.assertFalse(due_tomorrow.payment_overdue)
+        self.assertEqual(no_due_date.payment_status, "AGREED")
+        self.assertFalse(no_due_date.payment_overdue)
+        self.assertEqual(fully_paid.payment_status, "PAID")
+        self.assertFalse(fully_paid.payment_overdue)
+        self.assertEqual(non_financial.payment_status, "NOT_APPLICABLE")
+        self.assertFalse(non_financial.payment_overdue)
 
     def test_viewer_receives_nonconfidential_projection_and_cannot_mutate(self):
         self.client.force_authenticate(self.admin)

@@ -43,6 +43,20 @@ class ArrangementStatus(models.TextChoices):
     CANCELLED = "CANCELLED", "Cancelled"
 
 
+def validate_contribution_financial_fields(*, contribution_type, agreed_amount, received_amount, payment_due_date):
+    """Reject cash terms that cannot belong to a non-financial agreement."""
+    if contribution_type != ContributionType.NON_FINANCIAL:
+        return {}
+    errors = {}
+    if agreed_amount is not None:
+        errors["agreed_amount"] = "Non-financial agreements cannot include an agreed cash amount."
+    if received_amount not in (None, Decimal("0.00")):
+        errors["received_amount"] = "Non-financial agreements cannot include received cash."
+    if payment_due_date is not None:
+        errors["payment_due_date"] = "Non-financial agreements cannot have a payment due date."
+    return errors
+
+
 class FulfilmentStatus(models.TextChoices):
     AGREED = "AGREED", "Agreed"
     PARTIALLY_FULFILLED = "PARTIALLY_FULFILLED", "Partially fulfilled"
@@ -176,6 +190,12 @@ class SponsorshipArrangement(models.Model):
         if self.scope == ArrangementScope.ORGANIZATION_WIDE and (self.event_id or self.event_series_id): errors["scope"] = "Organisation-wide agreements have no target."
         if self.status == ArrangementStatus.CONFIRMED and not self.start_date: errors["start_date"] = "Confirmed agreements require a start date."
         if self.status == ArrangementStatus.CONFIRMED and self.contribution_type in {ContributionType.FINANCIAL, ContributionType.MIXED} and (self.agreed_amount is None or self.agreed_amount <= 0) and not getattr(self, "_allow_zero_confirmed_amount", False): errors["agreed_amount"] = "Financial confirmation requires a positive amount."
+        errors.update(validate_contribution_financial_fields(
+            contribution_type=self.contribution_type,
+            agreed_amount=self.agreed_amount,
+            received_amount=self.received_amount,
+            payment_due_date=self.payment_due_date,
+        ))
         if self.agreed_amount is not None and self.received_amount > self.agreed_amount: errors["received_amount"] = "Received amount cannot exceed agreed amount."
         if errors: raise ValidationError(errors)
     @property
@@ -190,7 +210,7 @@ class SponsorshipArrangement(models.Model):
             return "PAID"
         if self.received_amount > Decimal("0.00"):
             return "PARTIALLY_PAID"
-        if self.payment_due_date and self.payment_due_date <= timezone.localdate():
+        if self.payment_due_date and self.payment_due_date < timezone.localdate():
             return "UNPAID"
         return "AGREED"
 
@@ -198,7 +218,7 @@ class SponsorshipArrangement(models.Model):
     def payment_overdue(self):
         return bool(
             self.payment_due_date
-            and self.payment_due_date <= timezone.localdate()
+            and self.payment_due_date < timezone.localdate()
             and self.outstanding_amount is not None
             and self.outstanding_amount > Decimal("0.00")
             and self.payment_status in {"UNPAID", "PARTIALLY_PAID"}

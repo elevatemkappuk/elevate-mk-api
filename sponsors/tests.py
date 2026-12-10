@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, close_old_connections, transaction
+from django.db import connection
+from django.core.management.color import no_style
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone as django_timezone
 
@@ -35,7 +38,9 @@ from sponsors.recognition_services import (
     complete_event, resolve_event_recognition, retrospectively_authorize_recognition,
     set_inheritance_exclusion, set_recognition_suppression, update_historical_recognition,
 )
-from staff_access.models import StaffRole, StaffRoleAssignment
+from sponsors.arrangement_services import amend_arrangement, close_arrangement, renew_arrangement
+from sponsors.services import change_lifecycle
+from staff_access.models import CapabilityDefinition, RoleCapabilityDefault, StaffRole, StaffRoleAssignment
 from config.test_utils import test_actor
 
 
@@ -748,6 +753,27 @@ class SponsorModelTests(TestCase):
 class HistoricalRecognitionConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 
+    def setUp(self):
+        for code, name in StaffRole.CANONICAL_ROLES:
+            StaffRole.objects.get_or_create(
+                code=code,
+                defaults={"name": name, "family": StaffRole.CRM_ROLE_FAMILY, "is_active": True},
+            )
+        manager_role = StaffRole.objects.get(code=StaffRole.CRM_MANAGER)
+        events_edit, _ = CapabilityDefinition.objects.get_or_create(
+            code=CapabilityDefinition.EVENTS_EDIT,
+            defaults={
+                "name": "Events edit",
+                "description": "Edit event content and schedule details.",
+                "is_active": True,
+            },
+        )
+        RoleCapabilityDefault.objects.get_or_create(
+            role=manager_role,
+            capability=events_edit,
+            defaults={"is_enabled": True},
+        )
+
     def test_recognition_suppression_and_completion_are_serialized_safely(self):
         cutoff = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
         sponsor = Sponsor.objects.create(
@@ -823,3 +849,200 @@ class HistoricalRecognitionConcurrencyTests(TransactionTestCase):
         self.assertEqual(outcomes, [None, None])
         self.assertEqual(EventSponsorRecognitionSnapshot.objects.filter(event=event).count(), 1)
         self.assertTrue(EventRecognitionSuppression.objects.filter(event=event, arrangement=arrangement, is_active=True).exists())
+
+    def test_concurrent_renewal_creates_one_draft_and_rejects_duplicate(self):
+        actor = User.objects.create_user(
+            email="concurrent-renewal@example.invalid", password="testpass123",
+            person_first_name="Concurrent", person_last_name="Renewal", person_record_type="STAFF",
+        )
+        role = StaffRole.objects.get(code=StaffRole.CRM_MANAGER)
+        StaffRoleAssignment.objects.create(user=actor, role=role, role_family=role.family, assigned_by=actor)
+        sponsor = Sponsor.objects.create(
+            sponsor_type=SponsorType.ORGANIZATION, organization_name="Concurrent renewal sponsor",
+        )
+        source = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, agreed_amount=Decimal("1250.00"),
+            start_date=datetime(2026, 12, 1, tzinfo=timezone.utc).date(),
+            end_date=datetime(2026, 12, 8, tzinfo=timezone.utc).date(),
+            status=ArrangementStatus.CONFIRMED,
+        )
+        with connection.cursor() as cursor:
+            for sql in connection.ops.sequence_reset_sql(no_style(), [AuditEvent]):
+                cursor.execute(sql)
+        # Advance the audit sequence before worker connections write concurrently.
+        record_audit_event(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            actor_user=actor,
+            entity_type="TestFixture",
+            entity_id="renewal-concurrency",
+            metadata={"operation": "TEST_FIXTURE"},
+            changes={},
+        )
+
+        barrier = Barrier(2)
+
+        def attempt():
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                renewal = renew_arrangement(
+                    arrangement_id=source.pk, actor=actor,
+                    expected_revision=source.revision, reason="Concurrent renewal attempt",
+                )
+                return ("ok", renewal.pk)
+            except Exception as exc:
+                return ("error", type(exc).__name__, str(exc))
+            finally:
+                close_old_connections()
+
+        with patch("sponsors.models.timezone.localdate", return_value=datetime(2026, 12, 10, tzinfo=timezone.utc).date()), \
+             patch("sponsors.arrangement_services.timezone.localdate", return_value=datetime(2026, 12, 10, tzinfo=timezone.utc).date()):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sum(result[0] == "ok" for result in results), 1, results)
+        self.assertEqual([result[1] for result in results if result[0] == "error"], ["ValidationError"])
+        self.assertEqual(
+            SponsorshipArrangement.objects.filter(sponsor=sponsor, status=ArrangementStatus.DRAFT).count(), 1,
+        )
+        self.assertEqual(
+            AuditEvent.objects.filter(metadata__operation="SPONSOR_ARRANGEMENT_RENEWED").count(), 1,
+        )
+
+    def test_concurrent_archival_and_renewal_preserve_one_valid_lifecycle_outcome(self):
+        actor = User.objects.create_user(
+            email="concurrent-archive-renewal@example.invalid", password="testpass123",
+            person_first_name="Concurrent", person_last_name="Archive", person_record_type="STAFF",
+        )
+        role = StaffRole.objects.get(code=StaffRole.CRM_ADMIN)
+        StaffRoleAssignment.objects.create(user=actor, role=role, role_family=role.family, assigned_by=actor)
+        sponsor = Sponsor.objects.create(
+            sponsor_type=SponsorType.ORGANIZATION, organization_name="Archive renewal sponsor",
+        )
+        source = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, agreed_amount=Decimal("1250.00"),
+            start_date=datetime(2026, 12, 1, tzinfo=timezone.utc).date(),
+            end_date=datetime(2026, 12, 8, tzinfo=timezone.utc).date(),
+            status=ArrangementStatus.CONFIRMED,
+        )
+        with connection.cursor() as cursor:
+            for sql in connection.ops.sequence_reset_sql(no_style(), [AuditEvent]):
+                cursor.execute(sql)
+        record_audit_event(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            actor_user=actor,
+            entity_type="TestFixture",
+            entity_id="archive-renewal-concurrency",
+            metadata={"operation": "TEST_FIXTURE"},
+            changes={},
+        )
+        barrier = Barrier(2)
+
+        def attempt(operation):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                if operation == "archive":
+                    change_lifecycle(
+                        sponsor=sponsor, actor=actor, expected_revision=sponsor.revision,
+                        action="archive", justification="Concurrent archive decision",
+                    )
+                else:
+                    renew_arrangement(
+                        arrangement_id=source.pk, actor=actor,
+                        expected_revision=source.revision, reason="Concurrent renewal decision",
+                    )
+                return ("ok", operation)
+            except Exception as exc:
+                return ("error", type(exc).__name__, str(exc))
+            finally:
+                close_old_connections()
+
+        with patch("sponsors.models.timezone.localdate", return_value=datetime(2026, 12, 10, tzinfo=timezone.utc).date()), \
+             patch("sponsors.arrangement_services.timezone.localdate", return_value=datetime(2026, 12, 10, tzinfo=timezone.utc).date()), \
+             patch("sponsors.services.timezone.localdate", return_value=datetime(2026, 12, 10, tzinfo=timezone.utc).date()):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(attempt, ("archive", "renew")))
+
+        self.assertEqual(sum(result[0] == "ok" for result in results), 1, results)
+        self.assertEqual([result[1] for result in results if result[0] == "error"], ["ValidationError"])
+        sponsor.refresh_from_db()
+        self.assertEqual(
+            SponsorshipArrangement.objects.filter(sponsor=sponsor, status=ArrangementStatus.DRAFT).count(),
+            0 if sponsor.is_archived else 1,
+        )
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                metadata__operation__in=("EVENT_ARCHIVED", "SPONSOR_ARRANGEMENT_RENEWED"),
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_amendment_and_close_preserve_revision_and_audit_integrity(self):
+        actor = User.objects.create_user(
+            email="concurrent-amend-close@example.invalid", password="testpass123",
+            person_first_name="Concurrent", person_last_name="Amendment", person_record_type="STAFF",
+        )
+        role = StaffRole.objects.get(code=StaffRole.CRM_MANAGER)
+        StaffRoleAssignment.objects.create(user=actor, role=role, role_family=role.family, assigned_by=actor)
+
+        with connection.cursor() as cursor:
+            for sql in connection.ops.sequence_reset_sql(no_style(), [AuditEvent]):
+                cursor.execute(sql)
+        record_audit_event(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            actor_user=actor,
+            entity_type="TestFixture",
+            entity_id="amend-close-concurrency",
+            metadata={"operation": "TEST_FIXTURE"},
+            changes={},
+        )
+
+        for action in (ArrangementStatus.TERMINATED, ArrangementStatus.CANCELLED):
+            sponsor = Sponsor.objects.create(
+                sponsor_type=SponsorType.ORGANIZATION, organization_name=f"Amend close {action}",
+            )
+            source = SponsorshipArrangement.objects.create(
+                sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+                contribution_type=ContributionType.FINANCIAL, agreed_amount=Decimal("900.00"),
+                start_date=datetime(2026, 1, 1, tzinfo=timezone.utc).date(),
+                status=ArrangementStatus.CONFIRMED,
+            )
+            barrier = Barrier(2)
+
+            def attempt(operation):
+                close_old_connections()
+                try:
+                    barrier.wait(timeout=10)
+                    if operation == "amend":
+                        amend_arrangement(
+                            arrangement_id=source.pk, actor=actor, expected_revision=source.revision,
+                            agreement_summary="Updated concurrently", reason="Concurrent amendment decision",
+                        )
+                    else:
+                        close_arrangement(
+                            arrangement_id=source.pk, actor=actor, expected_revision=source.revision,
+                            action=action, reason=f"Concurrent {action.lower()} decision",
+                        )
+                    return ("ok", operation)
+                except Exception as exc:
+                    return ("error", type(exc).__name__, str(exc))
+                finally:
+                    close_old_connections()
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(attempt, ("amend", "close")))
+
+            self.assertEqual(sum(result[0] == "ok" for result in results), 1, results)
+            self.assertEqual([result[1] for result in results if result[0] == "error"], ["ValidationError"])
+            source.refresh_from_db()
+            self.assertIn(source.status, {ArrangementStatus.CONFIRMED, action})
+            self.assertEqual(source.revision, 2)
+            self.assertEqual(
+                AuditEvent.objects.filter(
+                    entity_type="SponsorshipArrangement", entity_id=str(source.pk),
+                    metadata__operation__in=("SPONSOR_ARRANGEMENT_AMENDED", f"SPONSOR_ARRANGEMENT_{action}"),
+                ).count(),
+                1,
+            )

@@ -1331,6 +1331,8 @@ def process_due_publication_schedules(*, now=None, limit=50):
 
 def event_deletion_eligibility(event):
     """Return the authoritative non-administrative deletion eligibility."""
+    if event._state.adding or not event.pk:
+        return {"eligible": False, "reason": "Only saved events can be deleted."}
     if event.first_published_at or event.publication_status != Event.PublicationStatus.UNPUBLISHED:
         return {"eligible": False, "reason": "Only never-published events can be deleted."}
     if event.status != Event.Status.SCHEDULED or event.is_archived:

@@ -82,7 +82,7 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
         self.client.force_authenticate(self.viewer)
         response = self.client.get(f"/api/v1/sponsors/{sponsor.pk}/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["linkedin_url"], sponsor.linkedin_url)
+        self.assertEqual(response.data["linkedin_url"], "https://linkedin.com/in/updated-sponsor")
 
     def test_linkedin_domain_is_validated(self):
         sponsor = Sponsor(
@@ -107,9 +107,15 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
             received_amount=Decimal("25.00"),
             payment_due_date=date(2026, 4, 1),
         )
+        reporting_event = Event.objects.create(
+            name="Reporting event outside period",
+            start_at=datetime(2026, 5, 1, 10, tzinfo=timezone.utc),
+            timezone="UTC",
+        )
         SponsorshipArrangement.objects.create(
             sponsor=second,
             scope=ArrangementScope.EVENT,
+            event=reporting_event,
             contribution_type=ContributionType.NON_FINANCIAL,
             status=ArrangementStatus.CONFIRMED,
             start_date=date(2026, 5, 1),
@@ -152,6 +158,74 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
         self.assertEqual(response.data["financial"]["agreed_amount"], "300.00")
         self.assertEqual(response.data["financial"]["received_amount"], "30.00")
         self.assertEqual(response.data["financial"]["outstanding_amount"], "270.00")
+
+    def test_detail_and_reporting_share_inclusive_payment_due_boundary(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Payment boundary sponsor")
+        arrangement = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1), payment_due_date=date(2026, 12, 10),
+            agreed_amount=Decimal("100.00"), received_amount=Decimal("25.00"),
+        )
+        unpaid_due_today = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1), payment_due_date=date(2026, 12, 10),
+            agreed_amount=Decimal("80.00"), received_amount=Decimal("0.00"),
+        )
+        self.client.force_authenticate(self.manager)
+        with patch("sponsors.models.timezone.localdate", return_value=date(2026, 12, 10)), \
+             patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 12, 10)):
+            detail = self.client.get(f"/api/v1/sponsors/arrangements/{arrangement.pk}/")
+            unpaid_detail = self.client.get(f"/api/v1/sponsors/arrangements/{unpaid_due_today.pk}/")
+            reporting = self.client.get("/api/v1/sponsors/reporting/?period=current_year")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["payment_status"], "PARTIALLY_PAID")
+        self.assertFalse(detail.data["payment_overdue"])
+        self.assertEqual(unpaid_detail.status_code, 200, unpaid_detail.data)
+        self.assertEqual(unpaid_detail.data["payment_status"], "AGREED")
+        self.assertFalse(unpaid_detail.data["payment_overdue"])
+        self.assertEqual(reporting.status_code, 200, reporting.data)
+        self.assertEqual(reporting.data["overdue"]["balance_count"], 0)
+
+        with patch("sponsors.models.timezone.localdate", return_value=date(2026, 12, 11)), \
+             patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 12, 11)):
+            detail = self.client.get(f"/api/v1/sponsors/arrangements/{arrangement.pk}/")
+            reporting = self.client.get("/api/v1/sponsors/reporting/?period=current_year")
+        self.assertTrue(detail.data["payment_overdue"])
+        self.assertEqual(reporting.data["overdue"]["balance_count"], 2)
+        self.assertEqual(reporting.data["overdue"]["balance_amount"], "155.00")
+
+    def test_lifecycle_status_preserves_authorised_financial_detail_without_reporting_totals(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Lifecycle financial sponsor")
+        terminated = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.TERMINATED,
+            start_date=date(2026, 1, 1), end_date=date(2026, 12, 31),
+            agreed_amount=Decimal("1000.00"), received_amount=Decimal("250.00"),
+        )
+        cancelled = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CANCELLED,
+            start_date=date(2026, 1, 1), end_date=date(2026, 12, 31),
+            agreed_amount=Decimal("2000.00"), received_amount=Decimal("500.00"),
+        )
+        self.client.force_authenticate(self.manager)
+
+        terminated_detail = self.client.get(f"/api/v1/sponsors/arrangements/{terminated.pk}/")
+        cancelled_detail = self.client.get(f"/api/v1/sponsors/arrangements/{cancelled.pk}/")
+        reporting = self.client.get("/api/v1/sponsors/reporting/?period=current_year")
+
+        self.assertEqual(terminated_detail.status_code, 200, terminated_detail.data)
+        self.assertEqual(cancelled_detail.status_code, 200, cancelled_detail.data)
+        self.assertEqual(terminated_detail.data["agreed_amount"], "1000.00")
+        self.assertEqual(terminated_detail.data["received_amount"], "250.00")
+        self.assertEqual(cancelled_detail.data["agreed_amount"], "2000.00")
+        self.assertEqual(cancelled_detail.data["received_amount"], "500.00")
+        self.assertEqual(reporting.status_code, 200, reporting.data)
+        self.assertEqual(reporting.data["financial"]["arrangement_count"], 0)
+        self.assertEqual(reporting.data["financial"]["agreed_amount"], "0.00")
+        self.assertEqual(reporting.data["financial"]["received_amount"], "0.00")
 
     def test_reporting_classification_expiry_overdue_and_non_financial_summary(self):
         current = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Current Sponsor")
@@ -202,6 +276,15 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
             target_date=date(2026, 3, 1),
             status=FulfilmentStatus.AGREED,
         )
+        SponsorshipArrangement.objects.create(
+            sponsor=current,
+            scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL,
+            status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 4, 1),
+            end_date=date(2026, 4, 30),
+            agreed_amount=Decimal("300.00"),
+        )
         self.client.force_authenticate(self.manager)
         with patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 4, 15)):
             response = self.client.get("/api/v1/sponsors/dashboard/?period=selected_year&year=2026")
@@ -215,6 +298,34 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
         self.assertEqual(response.data["overdue"]["commitment_count"], 1)
         self.assertEqual(response.data["non_financial"]["contribution_count"], 1)
         self.assertEqual(response.data["non_financial"]["estimated_value_gbp"], "50.00")
+
+    def test_reporting_excludes_malformed_non_financial_cash_terms(self):
+        sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Malformed Sponsor")
+        malformed = SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.NON_FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1),
+        )
+        # Simulate a pre-correction legacy row without bypassing production validation.
+        SponsorshipArrangement.objects.filter(pk=malformed.pk).update(
+            agreed_amount=Decimal("900.00"), received_amount=Decimal("100.00"), payment_due_date=date(2026, 1, 2),
+        )
+        SponsorshipArrangement.objects.create(
+            sponsor=sponsor, scope=ArrangementScope.ORGANIZATION_WIDE,
+            contribution_type=ContributionType.FINANCIAL, status=ArrangementStatus.CONFIRMED,
+            start_date=date(2026, 1, 1), agreed_amount=Decimal("1000.00"),
+            received_amount=Decimal("250.00"), payment_due_date=date(2026, 1, 2),
+        )
+        self.client.force_authenticate(self.manager)
+        with patch("sponsors.reporting_views.timezone.localdate", return_value=date(2026, 4, 15)):
+            response = self.client.get("/api/v1/sponsors/dashboard/?period=selected_year&year=2026")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["financial"]["arrangement_count"], 1)
+        self.assertEqual(response.data["financial"]["agreed_amount"], "1000.00")
+        self.assertEqual(response.data["financial"]["received_amount"], "250.00")
+        self.assertEqual(response.data["financial"]["outstanding_amount"], "750.00")
+        self.assertEqual(response.data["overdue"]["balance_count"], 1)
+        self.assertEqual(response.data["overdue"]["balance_amount"], "750.00")
 
     def test_viewer_receives_safe_counts_without_financial_values(self):
         sponsor = Sponsor.objects.create(sponsor_type=SponsorType.ORGANIZATION, organization_name="Safe Sponsor")
@@ -240,7 +351,11 @@ class SponsorLinkedInAndReportingAPITests(TestCase):
 
     def test_reporting_requires_active_crm_admission(self):
         self.assertEqual(self.client.get("/api/v1/sponsors/reporting/").status_code, 401)
-        self.client.force_authenticate(User.objects.create_user(email="phase8-no-role@example.invalid", password="password"))
+        self.client.force_authenticate(User.objects.create_user(
+            email="phase8-no-role@example.invalid", password="password",
+            person_first_name="No", person_last_name="Role",
+            person_record_type=Person.RecordType.STAFF,
+        ))
         self.assertEqual(self.client.get("/api/v1/sponsors/reporting/").status_code, 403)
 
     def test_reporting_rejects_unapproved_month_period(self):

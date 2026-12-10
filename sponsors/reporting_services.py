@@ -81,6 +81,7 @@ def sponsor_reporting(*, period, today, include_private):
         sponsor__is_archived=False,
     ).filter(_overlap_filter(period)).order_by()
     confirmed = arrangements.filter(status=ArrangementStatus.CONFIRMED)
+    cash_confirmed = confirmed.filter(contribution_type__in=(ContributionType.FINANCIAL, ContributionType.MIXED))
     sponsors = Sponsor.objects.all()
     financial = None
     fulfilment = None
@@ -88,14 +89,14 @@ def sponsor_reporting(*, period, today, include_private):
     overdue = None
     non_financial = None
     if include_private:
-        financial_values = confirmed.aggregate(
+        financial_values = cash_confirmed.aggregate(
             agreed_amount=Sum("agreed_amount"),
             received_amount=Sum("received_amount"),
         )
         agreed = _money(financial_values["agreed_amount"])
         received = _money(financial_values["received_amount"])
         financial = {
-            "arrangement_count": confirmed.count(),
+            "arrangement_count": cash_confirmed.count(),
             "agreed_amount": agreed,
             "received_amount": received,
             "outstanding_amount": agreed - received,
@@ -110,7 +111,7 @@ def sponsor_reporting(*, period, today, include_private):
             "contribution_estimated_value_gbp": _money(contribution_value),
             "commitment_estimated_value_gbp": _money(commitment_value),
         }
-        expiring = confirmed.filter(
+        expiring = cash_confirmed.filter(
             end_date__isnull=False,
             end_date__gte=today,
             end_date__lte=today + timedelta(days=30),
@@ -119,7 +120,7 @@ def sponsor_reporting(*, period, today, include_private):
             "within_30_days": expiring.count(),
             "agreed_amount": _money(expiring.aggregate(total=Sum("agreed_amount"))["total"]),
         }
-        overdue_balances = confirmed.filter(
+        overdue_balances = cash_confirmed.filter(
             payment_due_date__isnull=False,
             payment_due_date__lt=today,
             agreed_amount__isnull=False,

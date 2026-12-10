@@ -323,7 +323,9 @@ class AgreementDocumentDetailView(SponsorMediaBaseView):
 class AgreementDocumentProtectedReadView(SponsorMediaBaseView):
     def _get_active(self, arrangement_pk, document_id):
         try:
-            return SponsorshipAgreementDocument.objects.get(pk=document_id, arrangement_id=arrangement_pk)
+            return SponsorshipAgreementDocument.objects.get(
+                pk=document_id, arrangement_id=arrangement_pk, is_active=True,
+            )
         except SponsorshipAgreementDocument.DoesNotExist:
             raise Http404
 

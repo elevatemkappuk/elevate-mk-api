@@ -247,8 +247,10 @@ class EventLocationContractEndpointTests(TestCase):
     def setUp(self):
         self.actor = test_actor()
         self.manager = self._staff("event-location-manager@example.invalid")
+        self.admin = self._staff("event-location-admin@example.invalid")
         self.viewer = self._staff("event-location-viewer@example.invalid")
         StaffRoleAssignment.objects.assign_role(user=self.manager, role=StaffRole.CRM_MANAGER, assigned_by=self.actor)
+        StaffRoleAssignment.objects.assign_role(user=self.admin, role=StaffRole.CRM_ADMIN, assigned_by=self.actor)
         StaffRoleAssignment.objects.assign_role(user=self.viewer, role=StaffRole.CRM_VIEWER, assigned_by=self.actor)
         self.venue = Venue.objects.create(
             name="Civic Hall", address_line_1="1 Main Street", town="Milton Keynes",
@@ -286,7 +288,7 @@ class EventLocationContractEndpointTests(TestCase):
         return user
 
     def test_ineligible_location_freshness_returns_controlled_validation_for_event_and_series(self):
-        client = self._client(self.manager)
+        client = self._client(self.admin)
         event = Event.objects.create(
             name="Completed location event",
             start_at=timezone.now() - timedelta(days=1),
@@ -1903,6 +1905,11 @@ class Stage2VenueLocationFoundationTests(TestCase):
         self.assertIn("location_name", event_data)
         self.assertEqual(series_data["venue_space_name"], "Room")
         self.assertEqual(series_data["location_details"], {"display_name": "Room", "arrival_instructions": "Use reception"})
+
+    def test_unsaved_event_serializer_reports_deletion_ineligibility_without_relationship_queries(self):
+        event = Event(name="Unsaved event", start_at=timezone.now(), timezone="Europe/London")
+        data = EventSerializer(event).data
+        self.assertFalse(data["deletion_eligible"])
 
     def test_inactive_space_cannot_be_newly_assigned(self):
         venue = Venue.objects.create(name="Hall")

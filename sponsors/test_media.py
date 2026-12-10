@@ -214,6 +214,42 @@ class SponsorMediaAPITests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["is_active"])
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/documents/{replacement_id}/access/"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/documents/{replacement_id}/preview/"
+            ).status_code,
+            404,
+        )
+
+    @patch("sponsors.media_services.default_storage.exists", return_value=True)
+    @patch("sponsors.media_services.default_storage.save", side_effect=lambda key, content: key)
+    def test_document_access_is_scoped_to_the_parent_agreement(self, save, exists):
+        response = self.client.post(
+            f"/api/v1/sponsors/arrangements/{self.arrangement.pk}/documents/",
+            {"file": pdf_upload(), "expected_revision": 1},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 201)
+        other_sponsor = Sponsor.objects.create(
+            sponsor_type=SponsorType.ORGANIZATION, organization_name="Other Media Sponsor",
+        )
+        other_arrangement = SponsorshipArrangement.objects.create(
+            sponsor=other_sponsor, scope="ORGANIZATION_WIDE",
+            contribution_type=ContributionType.NON_FINANCIAL,
+        )
+        document_id = response.data["id"]
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/sponsors/arrangements/{other_arrangement.pk}/documents/{document_id}/access/"
+            ).status_code,
+            404,
+        )
 
     def test_pdf_signature_and_closed_lifecycle_are_enforced(self):
         response = self.client.post(
