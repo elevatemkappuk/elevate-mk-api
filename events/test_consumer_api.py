@@ -5,32 +5,32 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event
+from events.models import Event, EventCategory, EventSeries
 from memberships.models import Membership
 
 
 class ConsumerEventApiTests(TestCase):
     def setUp(self):
         self.client = APIClient()
-        now = timezone.now()
+        self.now = timezone.now()
         self.public_event = Event.objects.create(
             name="Public event",
             short_description="Public summary",
-            start_at=now + timedelta(days=3),
+            start_at=self.now + timedelta(days=3),
             timezone="Europe/London",
             publication_status=Event.PublicationStatus.PUBLISHED,
             visibility=Event.Visibility.PUBLIC,
         )
         self.members_event = Event.objects.create(
             name="Members event",
-            start_at=now + timedelta(days=4),
+            start_at=self.now + timedelta(days=4),
             timezone="Europe/London",
             publication_status=Event.PublicationStatus.PUBLISHED,
             visibility=Event.Visibility.MEMBERS_ONLY,
         )
         self.unpublished_event = Event.objects.create(
             name="Draft event",
-            start_at=now + timedelta(days=5),
+            start_at=self.now + timedelta(days=5),
             timezone="Europe/London",
             publication_status=Event.PublicationStatus.UNPUBLISHED,
             visibility=Event.Visibility.PUBLIC,
@@ -105,3 +105,157 @@ class ConsumerEventApiTests(TestCase):
         self.assertNotIn("online_join_url", response.data)
         self.assertNotIn("created_by", response.data)
         self.assertNotIn("tags", response.data)
+
+    def test_default_discovery_is_upcoming_and_classifies_results(self):
+        past = Event.objects.create(
+            name="Past public event",
+            start_at=self.now - timedelta(days=3),
+            end_at=self.now - timedelta(days=2),
+            timezone="Europe/London",
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+        ongoing = Event.objects.create(
+            name="Ongoing public event",
+            start_at=self.now - timedelta(hours=1),
+            end_at=self.now + timedelta(hours=1),
+            timezone="Europe/London",
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+
+        response = self.client.get("/api/v1/community/events/")
+
+        self.assertEqual(response.status_code, 200)
+        ids = {item["public_id"] for item in response.data["results"]}
+        self.assertNotIn(str(past.public_id), ids)
+        self.assertNotIn(str(ongoing.public_id), ids)
+        self.assertEqual(response.data["results"][0]["lifecycle"], "upcoming")
+
+        past_response = self.client.get("/api/v1/community/events/", {"lifecycle": "past"})
+        self.assertEqual(past_response.status_code, 200)
+        self.assertEqual(past_response.data["results"][0]["lifecycle"], "past")
+        self.assertIn(str(past.public_id), {item["public_id"] for item in past_response.data["results"]})
+
+        ongoing_response = self.client.get("/api/v1/community/events/", {"lifecycle": "ongoing"})
+        self.assertEqual(ongoing_response.status_code, 200)
+        self.assertIn(str(ongoing.public_id), {item["public_id"] for item in ongoing_response.data["results"]})
+
+    def test_cancelled_and_postponed_events_remain_discoverable_but_not_next(self):
+        self.public_event.status = Event.Status.COMPLETED
+        self.public_event.save(update_fields=["status"])
+        cancelled = Event.objects.create(
+            name="Cancelled public event",
+            start_at=self.now + timedelta(hours=1),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+        postponed = Event.objects.create(
+            name="Postponed public event",
+            start_at=self.now + timedelta(hours=2),
+            timezone="Europe/London",
+            status=Event.Status.POSTPONED,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+        eligible = Event.objects.create(
+            name="Eligible next event",
+            start_at=self.now + timedelta(days=1),
+            timezone="Europe/London",
+            status=Event.Status.SCHEDULED,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+        Event.objects.create(
+            name="Later eligible next event",
+            start_at=self.now + timedelta(days=2),
+            timezone="Europe/London",
+            status=Event.Status.SCHEDULED,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+
+        response = self.client.get("/api/v1/community/events/", {"status": "CANCELLED"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"][0]["public_id"], str(cancelled.public_id))
+
+        next_response = self.client.get("/api/v1/community/events/", {"next_event": "true"})
+        self.assertEqual(next_response.status_code, 200)
+        self.assertEqual(next_response.data["count"], 1)
+        self.assertEqual(next_response.data["results"][0]["public_id"], str(eligible.public_id))
+        self.assertNotEqual(next_response.data["results"][0]["public_id"], str(postponed.public_id))
+
+    def test_approved_filters_are_composed_without_exposing_members_events(self):
+        category = EventCategory.objects.create(name="Networking", slug="networking")
+        series = EventSeries.objects.create(
+            title="Networking series",
+            first_start_at=self.now + timedelta(days=2),
+            timezone="Europe/London",
+            recurrence_rule='{"frequency": "WEEKLY"}',
+        )
+        target = Event.objects.create(
+            name="Networking breakfast",
+            short_description="Milton Keynes networking",
+            start_at=self.now + timedelta(days=2),
+            timezone="Europe/London",
+            location_name="Milton Keynes",
+            format=Event.Format.ONLINE,
+            category=category,
+            series=series,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.PUBLIC,
+        )
+
+        response = self.client.get(
+            "/api/v1/community/events/",
+            {
+                "q": "networking",
+                "from_date": (self.now + timedelta(days=1)).date().isoformat(),
+                "to_date": (self.now + timedelta(days=3)).date().isoformat(),
+                "category": str(category.pk),
+                "format": Event.Format.ONLINE,
+                "location": "Milton",
+                "audience": Event.Visibility.PUBLIC,
+                "series": str(series.public_id),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["public_id"] for item in response.data["results"]], [str(target.public_id)])
+
+        member_only = self.client.get(
+            "/api/v1/community/events/", {"audience": Event.Visibility.MEMBERS_ONLY}
+        )
+        self.assertEqual(member_only.status_code, 200)
+        self.assertEqual(member_only.data["count"], 0)
+
+    def test_discovery_rejects_unsupported_and_unbounded_query_values(self):
+        unsupported = self.client.get("/api/v1/community/events/", {"featured": "true"})
+        self.assertEqual(unsupported.status_code, 400)
+
+        oversized = self.client.get("/api/v1/community/events/", {"page_size": "51"})
+        self.assertEqual(oversized.status_code, 400)
+
+        reversed_dates = self.client.get(
+            "/api/v1/community/events/",
+            {"from_date": "2027-01-02", "to_date": "2027-01-01"},
+        )
+        self.assertEqual(reversed_dates.status_code, 400)
+
+    def test_member_next_event_can_include_members_only_event(self):
+        member_next = Event.objects.create(
+            name="Member next event",
+            start_at=self.now + timedelta(hours=1),
+            timezone="Europe/London",
+            status=Event.Status.SCHEDULED,
+            publication_status=Event.PublicationStatus.PUBLISHED,
+            visibility=Event.Visibility.MEMBERS_ONLY,
+        )
+        self.client.force_authenticate(user=self.member)
+
+        response = self.client.get("/api/v1/community/events/", {"next_event": "true"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"][0]["public_id"], str(member_next.public_id))

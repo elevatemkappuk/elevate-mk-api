@@ -16,7 +16,7 @@ source scope; focused per-stage counts are not separately reported. Operational
 migrations, live runtime authorization, browser/UAT, storage CORS and deployment
 remain separate unverified gates.
 
-The current committed source references are API `7d1c813` and CRM `8988092`.
+The current committed source references are API `ec84fc4` and CRM `8988092`.
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
@@ -30,7 +30,7 @@ The read-only consumer contract is available at:
 - `GET /api/v1/community/events/`
 - `GET /api/v1/community/events/{event_public_id}/`
 
-The list is paginated and orders by start time. Both routes use the existing
+The list is paginated and orders by start time. The list and detail routes use the existing
 stable Event UUID and an explicit consumer serializer; CRM serializers,
 publication controls, online join details, internal IDs and staff attribution
 are not exposed. Requests may be anonymous, use a valid Community session, or
@@ -39,12 +39,13 @@ downgrading to anonymous, and recognized session/bearer combinations are
 rejected as conflicting credentials. CRM sessions do not authenticate this
 consumer boundary.
 
-Phase 2.1 currently exposes published, non-archived public Events to guests
-and the same plus members-only Events to users with a current active Community
-membership. Invitation-only Events remain hidden. Members-only promotional
-previews are not implemented until the Phase 2.2 approval contract exists;
-Featured Events remain deferred. Runtime, browser, deployment and final
-hardening verification remain outstanding.
+Phase 2.1 exposes published, non-archived public Events to guests and the same
+plus members-only Events to users with a current active Community membership.
+Invitation-only Events remain hidden. The current source also adds the Phase
+2.3 discovery and Next Event behavior below. Members-only promotional previews
+remain unavailable because governance fields are not exposed by the consumer
+projection; Featured Events remain deferred. Runtime, browser, deployment and
+final hardening verification remain outstanding.
 
 ## Phase 2.2 Consumer Content Governance
 
@@ -70,6 +71,45 @@ CRM API and is denied for archived or privacy-restricted Speakers.
 These fields establish governance only. Phase 2.2 does not expose anonymous
 promotional previews, media delivery, related consumer content, or CRM UI
 controls. Phase 2.1 anonymous members-only denial remains effective.
+
+## Phase 2.3 Discovery and Next Event status
+
+**CRM discovery and consumer discovery/Next Event: Implemented / source-
+inspected in the current API and CRM worktrees; runtime and tests remain
+unverified.** The CRM Event directory uses the authenticated
+`/api/v1/events/` contract with `EVENTS_READ`. Supplying query parameters
+returns `{count, next, previous, results}` pagination; an empty query preserves
+the legacy array response for existing callers. The supported CRM query
+parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
+`category`/`categories`, `tag`/`tags`, `series`, `from_date`, `to_date`,
+`ordering`, `page`, and `page_size` (maximum 100). Category IDs are ORed within
+their group, tag IDs are ORed within their group, and the groups are combined
+with AND. Supported ordering is `name`, `-name`, `start_at`, `-start_at`,
+`updated_at`, or `-updated_at`.
+
+The consumer list now accepts validated `q`, `from_date`, `to_date`,
+`category`, `format`, `location`, `audience`, `series`, `status`, `lifecycle`,
+`next_event`, `page`, and `page_size` parameters. `lifecycle` defaults to
+`upcoming` and
+also supports `ongoing`, `past`, and `all`; past results reverse the
+chronological ordering. Category IDs accept repeated or comma-separated
+values. Audience and publication/membership filtering are applied before
+discovery filters. The consumer response adds the date-derived `lifecycle`
+classification and remains an explicit non-CRM projection.
+
+`GET /api/v1/community/events/?next_event=true` returns a normal one-item
+paginated result for the earliest audience-authorized future Event whose status
+is `SCHEDULED`, ordered by `start_at` and `public_id`. An empty result means no
+eligible Event exists. Next Event is request-time derived, not a stored field or
+staff designation. Community and Mobile do not yet consume
+the updated query. Featured
+Events, promotional previews, media delivery and related consumer content
+remain deferred.
+
+Phase 2.2 governance remains API-only: promotion and Speaker visibility
+approval fields exist and are capability-controlled, and the CRM now exposes
+capability-gated source controls; they are not exposed by the consumer
+serializer. Promotional preview/media delivery remains deferred.
 
 ## Speaker Management V1 Phase 1 foundation
 
@@ -486,11 +526,13 @@ callers.
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the series |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
 
-There are no Events public, Community, or Mobile routes. Taxonomy and venue
-models are registered in Django Admin and capabilities are seeded; the CRM API
-exposes active lookup, management, impact and activity routes for Event
-classification and venues. Excluded-occurrence management remains a
-service/Admin concern rather than a completed CRM API workflow.
+The source-inspected consumer list, detail and Next Event routes are documented
+in the Phase 2.3 section above; no Community or Mobile frontend feature
+consumes them yet. Taxonomy and venue models are registered in Django Admin and
+capabilities are seeded; the CRM API exposes active lookup, management, impact
+and activity routes for Event classification and venues. Excluded-occurrence
+management remains a service/Admin concern rather than a completed CRM API
+workflow.
 
 ### Event categories and tags
 

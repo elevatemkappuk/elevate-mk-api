@@ -292,7 +292,7 @@ stale revision/schedule conflicts are `409`, and capability failures are `403`.
 Agenda boundary errors retain structured nested `affected_item_ids` details.
 
 The Events API routes below are source-inspected in the current committed source
-at API `7d1c813`.
+at API `ec84fc4`.
 They are CRM-session-only and capability-controlled; this inventory does not
 assert that migrations have been applied or that runtime behavior has been
 verified. The complete implementation status, model behavior, limitations,
@@ -443,9 +443,16 @@ new obligations and non-status historical rewriting are lifecycle restricted.
 
 Events expose the read-only consumer foundation at
 `/api/v1/community/events/` and
-`/api/v1/community/events/{event_public_id}/`. Consumer content remains
+`/api/v1/community/events/{event_public_id}/`, plus the source-inspected
+`GET /api/v1/community/events/?next_event=true` Next Event query. Consumer content remains
 backend-authorized; promotional previews and consumer media delivery are not
-yet implemented. Mobile JWTs do not authenticate CRM-only Events routes.
+yet implemented. The list accepts the documented lifecycle, date, category,
+format, location, audience, Series, status and text-query filters and returns
+the explicit consumer projection. Mobile JWTs do not authenticate CRM-only
+Events routes. The CRM directory's separate server-backed query contract is
+documented in [Events V1](EVENTS.md). The Phase 2.3 consumer query and Next
+Event changes are currently source-inspected in the API worktree and remain
+runtime/test unverified.
 
 #### Catalogue integration contract
 

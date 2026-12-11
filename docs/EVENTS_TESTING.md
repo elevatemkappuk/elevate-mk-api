@@ -20,7 +20,7 @@ and review gaps. No test suite or scanner was executed for this documentation up
 - CRM source reviewed: `src/app/core/events/`, `src/app/features/events/`,
   `src/app/app.routes.ts`, `src/app/core/auth/staff-access.service.ts`,
   `src/app/core/auth/staff-access.types.ts`, and the CRM shell navigation.
-- Current committed source references are API `7d1c813` and CRM `8988092`. The API
+- Current committed source references are API `ec84fc4` and CRM `8988092`. The API
   source includes `events.0011_event_taxonomy_foundation`,
   `staff_access.0016_event_taxonomy_capabilities`, the taxonomy routes/services,
   the latest taxonomy parser/validation tests, Speaker assignment/photo routes,
@@ -28,6 +28,12 @@ and review gaps. No test suite or scanner was executed for this documentation up
   Series, taxonomy, navigation, shell, Speaker workspace, and H6 action-visibility
   changes through `8988092`. These are source-inspected implementation references,
   not current-head runtime acceptance evidence.
+- The current API worktree additionally contains Phase 2.3 consumer discovery,
+  lifecycle classification and the `next_event=true` consumer query source
+  changes. The modified consumer tests include `next_event=true` query
+  expectations, while the current serializer rejects unknown query parameters
+  and the implementation exposes the separate `/next/` route. This source/test
+  contract discrepancy is unresolved; no tests were executed during this review.
 
 ### Recorded lightweight validation
 

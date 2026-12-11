@@ -484,6 +484,12 @@ delivery path. Migration application and rollback have not been performed.
 Rollback must first withdraw governance state and verify no later consumer
 projection depends on these fields before reversing the additive schema change.
 
+Phase 2.3 discovery uses existing Event fields, relationships and query
+indexes; it adds no Next Event designation or database field. Consumer
+discovery filters and a request-time Next Event selector are implemented in
+the current API worktree without a schema change. Migration application and
+runtime/query verification remain unverified.
+
 - `Event`: provider-neutral event content, time and timezone, optional series/category/venue, tags, online joining information, visibility, lifecycle/publication state, and actor/timestamps. It has an optional protected `EventSeries`, `EventCategory`, and `Venue` relation, plus many-to-many `EventTag`.
 - `EventParticipation`: protected many-to-one links to `Event` and `people.Person`; one participation per Person/Event. Status defaults to `REGISTERED`; ticket quantity and registration time are optional.
 - `ExternalEventReference`: external provider identity and optional `data_imports.ImportRecord` provenance, linked to an Event and optionally a participation. Its provider/type/external ID tuple is unique; `EVENT` references must have no participation and `PARTICIPATION` references must have one.
@@ -595,7 +601,11 @@ normal backup/recovery approval gate.
 
 The models also validate IANA timezones, online joining information, finite/rolling series bounds and supported recurrence frequencies/intervals, and media source requirements in model/serializer code. These validation rules are not all database constraints.
 
-The API source exposes CRM-session, capability-controlled Event routes; see [API](API.md) and [Events V1](EVENTS.md). There are no public, Community, or Mobile Events routes in the inspected source. EventParticipation remains separate from Membership lifecycle.
+The API source exposes CRM-session, capability-controlled Event routes and the
+source-inspected anonymous/Community-session/Mobile-JWT consumer list, detail
+and Next Event routes; see [API](API.md) and [Events V1](EVENTS.md). Community
+and Mobile client integration remains absent from the inspected frontend
+sources. EventParticipation remains separate from Membership lifecycle.
 
 ```text
 External source -> ExternalEventReference -> Event

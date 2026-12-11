@@ -2,13 +2,14 @@
 
 import logging
 
+from django.utils import timezone
 from rest_framework import generics
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.pagination import PageNumberPagination
 
-from events.consumer_access import consumer_event_queryset_with_related
-from events.consumer_serializers import ConsumerEventSerializer
+from events.consumer_access import consumer_event_queryset_with_related, consumer_next_event_queryset
+from events.consumer_serializers import ConsumerEventQuerySerializer, ConsumerEventSerializer
 
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,11 @@ class ConsumerEventAuthentication(BaseAuthentication):
 
 
 class ConsumerEventBaseView:
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["lifecycle_now"] = getattr(self, "_consumer_now", timezone.now())
+        return context
+
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
         response["Cache-Control"] = "private, no-store"
@@ -89,7 +95,30 @@ class ConsumerEventListView(ConsumerEventBaseView, generics.ListAPIView):
     pagination_class = ConsumerEventPagination
 
     def get_queryset(self):
-        return consumer_event_queryset_with_related(user=self.request.user).order_by("start_at", "public_id")
+        query = ConsumerEventQuerySerializer(data=self.request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        self._next_event = params["next_event"]
+        self._consumer_now = timezone.now()
+        if params["next_event"]:
+            return consumer_next_event_queryset(
+                user=self.request.user,
+                filters=params,
+                now=self._consumer_now,
+            )
+        queryset = consumer_event_queryset_with_related(
+            user=self.request.user,
+            filters=params,
+            now=self._consumer_now,
+        )
+        if params["lifecycle"] == "past":
+            return queryset.order_by("-start_at", "-public_id")
+        return queryset.order_by("start_at", "public_id")
+
+    def paginate_queryset(self, queryset):
+        if getattr(self, "_next_event", False):
+            self.paginator.page_size = 1
+        return super().paginate_queryset(queryset)
 
 
 class ConsumerEventDetailView(ConsumerEventBaseView, generics.RetrieveAPIView):
@@ -99,4 +128,9 @@ class ConsumerEventDetailView(ConsumerEventBaseView, generics.RetrieveAPIView):
     lookup_url_kwarg = "event_public_id"
 
     def get_queryset(self):
-        return consumer_event_queryset_with_related(user=self.request.user)
+        # Discovery defaults to upcoming, but an explicitly addressed,
+        # published Event remains readable across its derived lifecycle.
+        return consumer_event_queryset_with_related(
+            user=self.request.user,
+            filters={"lifecycle": "all"},
+        )

@@ -58,10 +58,10 @@ capabilities. It requires `publication_status=PUBLISHED` and
 `is_archived=False`, excludes invitation-only Events, and exposes public Events
 to anonymous callers. Members-only Events require a non-archived Community
 Person with an `ACTIVE` Membership; staff role, `is_staff`, and `is_superuser`
-do not bypass this check. Phase 2.1 has no promotional approval field, so
-anonymous members-only previews are denied until the approved Phase 2.2
-contract exists. Detail lookup uses the same filtered queryset to avoid
-disclosing hidden Event existence.
+do not bypass this check. The consumer selector does not consume the Phase 2.2
+governance fields, so anonymous members-only previews remain denied. Detail
+lookup uses the same filtered queryset to avoid disclosing hidden Event
+existence.
 
 ### Phase 2.2 consumer content governance
 
@@ -75,6 +75,19 @@ identity, so cover replacement or removal cannot silently inherit approval.
 Archived or privacy-restricted Speakers cannot receive positive consumer
 visibility approval. No governance field grants anonymous access by itself;
 the Phase 2.1 consumer selector remains the effective public-access boundary.
+
+### Phase 2.3 discovery and Next Event boundary
+
+CRM Event discovery is a separate authenticated, capability-controlled query
+surface. It supports backend filtering and pagination over existing Event
+records; it does not grant consumer visibility or change the Community/Mobile
+audience selector. The Phase 2.3 consumer list now applies validated discovery
+filters after the backend audience selector, and
+`/api/v1/community/events/?next_event=true` returns a normal one-item result
+for the earliest eligible future scheduled Event; an empty result means none
+exists. Next Event is derived at request time; it is not a persisted designation.
+The worktree implementation is source-inspected
+but runtime and test verification remain unverified.
 
 ## Canonical V1 Roles
 Currently implemented canonical roles:

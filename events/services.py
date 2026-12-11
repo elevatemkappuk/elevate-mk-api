@@ -474,7 +474,7 @@ def update_event(*, event, actor, request=None, **values):
             continue
         if hasattr(event, key) and getattr(event, key) != value:
             if key not in LOCATION_AUDIT_REDACTED_FIELDS:
-                changed[key] = {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
+                changed[key] = {"updated": True} if key == "promotional_summary" else {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
             setattr(event, key, value)
     event.full_clean()
     event.save()
@@ -1728,6 +1728,10 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         previous_cover.is_active = False
         previous_cover.revision += 1
         previous_cover.save(update_fields=["is_active", "revision", "updated_at"])
+        if event and event.promotional_cover_media_id == previous_cover.pk:
+            event.promotional_cover_media = None
+            event.public_promotion_enabled = False
+            event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     last_order = owner_media.filter(purpose=purpose, is_active=True).order_by("-display_order", "-id").values_list("display_order", flat=True).first()
     media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor, display_order=(last_order + 1 if last_order is not None else 0))
     try:
@@ -1783,6 +1787,20 @@ def update_media(*, media, actor, expected_revision, **values):
         changes["alternative_text"] = {"updated": True}
     if previous_cover is not None:
         changes["cover"] = {"from": _media_audit_snapshot(previous_cover), "to": _media_audit_snapshot(media)}
+        if media.event_id:
+            event = media.event
+            if event.promotional_cover_media_id == previous_cover.pk:
+                event.promotional_cover_media = None
+                event.public_promotion_enabled = False
+                event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
+    if media.event_id and media.event.promotional_cover_media_id == media.pk and (
+        ("is_active" in values and not values["is_active"])
+        or ("access_mode" in values and values["access_mode"] not in {EventMedia.AccessMode.PUBLIC, EventMedia.AccessMode.MEMBERS_ONLY})
+    ):
+        event = media.event
+        event.promotional_cover_media = None
+        event.public_promotion_enabled = False
+        event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     if changes:
         media.full_clean()
         media.revision += 1
@@ -1869,6 +1887,11 @@ def remove_media(*, media, actor, expected_revision):
     media.is_active = False
     media.revision += 1
     media.save(update_fields=["is_active", "revision", "updated_at"])
+    if media.event_id and media.event.promotional_cover_media_id == media.pk:
+        event = media.event
+        event.promotional_cover_media = None
+        event.public_promotion_enabled = False
+        event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     _record_media_audit(media=media, actor=actor, operation="removed", changes={"is_active": {"from": True, "to": False}})
     if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
         transaction.on_commit(lambda key=storage_key: default_storage.delete(key))

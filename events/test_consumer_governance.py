@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from events.models import Event, EventMedia, Speaker
-from events.services import update_event
+from events.services import update_event, update_media
 from events.speaker_services import set_speaker_consumer_visibility
 from rest_framework.test import APIClient
 
@@ -100,6 +100,28 @@ class ConsumerContentGovernanceTests(TestCase):
 
         with self.assertRaises(ValidationError):
             update_event(event=self.event, actor=self.actor, expected_updated_at=self.event.updated_at, promotional_cover_media=cover)
+
+    def test_deactivating_approved_cover_withdraws_promotion(self):
+        cover = EventMedia.objects.create(
+            event=self.event,
+            purpose=EventMedia.Purpose.COVER,
+            media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="events/cover.png",
+            mime_type="image/png",
+            access_mode=EventMedia.AccessMode.PUBLIC,
+            is_active=True,
+        )
+        self.event.promotional_cover_media = cover
+        self.event.public_promotion_enabled = True
+        self.event.promotional_summary = "Approved summary"
+        self.event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "promotional_summary"])
+
+        update_media(media=cover, actor=self.actor, expected_revision=cover.revision, is_active=False)
+
+        self.event.refresh_from_db()
+        self.assertFalse(self.event.public_promotion_enabled)
+        self.assertIsNone(self.event.promotional_cover_media_id)
 
     @patch("events.speaker_services.user_has_capability", return_value=True)
     @patch("events.speaker_services.record_audit_event")
