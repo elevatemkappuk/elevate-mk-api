@@ -32,7 +32,8 @@ and review gaps. No test suite or scanner was executed for this documentation up
   lifecycle classification and the `next_event=true` consumer query source
   changes. The modified consumer tests include `next_event=true` query
   expectations, while the current serializer rejects unknown query parameters
-  and the implementation exposes the separate `/next/` route. This source/test
+  and the implementation uses the ordinary list route with `?next_event=true`;
+  no separate `/next/` route is exposed. This source/test
   contract discrepancy is unresolved; no tests were executed during this review.
 
 ### Recorded lightweight validation

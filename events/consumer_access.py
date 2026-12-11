@@ -102,6 +102,28 @@ def consumer_event_queryset_with_related(*, user=None, filters=None, now=None):
     )
 
 
+def consumer_event_content_queryset(*, user=None, filters=None, now=None):
+    """Content projection queryset with only independently eligible parents."""
+    queryset = consumer_event_queryset_with_related(user=user, filters=filters, now=now)
+    member = is_active_consumer_member(user)
+    if not member:
+        queryset = queryset.filter(visibility=Event.Visibility.PUBLIC)
+    return queryset
+
+
+def consumer_series_queryset(*, user=None, now=None):
+    """Return Series that have at least one independently eligible occurrence."""
+    from events.models import EventSeries
+
+    now = now or timezone.now()
+    member = is_active_consumer_member(user)
+    occurrences = consumer_event_queryset(user=user, filters={"lifecycle": "all"}, now=now)
+    queryset = EventSeries.objects.filter(is_active=True, events__in=occurrences)
+    if not member:
+        queryset = queryset.filter(visibility=Event.Visibility.PUBLIC)
+    return queryset.select_related("category", "venue", "venue_space").distinct()
+
+
 def consumer_next_event_queryset(*, user=None, filters=None, now=None):
     """Return the deterministic single-event Next Event candidate set."""
     now = now or timezone.now()

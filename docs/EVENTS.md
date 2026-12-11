@@ -1194,3 +1194,20 @@ stale-form conflict responses remain deferred to final Events Foundation
 hardening, so row locking and state revalidation are the current concurrency
 controls. Date-based venue/space availability and booking conflict management
 remain Future Enhancements.
+
+## Phase 2.4 consumer Event content services
+
+Implemented/source-inspected; automated execution and runtime acceptance remain
+unverified. Event detail adds explicit `media`, `speakers`, `sponsors`,
+`agenda`, `venue_details`, `series` and `online` sections. Empty lists are
+empty and unavailable singular sections are null. CRM fields, internal IDs,
+storage references, online credentials and raw URLs are excluded.
+
+Read-only related routes are `/api/v1/community/event-series/{series_public_id}/`,
+`/api/v1/community/speakers/{speaker_id}/` and
+`/api/v1/community/sponsors/{sponsor_id}/`. Event/Series UUIDs are reused;
+Speaker/Sponsor lack persisted public UUIDs, so numeric lookup routes are used
+and response bodies omit those internal identifiers. Related content is
+independently audience-authorized. Online information fails closed. Media is
+metadata-only. The internal promotional projection is not routable and
+anonymous promotional access remains disabled pending Phase 2.5.

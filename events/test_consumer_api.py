@@ -106,6 +106,26 @@ class ConsumerEventApiTests(TestCase):
         self.assertNotIn("created_by", response.data)
         self.assertNotIn("tags", response.data)
 
+    def test_event_detail_uses_explicit_content_sections_and_excludes_online_credentials(self):
+        self.public_event.online_join_url = "https://meeting.invalid/private"
+        self.public_event.online_access_instructions = "secret instructions"
+        self.public_event.save(update_fields=["online_join_url", "online_access_instructions"])
+
+        response = self.client.get(f"/api/v1/community/events/{self.public_event.public_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["media"], [])
+        self.assertEqual(response.data["speakers"], [])
+        self.assertEqual(response.data["sponsors"], [])
+        self.assertIsNone(response.data["agenda"])
+        self.assertIsNone(response.data["online"])
+        self.assertNotIn("online_join_url", response.data)
+
+    def test_related_resource_routes_fail_closed_for_ineligible_identifiers(self):
+        self.assertEqual(self.client.get("/api/v1/community/event-series/00000000-0000-0000-0000-000000000000/").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/community/speakers/999999/").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/community/sponsors/999999/").status_code, 404)
+
     def test_default_discovery_is_upcoming_and_classifies_results(self):
         past = Event.objects.create(
             name="Past public event",

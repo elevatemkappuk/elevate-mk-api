@@ -1,6 +1,15 @@
 # Elevate MK Authorization
 Status: Living Documentation
 
+## Phase 2.4 consumer related-content authorization
+
+Consumer content reuses the existing authentication and Event eligibility
+selectors. Series occurrences, Speaker engagements, Sponsor recognitions,
+Agenda items and location sections are independently rechecked. Projections
+omit private Person data, financial/agreement data, restricted location data,
+online credentials, internal IDs and media storage references. Runtime
+verification remains outstanding.
+
 ## H7 Speaker creation and assignment matrix
 
 The current backend is authoritative for these capability combinations; the CRM

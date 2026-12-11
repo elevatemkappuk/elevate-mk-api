@@ -1,5 +1,14 @@
 # Elevate MK API
 
+## Phase 2.4 consumer content services
+
+Event detail now has additive authorized content sections. Read-only Series,
+Speaker and Sponsor routes are under `/api/v1/community/`; hidden identifiers
+return unavailable-resource responses. Related collections are independently
+filtered. Online joining information is null fail-closed, media is safe
+metadata only, and anonymous promotional access remains disabled until Phase
+2.5.
+
 ## H7 documentation status
 
 This API reference is reconciled to the current Events and Speaker source
