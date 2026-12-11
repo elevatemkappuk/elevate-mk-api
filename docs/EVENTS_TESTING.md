@@ -724,3 +724,14 @@ for PostgreSQL concurrency races, account-deactivation ordering, capability
 scope/escalation, administrative override invariants, audit rollback, and
 dynamic ticket validity across authoritative identity state. Automated tests
 remain deferred and must not be reported as passed.
+
+## Phase 3D secure credential and notification coverage
+
+`events/test_phase3d_credentials.py` adds unexecuted coverage for AES-GCM
+issuance, repeated authorized retrieval, opaque QR payloads, key rotation,
+missing-key fail-closed behavior, permanent replacement invalidation and
+single-current-ticket enforcement. Final hardening must additionally verify
+cryptographic tamper rejection, authorization scope, notification version races,
+recipient changes, provider uncertainty, resend rate limiting, and PostgreSQL
+concurrency. No Brevo calls, migrations, databases or production keys were
+used.

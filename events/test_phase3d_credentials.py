@@ -1,0 +1,108 @@
+import base64
+from datetime import date, timedelta
+from unittest.mock import patch
+
+from django.core.exceptions import PermissionDenied
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from accounts.models import User
+from events.credentials import CredentialInfrastructureUnavailable, SecureTicketCredentialService
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.registration_services import (
+    register_native,
+    render_ticket_qr,
+    replace_ticket,
+    retrieve_ticket_credential,
+)
+from memberships.models import Membership
+from notifications.models import TransactionalEmailJob
+from people.models import Person
+
+
+def encoded_key(byte):
+    return base64.urlsafe_b64encode(bytes([byte]) * 32).decode("ascii")
+
+
+class Phase3DCredentialTests(TestCase):
+    def setUp(self):
+        now = timezone.now()
+        self.person = Person.objects.create(first_name="Native", last_name="Member", primary_email="native@example.com")
+        self.user = User.objects.create_user(email="native@example.com", password="password", person=self.person)
+        Membership.objects.create(person=self.person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        self.event = Event.objects.create(name="Credential Event", start_at=now + timedelta(days=3), timezone="Europe/London")
+        EventRegistrationConfig.objects.create(
+            event=self.event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            registration_open_at=now - timedelta(hours=1),
+            registration_close_at=now + timedelta(days=1),
+        )
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_issue_retrieve_and_render_are_opaque_and_repeatable(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=SecureTicketCredentialService())
+        credential = retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user)
+        self.assertEqual(credential, retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user))
+        rendered = render_ticket_qr(ticket_public_id=ticket.public_id, actor=self.user, renderer=lambda payload: payload)
+        self.assertIn(str(ticket.public_id), rendered)
+        self.assertNotIn(self.person.primary_email, rendered)
+        self.assertNotIn(self.person.first_name, rendered)
+        self.assertEqual(len(ticket.credential_digest), 64)
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation).exists())
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="new",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(2),
+        EVENTS_TICKET_PREVIOUS_KEYS='{"old": "' + encoded_key(1) + '"}',
+    )
+    def test_previous_key_can_decrypt_during_rotation(self):
+        old_settings = {"EVENTS_TICKET_ACTIVE_KEY_VERSION": "old", "EVENTS_TICKET_ACTIVE_KEY": encoded_key(1), "EVENTS_TICKET_PREVIOUS_KEYS": "{}"}
+        with override_settings(**old_settings):
+            participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=SecureTicketCredentialService())
+        self.assertEqual(ticket.credential_key_version, "old")
+        self.assertTrue(retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user))
+
+    @override_settings(EVENTS_TICKET_ACTIVE_KEY_VERSION="", EVENTS_TICKET_ACTIVE_KEY="", EVENTS_TICKET_PREVIOUS_KEYS="{}")
+    def test_missing_key_fails_closed(self):
+        with self.assertRaises(CredentialInfrastructureUnavailable):
+            SecureTicketCredentialService().issue(participation=None, ticket_public_id="00000000-0000-0000-0000-000000000001")
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_replacement_revokes_old_ticket_and_preserves_one_current_ticket(self, _has_capability):
+        participation, old_ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=SecureTicketCredentialService())
+        replacement = replace_ticket(
+            participation_id=participation.pk,
+            actor=self.user,
+            justification="Compromised credential reported by participant.",
+            credential_issuer=SecureTicketCredentialService(),
+        )
+        old_ticket.refresh_from_db()
+        self.assertEqual(old_ticket.status, Ticket.Status.REPLACED)
+        self.assertFalse(old_ticket.is_current)
+        self.assertEqual(Ticket.objects.filter(participation=participation, is_current=True).count(), 1)
+        self.assertNotEqual(old_ticket.public_id, replacement.public_id)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_invalid_ticket_cannot_be_retrieved(self):
+        participation = EventParticipation.objects.create(
+            event=self.event,
+            person=self.person,
+            status=EventParticipation.Status.CANCELLED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        with self.assertRaises(PermissionDenied):
+            retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user)

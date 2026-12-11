@@ -23,8 +23,9 @@ from people.models import Person
 
 
 class FakeCredentialIssuer:
-    def issue(self, *, participation):
+    def issue(self, *, participation, ticket_public_id=None):
         return TicketCredential(
+            credential="fake-credential",
             credential_digest=("a" * 64),
             credential_ciphertext=b"encrypted",
             credential_nonce=b"0123456789ab",

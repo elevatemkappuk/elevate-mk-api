@@ -1290,3 +1290,28 @@ when that issuer is unavailable or returns incomplete credential material, so
 native registration cannot commit without an atomically issued secure ticket.
 No QR encryption, retrieval, replacement, notification delivery, or historical
 conversion is activated here.
+
+## Phase 3D secure credentials and notifications
+
+**Implemented with production activation disabled.** `events.credentials` uses
+32-byte random credentials, AES-GCM, a 12-byte random nonce, SHA-256 digest
+lookup, versioned keys and authenticated context binding to the Ticket public
+identity. Active and previous keys are configuration-only; issuance uses the
+active key and decryption accepts active or configured previous versions. Missing,
+malformed, unknown or unauthenticated key material fails closed. Raw credentials
+are decrypted only through an authorized service call and are not model fields,
+serializer fields, audit metadata, logs or exports.
+
+Registration, rejoin and replacement create complete encrypted Ticket rows in
+the same transaction as the participation mutation. Replacement locks the Event,
+Participation and current Ticket, permanently supersedes the old row, and
+preserves participation and capacity. No public ticket-sharing or QR-scanning
+endpoint exists. QR rendering accepts only an injected renderer and an opaque
+payload; no QR dependency was added because no repository renderer exists.
+
+Event notification jobs are durable database rows created in the business
+transaction. The worker prepares and validates recipient, participation version,
+current ticket and effective validity under database locks, commits, then calls
+Brevo without locks. Delivery is disabled by default; obsolete, invalid,
+rate-limited or unconfigured jobs are cancelled without reversing the business
+mutation. Provider uncertainty retains the existing delivery-uncertain state.

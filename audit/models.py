@@ -170,6 +170,8 @@ class AuditEvent(models.Model):
         EVENT_REGISTRATION_EXPIRED = "EVENT_REGISTRATION_EXPIRED", "Event registration expired"
         EVENT_REGISTRATION_OVERRIDE = "EVENT_REGISTRATION_OVERRIDE", "Event registration overridden"
         EVENT_TICKET_INVALIDATED = "EVENT_TICKET_INVALIDATED", "Event ticket invalidated"
+        EVENT_TICKET_REPLACED = "EVENT_TICKET_REPLACED", "Event ticket replaced"
+        EVENT_TICKET_RESENT = "EVENT_TICKET_RESENT", "Event ticket resent"
         EVENT_PUBLICATION_SCHEDULED = "EVENT_PUBLICATION_SCHEDULED", "Event publication scheduled"
         EVENT_PUBLICATION_CANCELLED = "EVENT_PUBLICATION_CANCELLED", "Event publication schedule cancelled"
         PERSON_EXPORT_GENERATED = "PERSON_EXPORT_GENERATED", "Person data export generated"

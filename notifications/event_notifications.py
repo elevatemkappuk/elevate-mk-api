@@ -1,0 +1,53 @@
+"""Durable Event notification scheduling.
+
+This module only creates database jobs. Delivery is performed later by the
+existing worker after commit, with delivery disabled by default.
+"""
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+
+from notifications.models import TransactionalEmailJob
+
+
+KIND_TO_TEMPLATE_SETTING = {
+    "REGISTRATION_CONFIRMED": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+    "REGISTRATION_REJOINED": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+    "REGISTRATION_STAFF_CREATED": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+    "REGISTRATION_CANCELLED": "EVENTS_TICKET_CANCELLATION_TEMPLATE_ID",
+    "EVENT_CANCELLED": "EVENTS_TICKET_CANCELLATION_TEMPLATE_ID",
+    "EVENT_REINSTATED": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+    "EVENT_CHANGED": "EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID",
+    "RECONFIRMATION_REQUESTED": "EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID",
+    "RECONFIRMED": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+    "TICKET_REPLACED": "EVENTS_TICKET_REPLACEMENT_TEMPLATE_ID",
+    "TICKET_RESEND": "EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID",
+}
+
+
+def enqueue_event_notification(*, participation, kind, ticket=None):
+    """Persist one versioned, privacy-safe Event notification job in-transaction."""
+    if kind not in KIND_TO_TEMPLATE_SETTING:
+        raise ValidationError({"notification": "Unsupported Event notification kind."})
+    person = participation.person
+    recipient_email = (person.primary_email or "").strip().lower()
+    if not recipient_email:
+        return None
+    template_setting = KIND_TO_TEMPLATE_SETTING[kind]
+    template_id = getattr(settings, template_setting, "")
+    resource_version = participation.registration_version
+    ticket_id = ticket.pk if ticket is not None else "none"
+    deduplication_key = f"event:{participation.pk}:{kind}:{resource_version}:{ticket_id}"
+    return TransactionalEmailJob.objects.create(
+        participation=participation,
+        ticket=ticket,
+        resource_version=resource_version,
+        notification_kind=kind,
+        deduplication_key=deduplication_key,
+        template_id=str(template_id or ""),
+        recipient_email=recipient_email,
+        recipient_name=" ".join(filter(None, [person.first_name, person.last_name])),
+        first_name=person.first_name,
+        expires_in_hours=0,
+        job_type=TransactionalEmailJob.JobType.EVENT_TICKET if ticket is not None else TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+    )

@@ -7,6 +7,7 @@ by Phase 3C.
 
 from dataclasses import dataclass
 from datetime import timedelta
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -22,14 +23,13 @@ from memberships.models import Membership
 from people.models import Person
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
+from events.credentials import CredentialInfrastructureUnavailable, SecureTicketCredentialService, credential_digest
+from notifications.event_notifications import enqueue_event_notification
+from notifications.models import TransactionalEmailJob
 
 
 RECONFIRMATION_WINDOW = timedelta(hours=48)
 NATIVE_REGISTRATION_DISABLED = "Native registration is not active."
-
-
-class CredentialInfrastructureUnavailable(RuntimeError):
-    """Raised when a secure Phase 3D ticket issuer is not available."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,7 @@ class TicketCredential:
     credential_ciphertext: bytes
     credential_nonce: bytes
     credential_key_version: str
+    credential: str | None = None
 
 
 def _require_capability(actor, capability, request=None):
@@ -203,6 +204,7 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
         for participation in participations:
             Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
             _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=None, now=now)
+            enqueue_event_notification(participation=participation, kind="EVENT_CHANGED")
     record_audit_event(
         action=AuditEvent.Action.EVENT_UPDATED,
         actor_user=actor,
@@ -221,10 +223,11 @@ def _ensure_native_activation():
         raise ValidationError({"registration": NATIVE_REGISTRATION_DISABLED})
 
 
-def _issue_secure_ticket(*, participation, credential_issuer):
+def _issue_secure_ticket(*, participation, credential_issuer, ticket_public_id=None):
     if credential_issuer is None or not callable(getattr(credential_issuer, "issue", None)):
         raise CredentialInfrastructureUnavailable("Secure ticket credential infrastructure is unavailable.")
-    material = credential_issuer.issue(participation=participation)
+    ticket_public_id = ticket_public_id or uuid4()
+    material = credential_issuer.issue(participation=participation, ticket_public_id=ticket_public_id)
     if isinstance(material, TicketCredential):
         values = material
     elif isinstance(material, dict):
@@ -233,10 +236,19 @@ def _issue_secure_ticket(*, participation, credential_issuer):
             credential_ciphertext=material.get("credential_ciphertext"),
             credential_nonce=material.get("credential_nonce"),
             credential_key_version=material.get("credential_key_version"),
+            credential=material.get("credential"),
+        )
+    elif all(hasattr(material, field) for field in ("credential_digest", "credential_ciphertext", "credential_nonce", "credential_key_version", "credential")):
+        values = TicketCredential(
+            credential_digest=material.credential_digest,
+            credential_ciphertext=material.credential_ciphertext,
+            credential_nonce=material.credential_nonce,
+            credential_key_version=material.credential_key_version,
+            credential=material.credential,
         )
     else:
         raise CredentialInfrastructureUnavailable("Secure ticket issuer returned an invalid result.")
-    if not all((values.credential_digest, values.credential_ciphertext, values.credential_nonce, values.credential_key_version)):
+    if not all((values.credential, values.credential_digest, values.credential_ciphertext, values.credential_nonce, values.credential_key_version)):
         raise CredentialInfrastructureUnavailable("Secure ticket issuer returned incomplete credential material.")
     if not isinstance(values.credential_ciphertext, bytes) or not isinstance(values.credential_nonce, bytes):
         raise CredentialInfrastructureUnavailable("Secure ticket issuer returned unsafe credential material.")
@@ -246,6 +258,7 @@ def _issue_secure_ticket(*, participation, credential_issuer):
         credential_ciphertext=values.credential_ciphertext,
         credential_nonce=values.credential_nonce,
         credential_key_version=values.credential_key_version,
+        public_id=ticket_public_id,
     )
 
 
@@ -294,6 +307,7 @@ def _invalidate_ticket(*, ticket, actor, participation, request=None, reason):
 def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None):
     """Register or rejoin atomically, failing closed without Phase 3D issuer."""
     _ensure_native_activation()
+    credential_issuer = credential_issuer or SecureTicketCredentialService()
     now = now or timezone.now()
     with transaction.atomic():
         user, person, membership = _lock_subject(person_id=None, user_id=user_id)
@@ -332,12 +346,65 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
             participation.registration_expires_at = None
             participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "registration_expires_at", "updated_at"])
             action = AuditEvent.Action.EVENT_REGISTRATION_REJOINED
-        ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer)
+        ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer, ticket_public_id=uuid4())
         if config.first_registration_at is None:
             config.first_registration_at = now
             config.save(update_fields=["first_registration_at", "updated_at"])
         _audit(action=action, actor=user, participation=participation, metadata={"registration_method": EventParticipation.RegistrationMethod.NATIVE}, request=request)
+        enqueue_event_notification(participation=participation, kind="REGISTRATION_CONFIRMED" if action == AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED else "REGISTRATION_REJOINED", ticket=ticket)
         return participation, ticket
+
+
+@transaction.atomic
+def register_staff_participation(*, event_id, person_id, actor, justification, credential_issuer=None, request=None, now=None):
+    """Create a governed staff registration for a Contact or Community Person."""
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    justification = _require_justification(justification)
+    now = now or timezone.now()
+    credential_issuer = credential_issuer or SecureTicketCredentialService()
+    person = Person.objects.select_for_update().get(pk=person_id)
+    Membership.objects.select_for_update().filter(person_id=person.pk).first()
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person.pk).first()
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    validate_contact_email(person=person)
+    validate_registration_config(event=event, config=config, now=now)
+    if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.STAFF:
+        raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
+    if participation is not None and participation.registration_lifecycle in {
+        EventParticipation.RegistrationLifecycle.CONFIRMED,
+        EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+    }:
+        current_ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        if current_ticket is not None:
+            return participation, current_ticket
+        raise ValidationError({"registration": "This registration has no replaceable current ticket."})
+    _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
+    if participation is None:
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registration_lifecycle_changed_at=now,
+            registered_at=now,
+        )
+    else:
+        participation.status = EventParticipation.Status.REGISTERED
+        participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+        participation.registration_lifecycle_changed_at = now
+        participation.registration_version += 1
+        participation.reconfirmation_deadline = None
+        participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+    ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer, ticket_public_id=uuid4())
+    if config.first_registration_at is None:
+        config.first_registration_at = now
+        config.save(update_fields=["first_registration_at", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED, actor=actor, participation=participation, metadata={"registration_method": EventParticipation.RegistrationMethod.STAFF, "justification_provided": bool(justification)}, request=request)
+    enqueue_event_notification(participation=participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
+    return participation, ticket
 
 
 @transaction.atomic
@@ -363,6 +430,7 @@ def cancel_registration(*, participation_id, actor, request=None, now=None):
     participation.reconfirmation_deadline = None
     participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
     _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, actor=actor, participation=participation, metadata={"capacity_released": True}, request=request)
+    enqueue_event_notification(participation=participation, kind="REGISTRATION_CANCELLED")
     return participation
 
 
@@ -403,6 +471,7 @@ def request_reconfirmation(*, participation_id, expected_registration_version=No
     Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
     participation = _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=expected_registration_version, now=now)
     _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED, actor=actor, participation=participation, metadata={"reconfirmation_version": participation.reconfirmation_version, "deadline": participation.reconfirmation_deadline.isoformat()}, request=request)
+    enqueue_event_notification(participation=participation, kind="RECONFIRMATION_REQUESTED")
     return participation
 
 
@@ -434,6 +503,7 @@ def reconfirm_registration(*, participation_id, expected_reconfirmation_version,
     participation.reconfirmation_deadline = None
     participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "reconfirmation_deadline", "updated_at"])
     _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED, actor=actor, participation=participation, metadata={"reconfirmation_version": participation.reconfirmation_version}, request=request)
+    enqueue_event_notification(participation=participation, kind="RECONFIRMED", ticket=ticket)
     return participation
 
 
@@ -485,6 +555,122 @@ def evaluate_ticket_validity(*, ticket, now=None):
     return {"valid": not reasons, "reasons": tuple(dict.fromkeys(reasons)), "evaluated_at": now}
 
 
+def _authorize_ticket_access(*, participation, actor, request=None, mutation=False):
+    if actor is None:
+        raise PermissionDenied("An authenticated actor is required.")
+    if getattr(actor, "person_id", None) == participation.person_id:
+        if not actor.is_active or actor.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+            raise PermissionDenied("The authenticated account is not active.")
+        return
+    capability = CapabilityDefinition.EVENTS_TICKET_REPLACE if mutation else CapabilityDefinition.EVENTS_PARTICIPATION_READ
+    _require_capability(actor, capability, request=request)
+
+
+def _locked_ticket_by_public_id(*, public_id):
+    identity = Ticket.objects.select_related("participation").get(public_id=public_id)
+    event = Event.objects.select_for_update().get(pk=identity.participation.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.participation_id)
+    ticket = Ticket.objects.select_for_update().get(pk=identity.pk)
+    return event, participation, ticket
+
+
+@transaction.atomic
+def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None):
+    now = now or timezone.now()
+    _event, participation, ticket = _locked_ticket_by_public_id(public_id=ticket_public_id)
+    _authorize_ticket_access(participation=participation, actor=actor, request=request)
+    validity = evaluate_ticket_validity(ticket=ticket, now=now)
+    if not validity["valid"]:
+        raise PermissionDenied("The ticket is not currently valid.")
+    return SecureTicketCredentialService().decrypt(ticket=ticket)
+
+
+@transaction.atomic
+def verify_presented_ticket_credential(*, credential, actor, request=None, now=None):
+    """Resolve an opaque credential by digest without exposing credential data."""
+    now = now or timezone.now()
+    try:
+        digest = credential_digest(credential)
+    except CredentialInfrastructureUnavailable as exc:
+        raise PermissionDenied("The ticket credential is not valid.") from exc
+    identity = Ticket.objects.select_related("participation").filter(credential_digest=digest).first()
+    if identity is None:
+        raise PermissionDenied("The ticket credential is not valid.")
+    _event, participation, ticket = _locked_ticket_by_public_id(public_id=identity.public_id)
+    _authorize_ticket_access(participation=participation, actor=actor, request=request)
+    if not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
+        raise PermissionDenied("The ticket is not currently valid.")
+    decrypted = SecureTicketCredentialService().decrypt(ticket=ticket)
+    if decrypted != credential.rstrip("="):
+        raise PermissionDenied("The ticket credential is not valid.")
+    return ticket
+
+
+def render_ticket_qr(*, ticket_public_id, actor, renderer, request=None, now=None):
+    """Render an opaque QR payload through an approved renderer boundary.
+
+    QR dependencies are intentionally not added here. The renderer receives no
+    personal data and must return a presentation artifact without logging the
+    credential.
+    """
+    if renderer is None or not callable(renderer):
+        raise CredentialInfrastructureUnavailable("QR rendering infrastructure is unavailable.")
+    credential = retrieve_ticket_credential(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
+    payload = f"EMK-TICKET-1.{ticket_public_id}.{credential}"
+    return renderer(payload)
+
+
+@transaction.atomic
+def replace_ticket(*, participation_id, actor, justification, credential_issuer=None, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_REPLACE, request=request)
+    justification = _require_justification(justification)
+    now = now or timezone.now()
+    identity = EventParticipation.objects.get(pk=participation_id)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_REPLACE, request=request)
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if ticket is None:
+        raise ValidationError({"ticket": "A current ticket is required for replacement."})
+    if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.CONFIRMED:
+        raise ValidationError({"registration": "Only confirmed registrations may receive a replacement ticket."})
+    if credential_issuer is None:
+        credential_issuer = SecureTicketCredentialService()
+    ticket.status = Ticket.Status.REPLACED
+    ticket.is_current = False
+    ticket.replaced_at = now
+    ticket.save(update_fields=["status", "is_current", "replaced_at", "updated_at"])
+    replacement = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer, ticket_public_id=uuid4())
+    _audit(action=AuditEvent.Action.EVENT_TICKET_REPLACED, actor=actor, participation=participation, metadata={"justification_provided": bool(justification)}, request=request)
+    enqueue_event_notification(participation=participation, kind="TICKET_REPLACED", ticket=replacement)
+    return replacement
+
+
+@transaction.atomic
+def resend_ticket_notification(*, participation_id, actor, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request)
+    now = now or timezone.now()
+    identity = EventParticipation.objects.get(pk=participation_id)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request)
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if ticket is None or not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
+        raise ValidationError({"ticket": "Only an effectively valid current ticket may be resent."})
+    cooldown = max(0, int(getattr(settings, "EVENTS_TICKET_RESEND_COOLDOWN_SECONDS", 300)))
+    recent = TransactionalEmailJob.objects.filter(
+        participation_id=participation.pk,
+        ticket_id=ticket.pk,
+        notification_kind="TICKET_RESEND",
+        created_at__gte=now - timedelta(seconds=cooldown),
+        status__in=[TransactionalEmailJob.Status.PENDING, TransactionalEmailJob.Status.PROCESSING, TransactionalEmailJob.Status.SENT],
+    ).exists()
+    if recent:
+        raise ValidationError({"notification": "Ticket resend is temporarily rate limited."})
+    _audit(action=AuditEvent.Action.EVENT_TICKET_RESENT, actor=actor, participation=participation, metadata={}, request=request)
+    return enqueue_event_notification(participation=participation, kind="TICKET_RESEND", ticket=ticket)
+
+
 @transaction.atomic
 def staff_reconfirm_contact(*, participation_id, actor, justification, request=None, now=None):
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
@@ -510,6 +696,7 @@ def staff_reconfirm_contact(*, participation_id, actor, justification, request=N
     participation.reconfirmation_deadline = None
     participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "reconfirmation_deadline", "updated_at"])
     _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED, actor=actor, participation=participation, metadata={"staff_assisted": True, "justification_provided": bool(justification)}, request=request)
+    enqueue_event_notification(participation=participation, kind="RECONFIRMED", ticket=ticket)
     return participation
 
 
@@ -546,6 +733,8 @@ def override_registration_lifecycle(*, participation_id, target_lifecycle, actor
     participation.registration_version += 1
     participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
     _audit(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE, actor=actor, participation=participation, metadata={"target_lifecycle": target_lifecycle, "justification_provided": bool(justification)}, request=request)
+    if target_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
+        enqueue_event_notification(participation=participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
     return participation
 
 
@@ -562,5 +751,10 @@ def reinstate_cancelled_event(*, event_id, actor, reason, request=None):
     event.updated_by = actor
     event.full_clean()
     event.save(update_fields=["status", "cancelled_at", "cancellation_reason", "updated_by", "updated_at"])
+    for participation in EventParticipation.objects.select_related("person").filter(
+        event_id=event.pk,
+        registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+    ).order_by("pk"):
+        enqueue_event_notification(participation=participation, kind="EVENT_REINSTATED")
     record_audit_event(action=AuditEvent.Action.EVENT_RESTORED, actor_user=actor, entity_type="Event", entity_id=event.pk, metadata={"operation": "EVENT_REINSTATED", "reason_provided": True}, request_id=(request.headers.get("X-Request-ID") if request else None), ip_address=(request.META.get("REMOTE_ADDR") if request else None))
     return event

@@ -74,6 +74,7 @@ class TransactionalEmailJob(models.Model):
         related_name="transactional_email_jobs",
     )
     resource_version = models.PositiveBigIntegerField(null=True, blank=True)
+    notification_kind = models.CharField(max_length=64, blank=True, default="")
     deduplication_key = models.CharField(max_length=255, null=True, blank=True, unique=True)
     template_id = models.CharField(max_length=100)
     recipient_email = models.EmailField()

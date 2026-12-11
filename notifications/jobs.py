@@ -8,6 +8,8 @@ from threading import Event
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
 
@@ -25,6 +27,7 @@ from notifications.models import TransactionalEmailJob
 from notifications.services import send_transactional_email
 from people.models import Person
 from memberships.models import Membership
+from events.models import EventParticipation, Ticket
 
 
 logger = logging.getLogger(__name__)
@@ -171,11 +174,7 @@ def _prepare_send(job_id):
         TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
         TransactionalEmailJob.JobType.EVENT_TICKET,
     }:
-        # Phase 3B reserves the resource shape only. Never route an inactive
-        # Event job through the legacy invitation preparation path.
-        job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
-        _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
-        return None
+        return _prepare_event_send(job)
     invitation_id = job.invitation_id
     invitation = CommunityAccountInvitation.objects.select_for_update().get(pk=invitation_id)
     job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
@@ -201,6 +200,57 @@ def _prepare_send(job_id):
             "first_name": job.first_name,
             "activation_url": build_community_activation_url(invitation=invitation, token=raw_token),
             "expires_in_hours": job.expires_in_hours,
+        },
+    }
+
+
+def _prepare_event_send(job):
+    """Prepare an Event job while locked; provider calls happen after commit."""
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        return None
+    if job.participation_id is None:
+        locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
+        return None
+    participation = EventParticipation.objects.select_for_update().select_related("event", "person").get(pk=job.participation_id)
+    ticket = None
+    if job.ticket_id is not None:
+        ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id)
+    locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+    if locked_job.resource_version != participation.registration_version:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_OBSOLETE")
+        return None
+    if not participation.person.primary_email:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
+        return None
+    try:
+        validate_email(participation.person.primary_email)
+    except ValidationError:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
+        return None
+    if ticket is not None:
+        from events.registration_services import evaluate_ticket_validity
+        if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket)["valid"]:
+            _cancel_job(locked_job, "EVENT_NOTIFICATION_TICKET_NOT_CURRENT")
+            return None
+    locked_job.recipient_email = participation.person.primary_email.strip().lower()
+    locked_job.recipient_name = " ".join(filter(None, [participation.person.first_name, participation.person.last_name]))
+    locked_job.first_name = participation.person.first_name
+    if not locked_job.template_id:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_CONFIGURATION")
+        return None
+    locked_job.save(update_fields=["recipient_email", "recipient_name", "first_name", "updated_at"])
+    return {
+        "recipient_email": locked_job.recipient_email,
+        "recipient_name": locked_job.recipient_name,
+        "template_id": locked_job.template_id,
+        "template_params": {
+            "first_name": locked_job.first_name,
+            "event_name": participation.event.name,
+            "event_start_at": participation.event.start_at.isoformat(),
+            "notification_kind": locked_job.notification_kind,
         },
     }
 

@@ -38,6 +38,7 @@ from events.location_contract import (
 from events.location_contract import LocationSource, RESTRICTED_LOCATION_FIELDS, SNAPSHOT_SCHEMA_VERSION, STRUCTURED_LOCATION_FIELDS
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
+from notifications.event_notifications import enqueue_event_notification
 
 
 logger = logging.getLogger(__name__)
@@ -1049,6 +1050,12 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     event.updated_by = actor
     event.full_clean()
     event.save()
+    if transition == "cancel":
+        for participation in EventParticipation.objects.select_related("person").filter(
+            event_id=event.pk,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+        ).order_by("pk"):
+            enqueue_event_notification(participation=participation, kind="EVENT_CANCELLED")
     changes = {"transition": transition}
     if administrative_override:
         changes.update({

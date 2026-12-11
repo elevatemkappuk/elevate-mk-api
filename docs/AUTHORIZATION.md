@@ -996,3 +996,19 @@ horizontal/vertical escalation, response exposure, and executed functional
 regression evidence remain **Unverified** because Phase 3C adds no routes and
 tests are intentionally not executed. Exact stakeholder 124-criterion numbered
 traceability remains outstanding; no numbered coverage is claimed.
+
+## Phase 3D credential and notification authorization
+
+Ticket retrieval and credential verification require an authenticated owner or
+the existing `EVENTS_PARTICIPATION_READ` capability. Replacement requires
+`EVENTS_TICKET_REPLACE` plus a bounded justification; resend requires
+`EVENTS_TICKET_RESEND` and is rate limited. Resource scope is checked after
+locking the Event and Participation, and effective validity is re-evaluated at
+use time. CRM Viewer receives no replacement, resend or override mutation
+capabilities. No public ticket-sharing endpoint is introduced.
+
+Credential and provider failures fail closed without logging secrets. Event
+notification jobs revalidate recipient and resource state after claim, detect
+obsolete versions, and never perform provider network calls while holding
+database locks. Runtime endpoint verification and executed security tests remain
+**Unverified** because no endpoints are activated and tests are deferred.

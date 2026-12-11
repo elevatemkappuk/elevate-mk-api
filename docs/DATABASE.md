@@ -2010,3 +2010,12 @@ existing partial unique constraint to preserve at most one current Ticket per
 participation, including a currently suspended ticket. No TicketSuspension,
 Order, Payment, Checkout, or Attendance table is introduced. Migration
 application and database constraint execution remain deferred.
+
+## Phase 3D credential and notification schema
+
+The additive `notifications.0008_event_notification_kind` migration records the
+versioned Event notification purpose without storing credentials or provider
+payloads. Existing resource, version and deduplication constraints remain in
+force. Ticket ciphertext, nonce, key version and digest remain protected model
+fields; no schema stores plaintext credentials. Migration application and
+database execution remain deferred.

@@ -260,9 +260,8 @@ class EventParticipation(models.Model):
 class EventRegistrationConfig(models.Model):
     """Registration policy for one concrete Event occurrence.
 
-    This model is the passive configuration boundary for the Phase 3C service
-    layer. Native activation remains disabled until secure Phase 3D credential
-    infrastructure is available.
+    This model is the configuration boundary for the Phase 3C/3D service
+    layer. Native activation remains disabled by deployment configuration.
     """
 
     class RegistrationMethod(models.TextChoices):
@@ -298,9 +297,9 @@ class EventRegistrationConfig(models.Model):
 class Ticket(models.Model):
     """Immutable ticket history row with one current row per participation.
 
-    Credential material is reserved for Phase 3D. Validity is derived from
-    authoritative identity, event, participation and ticket state; no
-    TicketSuspension table is used.
+    Credential material is encrypted by the Phase 3D service. Validity is
+    derived from authoritative identity, event, participation and ticket state;
+    no TicketSuspension table is used.
     """
 
     class Status(models.TextChoices):
