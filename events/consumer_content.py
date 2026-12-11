@@ -127,6 +127,8 @@ def _location_projection(event, member):
 
 
 def event_content_projection(event, *, user=None, promotional=False, request=None):
+    from events.consumer_utilities import canonical_event_url
+
     member = is_active_consumer_member(user)
     if promotional:
         # The projection is intentionally reusable but not routable before Phase 2.5.
@@ -143,6 +145,7 @@ def event_content_projection(event, *, user=None, promotional=False, request=Non
             "category": event.category.name if event.category else None,
             "location": event.location_name or None,
             "membership_required": True,
+            "canonical_url": canonical_event_url(event),
             "media": [{"public_id": event.promotional_cover_media.public_id, "purpose": event.promotional_cover_media.purpose, "media_kind": event.promotional_cover_media.media_kind, "preview_url": request.build_absolute_uri(reverse("consumer-event-media-preview", kwargs={"event_public_id": event.public_id, "media_public_id": event.promotional_cover_media.public_id})) if request and event.promotional_cover_media else None}] if event.promotional_cover_media else [],
         }
     return {
@@ -152,6 +155,7 @@ def event_content_projection(event, *, user=None, promotional=False, request=Non
         "agenda": _agenda_projection(event),
         "venue_details": _location_projection(event, member),
         "series": ({"public_id": event.series.public_id, "title": event.series.title} if event.series and event.series.is_active else None),
+        "canonical_url": canonical_event_url(event),
         # No explicit consumer approval exists for online access; fail closed.
         "online": None,
     }
@@ -267,6 +271,7 @@ class ConsumerEventDetailSerializer(serializers.Serializer):
     venue_details = serializers.JSONField(allow_null=True)
     series = serializers.JSONField(allow_null=True)
     online = serializers.JSONField(allow_null=True)
+    canonical_url = serializers.URLField(allow_null=True, required=False)
 
 
 class ConsumerSeriesSerializer(serializers.Serializer):

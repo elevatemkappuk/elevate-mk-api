@@ -1217,7 +1217,8 @@ remain Future Enhancements.
 
 Implemented/source-inspected; automated execution and runtime acceptance remain
 unverified. Event detail adds explicit `media`, `speakers`, `sponsors`,
-`agenda`, `venue_details`, `series` and `online` sections. Empty lists are
+`agenda`, `venue_details`, `series`, `online` and nullable HTTPS `canonical_url`
+sections. Empty lists are
 empty and unavailable singular sections are null. CRM fields, internal IDs,
 storage references, online credentials and raw URLs are excluded.
 

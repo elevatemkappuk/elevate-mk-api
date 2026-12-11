@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -66,6 +66,9 @@ class ConsumerEventApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["name"], "Members event")
+        self.assertNotIn("membership_required", response.data)
+        self.assertIn("speakers", response.data)
+        self.assertIn("sponsors", response.data)
 
     def test_community_session_can_read_members_only_event(self):
         self.client.force_login(self.member)
@@ -105,6 +108,16 @@ class ConsumerEventApiTests(TestCase):
         self.assertNotIn("online_join_url", response.data)
         self.assertNotIn("created_by", response.data)
         self.assertNotIn("tags", response.data)
+
+    @override_settings(CANONICAL_EVENT_ORIGIN="https://community.example")
+    def test_event_detail_exposes_configured_canonical_https_url(self):
+        response = self.client.get(f"/api/v1/community/events/{self.public_event.public_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["canonical_url"],
+            f"https://community.example/community/events/{self.public_event.public_id}/",
+        )
 
     def test_event_detail_uses_explicit_content_sections_and_excludes_online_credentials(self):
         self.public_event.online_join_url = "https://meeting.invalid/private"
