@@ -29,6 +29,8 @@ def enqueue_event_notification(*, participation, kind, ticket=None):
     """Persist one versioned, privacy-safe Event notification job in-transaction."""
     if kind not in KIND_TO_TEMPLATE_SETTING:
         raise ValidationError({"notification": "Unsupported Event notification kind."})
+    if ticket is not None and ticket.participation_id != participation.pk:
+        raise ValidationError({"notification": "The ticket does not belong to the Event participation."})
     person = participation.person
     recipient_email = (person.primary_email or "").strip().lower()
     if not recipient_email:

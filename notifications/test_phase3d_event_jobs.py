@@ -10,6 +10,7 @@ from events.models import Event, EventParticipation, EventRegistrationConfig, Ti
 from notifications.event_notifications import enqueue_event_notification
 from notifications.jobs import process_next_transactional_email_job
 from notifications.models import TransactionalEmailJob
+from django.core.exceptions import ValidationError
 from people.models import Person
 
 
@@ -67,3 +68,16 @@ class Phase3DEventNotificationTests(TestCase):
         enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
         process_next_transactional_email_job()
         self.assertTrue(send.call_args.kwargs["attachments"][0]["content"].startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_ticket_event_job_owns_the_participation_and_ticket_as_one_resource(self):
+        ticket = Ticket.objects.create(participation=self.participation)
+        job = enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
+        self.assertEqual(job.participation_id, self.participation.pk)
+        self.assertEqual(job.ticket_id, ticket.pk)
+
+    def test_event_job_rejects_a_ticket_from_another_participation(self):
+        other_person = Person.objects.create(first_name="Other", last_name="Member", primary_email="other@example.com")
+        other = EventParticipation.objects.create(event=self.event, person=other_person)
+        ticket = Ticket.objects.create(participation=other)
+        with self.assertRaises(ValidationError):
+            enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)

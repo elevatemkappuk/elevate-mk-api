@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.credentials import CredentialInfrastructureUnavailable
 from events.registration_services import (
     cancel_registration, evaluate_ticket_validity, override_registration_lifecycle,
     register_staff_participation, replace_ticket, request_reconfirmation,
@@ -27,6 +28,17 @@ def _validation(exc):
     detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
     stale = isinstance(detail, dict) and any(key in detail for key in ("revision", "registration_version", "reconfirmation_version"))
     return Response(detail, status=status.HTTP_409_CONFLICT if stale else status.HTTP_400_BAD_REQUEST)
+
+
+def _credential_service_unavailable():
+    """Return a safe response without exposing credential configuration details."""
+    return Response(
+        {
+            "detail": "Ticket registration is temporarily unavailable. Please try again later.",
+            "code": "ticket_credential_infrastructure_unavailable",
+        },
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
 
 
 def _config_payload(config):
@@ -177,6 +189,8 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
             return Response({"detail": str(exc)}, status=403)
         except DjangoValidationError as exc:
             return _validation(exc)
+        except CredentialInfrastructureUnavailable:
+            return _credential_service_unavailable()
         participation = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation.pk)
         return Response(_participation_payload(participation, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)), status=201)
 
@@ -211,6 +225,8 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
             return Response({"detail": str(exc)}, status=403)
         except DjangoValidationError as exc:
             return _validation(exc)
+        except CredentialInfrastructureUnavailable:
+            return _credential_service_unavailable()
         item = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 

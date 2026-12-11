@@ -78,10 +78,12 @@ class Phase3DCredentialTests(TestCase):
         self.assertEqual(ticket.credential_key_version, "old")
         self.assertTrue(retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user))
 
-    @override_settings(EVENTS_TICKET_ACTIVE_KEY_VERSION="", EVENTS_TICKET_ACTIVE_KEY="", EVENTS_TICKET_PREVIOUS_KEYS="{}")
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True, EVENTS_TICKET_ACTIVE_KEY_VERSION="", EVENTS_TICKET_ACTIVE_KEY="", EVENTS_TICKET_PREVIOUS_KEYS="{}")
     def test_missing_key_fails_closed(self):
         with self.assertRaises(CredentialInfrastructureUnavailable):
-            SecureTicketCredentialService().issue(participation=None, ticket_public_id="00000000-0000-0000-0000-000000000001")
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=SecureTicketCredentialService())
+        self.assertFalse(EventParticipation.objects.exists())
+        self.assertFalse(Ticket.objects.exists())
 
     @override_settings(
         EVENTS_NATIVE_REGISTRATION_ENABLED=True,

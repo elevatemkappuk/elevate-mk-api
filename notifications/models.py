@@ -112,6 +112,7 @@ class TransactionalEmailJob(models.Model):
                     | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=False, participation__isnull=True, ticket__isnull=True)
                     | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=False, ticket__isnull=True)
                     | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=False)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=False, ticket__isnull=False)
                 ),
                 name="transactional_email_job_single_resource",
             ),
