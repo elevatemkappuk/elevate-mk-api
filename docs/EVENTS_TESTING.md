@@ -1,9 +1,27 @@
 # Events V1 verification status
 
-Status: **Final hardening evidence reconciled; deployment/browser gates remain
+Status: **Final hardening evidence reconciled; targeted Phase 2.7 local
+migration/detail verification recorded; deployment/browser gates remain
 unverified.** This record separates
 source evidence, supplied H1-H6 validation evidence, unexecuted current-head tests,
 and review gaps. No test suite or scanner was executed for this documentation update.
+
+## Targeted Phase 2.7 migration verification — 2026-12-11
+
+Read-only verification against the connected local API database confirmed:
+
+- `events.0020_speaker_public_id` is applied.
+- `sponsors.0009_sponsor_public_id` is applied.
+- All 3 Speaker rows have valid, non-null, distinct public UUIDs.
+- All 2 Sponsor rows have valid, non-null, distinct public UUIDs.
+- A published Event detail request returned HTTP 200 after the migrations were applied; the prior missing-column database error was not reproduced.
+
+The available published data did not contain an eligible consumer-visible
+Speaker or eligible published Sponsor recognition, so populated Speaker and
+Sponsor response projections were not runtime-verified. Related-resource
+lookups remained fail-closed for ineligible identifiers. No automated tests,
+additional migrations, browser checks, or deployed-environment checks were
+performed.
 
 ## Evidence register
 

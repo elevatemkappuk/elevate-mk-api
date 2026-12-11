@@ -14,10 +14,14 @@ populated by additive migrations. Calendar export contains no joining
 credentials and uses an exact configured HTTPS origin when available. Featured
 Event controls remain deferred.
 
-Status: **Implemented / source-inspected; not accepted as fully verified.**
+Status: **Implemented / source-inspected; targeted local migration and Event
+detail verification completed 11 December 2026; not accepted as fully
+verified.**
 This document records the committed reference and the approved source implementation.
-Prerequisite hardening is recorded below as source-inspected and
-runtime-unverified until the operational migration and runtime gates are completed.
+Prerequisite hardening is recorded below as source-inspected. The connected
+local API database has now applied `events.0020_speaker_public_id` and
+`sponsors.0009_sponsor_public_id`; deployed/staging migration parity and the
+remaining runtime gates are still unverified.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
@@ -1218,8 +1222,9 @@ empty and unavailable singular sections are null. CRM fields, internal IDs,
 storage references, online credentials and raw URLs are excluded.
 
 Read-only related routes are `/api/v1/community/event-series/{series_public_id}/`,
-`/api/v1/community/speakers/{speaker_id}/` and
-`/api/v1/community/sponsors/{sponsor_id}/`. Event/Series UUIDs are reused;
+`/api/v1/community/speakers/{speaker_public_id}/` and
+`/api/v1/community/sponsors/{sponsor_public_id}/`. Event/Series/Speaker/Sponsor
+UUIDs are reused;
 Speaker/Sponsor consumer lookup routes use persisted public UUIDs; existing CRM
 management routes retain their numeric primary-key URLs.
 and response bodies omit those internal identifiers. Related content is

@@ -5,7 +5,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from events.models import Event, EventCategory, EventSeries
+from events.models import Event, EventCategory, EventSeries, EventSpeaker, Speaker
 from memberships.models import Membership
 
 
@@ -120,6 +120,19 @@ class ConsumerEventApiTests(TestCase):
         self.assertIsNone(response.data["agenda"])
         self.assertIsNone(response.data["online"])
         self.assertNotIn("online_join_url", response.data)
+
+    def test_event_detail_with_public_speaker_projection_returns_uuid_content(self):
+        speaker = Speaker.objects.create(
+            first_name="Ada",
+            last_name="Lovelace",
+            consumer_visibility_enabled=True,
+        )
+        EventSpeaker.objects.create(event=self.public_event, speaker=speaker)
+
+        response = self.client.get(f"/api/v1/community/events/{self.public_event.public_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["speakers"][0]["public_id"], str(speaker.public_id))
 
     def test_related_resource_routes_fail_closed_for_ineligible_identifiers(self):
         self.assertEqual(self.client.get("/api/v1/community/event-series/00000000-0000-0000-0000-000000000000/").status_code, 404)
