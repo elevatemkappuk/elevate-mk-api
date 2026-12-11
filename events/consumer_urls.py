@@ -7,12 +7,22 @@ from events.consumer_views import (
     ConsumerSpeakerDetailView,
     ConsumerSponsorDetailView,
 )
+from events.consumer_media import (
+    ConsumerMediaView, ConsumerSeriesMediaView, ConsumerSpeakerPhotoView,
+    ConsumerSponsorLogoView,
+)
+from events.consumer_utilities import ConsumerEventCalendarView
 
 
 urlpatterns = [
     path("events/", ConsumerEventListView.as_view(), name="consumer-event-list"),
     path("events/<uuid:event_public_id>/", ConsumerEventDetailView.as_view(), name="consumer-event-detail"),
+    path("events/<uuid:event_public_id>/calendar/", ConsumerEventCalendarView.as_view(), name="consumer-event-calendar"),
+    path("events/<uuid:event_public_id>/media/<uuid:media_public_id>/preview/", ConsumerMediaView.as_view(), name="consumer-event-media-preview"),
     path("event-series/<uuid:series_public_id>/", ConsumerSeriesDetailView.as_view(), name="consumer-event-series-detail"),
-    path("speakers/<int:speaker_id>/", ConsumerSpeakerDetailView.as_view(), name="consumer-speaker-detail"),
-    path("sponsors/<int:sponsor_id>/", ConsumerSponsorDetailView.as_view(), name="consumer-sponsor-detail"),
+    path("event-series/<uuid:series_public_id>/media/<uuid:media_public_id>/preview/", ConsumerSeriesMediaView.as_view(), name="consumer-series-media-preview"),
+    path("speakers/<uuid:speaker_public_id>/", ConsumerSpeakerDetailView.as_view(), name="consumer-speaker-detail"),
+    path("speakers/<uuid:speaker_public_id>/photo/preview/", ConsumerSpeakerPhotoView.as_view(), name="consumer-speaker-photo-preview"),
+    path("sponsors/<uuid:sponsor_public_id>/", ConsumerSponsorDetailView.as_view(), name="consumer-sponsor-detail"),
+    path("sponsors/<uuid:sponsor_public_id>/logo/preview/", ConsumerSponsorLogoView.as_view(), name="consumer-sponsor-logo-preview"),
 ]

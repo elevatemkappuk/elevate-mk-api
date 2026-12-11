@@ -2,6 +2,7 @@
 
 from django.db.models import Prefetch, Q
 from django.utils import timezone
+from django.urls import reverse
 from rest_framework import serializers
 
 from events.consumer_access import (
@@ -24,7 +25,7 @@ from sponsors.models import Sponsor
 from sponsors.recognition_services import resolve_event_recognition
 
 
-def _event_media(event, member):
+def _event_media(event, member, request=None):
     allowed = {EventMedia.AccessMode.PUBLIC}
     if member:
         allowed.add(EventMedia.AccessMode.MEMBERS_ONLY)
@@ -41,11 +42,13 @@ def _event_media(event, member):
         "duration_seconds": media.duration_seconds,
         "width": media.width,
         "height": media.height,
+        "preview_url": request.build_absolute_uri(reverse("consumer-event-media-preview", kwargs={"event_public_id": event.public_id, "media_public_id": media.public_id})) if request else None,
     } for media in rows if media.is_active and media.access_mode in allowed]
 
 
 def _speaker_projection(speaker, role=None):
     return {
+        "public_id": speaker.public_id,
         "display_name": f"{speaker.first_name} {speaker.last_name}".strip(),
         "professional_headline": speaker.professional_headline,
         "job_title": speaker.job_title,
@@ -77,6 +80,7 @@ def _eligible_sponsors(event):
         if sponsor.is_archived or resolved.get("suppressed") or not arrangements:
             continue
         results.append({
+            "public_id": sponsor.public_id,
             "display_name": sponsor.display_name,
             "description": sponsor.description,
             "website_url": sponsor.website_url or None,
@@ -104,7 +108,7 @@ def _agenda_projection(event):
             speaker = assignment.speaker
             if assignment.event_id != event.pk or assignment.removed_at or not speaker.consumer_visibility_enabled or speaker.is_archived or speaker.privacy_restricted:
                 continue
-            speakers.append({"display_name": f"{speaker.first_name} {speaker.last_name}".strip(), "primary_role": assignment.primary_role})
+            speakers.append({"public_id": speaker.public_id, "display_name": f"{speaker.first_name} {speaker.last_name}".strip(), "primary_role": assignment.primary_role})
         items.append({"title": item.title, "description": item.description, "start_at": item.start_at, "speakers": speakers})
     return {"items": items}
 
@@ -122,7 +126,7 @@ def _location_projection(event, member):
     return result or ({"general_location": event.location_name} if event.location_name else None)
 
 
-def event_content_projection(event, *, user=None, promotional=False):
+def event_content_projection(event, *, user=None, promotional=False, request=None):
     member = is_active_consumer_member(user)
     if promotional:
         # The projection is intentionally reusable but not routable before Phase 2.5.
@@ -139,9 +143,10 @@ def event_content_projection(event, *, user=None, promotional=False):
             "category": event.category.name if event.category else None,
             "location": event.location_name or None,
             "membership_required": True,
+            "media": [{"public_id": event.promotional_cover_media.public_id, "purpose": event.promotional_cover_media.purpose, "media_kind": event.promotional_cover_media.media_kind, "preview_url": request.build_absolute_uri(reverse("consumer-event-media-preview", kwargs={"event_public_id": event.public_id, "media_public_id": event.promotional_cover_media.public_id})) if request and event.promotional_cover_media else None}] if event.promotional_cover_media else [],
         }
     return {
-        "media": _event_media(event, member),
+        "media": _event_media(event, member, request),
         "speakers": _eligible_speakers(event),
         "sponsors": _eligible_sponsors(event),
         "agenda": _agenda_projection(event),
@@ -207,11 +212,11 @@ def sponsor_content_projection(sponsor, *, user=None):
             recognitions.append({**_occurrence_projection(event), "recognition_order": min(orders) if orders else None})
     if not recognitions:
         return None
-    return {"display_name": sponsor.display_name, "description": sponsor.description, "website_url": sponsor.website_url or None, "linkedin_url": sponsor.linkedin_url or None, "recognitions": recognitions[:150]}
+    return {"public_id": sponsor.public_id, "display_name": sponsor.display_name, "description": sponsor.description, "website_url": sponsor.website_url or None, "linkedin_url": sponsor.linkedin_url or None, "recognitions": recognitions[:150]}
 
 
-def eligible_speaker(*, speaker_id, user=None):
-    speaker = Speaker.objects.filter(pk=speaker_id, consumer_visibility_enabled=True, is_archived=False, privacy_restricted=False).first()
+def eligible_speaker(*, speaker_public_id, user=None):
+    speaker = Speaker.objects.filter(public_id=speaker_public_id, consumer_visibility_enabled=True, is_archived=False, privacy_restricted=False).first()
     if speaker is None:
         return None
     events = consumer_event_queryset(user=user, filters={"lifecycle": "all"}).filter(
@@ -221,8 +226,8 @@ def eligible_speaker(*, speaker_id, user=None):
     return speaker if events.exists() else None
 
 
-def eligible_sponsor(*, sponsor_id, user=None):
-    sponsor = Sponsor.objects.filter(pk=sponsor_id, is_archived=False).first()
+def eligible_sponsor(*, sponsor_public_id, user=None):
+    sponsor = Sponsor.objects.filter(public_id=sponsor_public_id, is_archived=False).first()
     if sponsor is None:
         return None
     return sponsor if sponsor_content_projection(sponsor, user=user) else None
@@ -238,6 +243,7 @@ class ConsumerMediaProjectionSerializer(serializers.Serializer):
     duration_seconds = serializers.IntegerField(allow_null=True)
     width = serializers.IntegerField(allow_null=True)
     height = serializers.IntegerField(allow_null=True)
+    preview_url = serializers.URLField(allow_null=True, required=False)
 
 
 class ConsumerEventDetailSerializer(serializers.Serializer):
@@ -275,6 +281,7 @@ class ConsumerSeriesSerializer(serializers.Serializer):
 
 
 class ConsumerSpeakerSerializer(serializers.Serializer):
+    public_id = serializers.UUIDField()
     display_name = serializers.CharField()
     professional_headline = serializers.CharField(allow_blank=True)
     job_title = serializers.CharField(allow_blank=True)
@@ -286,6 +293,7 @@ class ConsumerSpeakerSerializer(serializers.Serializer):
 
 
 class ConsumerSponsorSerializer(serializers.Serializer):
+    public_id = serializers.UUIDField()
     display_name = serializers.CharField()
     description = serializers.CharField(allow_blank=True)
     website_url = serializers.URLField(allow_null=True)

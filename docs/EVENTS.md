@@ -1,5 +1,19 @@
 # Events V1
 
+## Phase 2.5 Consumer Media and Utility Services
+
+**Implemented/source-inspected; tests, storage validation and deployment
+acceptance remain deferred to Phase 9.** Anonymous discovery may include an
+eligible members-only promotional preview, but never restricted descriptions,
+venue details, speakers, sponsors, agenda or online access. Next Event applies
+the same authorization and excludes cancelled or postponed Events.
+
+Consumer binary delivery is separate from CRM authorization and streams through
+API preview routes. Speaker and Sponsor consumer routes use stable public UUIDs
+populated by additive migrations. Calendar export contains no joining
+credentials and uses an exact configured HTTPS origin when available. Featured
+Event controls remain deferred.
+
 Status: **Implemented / source-inspected; not accepted as fully verified.**
 This document records the committed reference and the approved source implementation.
 Prerequisite hardening is recorded below as source-inspected and
@@ -1206,7 +1220,8 @@ storage references, online credentials and raw URLs are excluded.
 Read-only related routes are `/api/v1/community/event-series/{series_public_id}/`,
 `/api/v1/community/speakers/{speaker_id}/` and
 `/api/v1/community/sponsors/{sponsor_id}/`. Event/Series UUIDs are reused;
-Speaker/Sponsor lack persisted public UUIDs, so numeric lookup routes are used
+Speaker/Sponsor consumer lookup routes use persisted public UUIDs; existing CRM
+management routes retain their numeric primary-key URLs.
 and response bodies omit those internal identifiers. Related content is
 independently audience-authorized. Online information fails closed. Media is
 metadata-only. The internal promotional projection is not routable and

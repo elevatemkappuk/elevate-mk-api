@@ -10,9 +10,9 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from django.db.models import Prefetch
 
-from events.consumer_access import consumer_event_queryset_with_related, consumer_next_event_queryset
+from events.consumer_access import consumer_event_queryset_with_related, consumer_next_event_queryset, is_active_consumer_member
 from events.models import EventAgendaItem, EventAgendaItemSpeaker, EventMedia, EventSpeaker
-from events.consumer_serializers import ConsumerEventQuerySerializer, ConsumerEventSerializer
+from events.consumer_serializers import ConsumerEventDiscoverySerializer, ConsumerEventQuerySerializer, ConsumerEventSerializer
 from events.consumer_content import (
     ConsumerEventDetailSerializer,
     ConsumerSeriesSerializer,
@@ -118,7 +118,7 @@ class ConsumerEventPagination(PageNumberPagination):
 
 class ConsumerEventListView(ConsumerEventBaseView, generics.ListAPIView):
     authentication_classes = (ConsumerEventAuthentication,)
-    serializer_class = ConsumerEventSerializer
+    serializer_class = ConsumerEventDiscoverySerializer
     pagination_class = ConsumerEventPagination
 
     def get_queryset(self):
@@ -137,6 +137,7 @@ class ConsumerEventListView(ConsumerEventBaseView, generics.ListAPIView):
             user=self.request.user,
             filters=params,
             now=self._consumer_now,
+            include_promotional=not getattr(self.request.user, "is_authenticated", False) or not getattr(self.request.user, "person_id", None),
         )
         if params["lifecycle"] == "past":
             return queryset.order_by("-start_at", "-public_id")
@@ -160,6 +161,7 @@ class ConsumerEventDetailView(ConsumerEventBaseView, generics.RetrieveAPIView):
         return consumer_event_queryset_with_related(
             user=self.request.user,
             filters={"lifecycle": "all"},
+            include_promotional=True,
         ).prefetch_related(
             Prefetch("media", queryset=EventMedia.objects.filter(is_active=True), to_attr="_consumer_media"),
             Prefetch("speaker_assignments", queryset=EventSpeaker.objects.select_related("speaker").filter(removed_at__isnull=True, speaker__consumer_visibility_enabled=True, speaker__is_archived=False, speaker__privacy_restricted=False), to_attr="_consumer_speaker_assignments"),
@@ -168,8 +170,12 @@ class ConsumerEventDetailView(ConsumerEventBaseView, generics.RetrieveAPIView):
 
     def retrieve(self, request, *args, **kwargs):
         event = self.get_object()
-        data = ConsumerEventSerializer(event, context=self.get_serializer_context()).data
-        data.update(event_content_projection(event, user=request.user))
+        if event.visibility == event.Visibility.MEMBERS_ONLY and not is_active_consumer_member(request.user):
+            data = event_content_projection(event, user=request.user, promotional=True, request=request)
+            return Response(data)
+        else:
+            data = ConsumerEventSerializer(event, context=self.get_serializer_context()).data
+            data.update(event_content_projection(event, user=request.user, request=request))
         return Response(ConsumerEventDetailSerializer(data).data)
 
 
@@ -191,7 +197,7 @@ class ConsumerSpeakerDetailView(ConsumerEventBaseView, generics.RetrieveAPIView)
     lookup_url_kwarg = "speaker_id"
 
     def get_object(self):
-        speaker = eligible_speaker(speaker_id=self.kwargs["speaker_id"], user=self.request.user)
+        speaker = eligible_speaker(speaker_public_id=self.kwargs["speaker_public_id"], user=self.request.user)
         if speaker is None:
             _content_denial(self.request, "Speaker")
             raise NotFound()
@@ -207,7 +213,7 @@ class ConsumerSponsorDetailView(ConsumerEventBaseView, generics.RetrieveAPIView)
     lookup_url_kwarg = "sponsor_id"
 
     def get_object(self):
-        sponsor = eligible_sponsor(sponsor_id=self.kwargs["sponsor_id"], user=self.request.user)
+        sponsor = eligible_sponsor(sponsor_public_id=self.kwargs["sponsor_public_id"], user=self.request.user)
         if sponsor is None:
             _content_denial(self.request, "Sponsor")
             raise NotFound()

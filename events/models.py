@@ -142,6 +142,8 @@ class Event(models.Model):
                 errors["public_promotion_enabled"] = "Promotion is only available for members-only Events."
             if not self.promotional_summary.strip():
                 errors["promotional_summary"] = "A promotional summary is required when promotion is enabled."
+            if not self.promotional_cover_media_id:
+                errors["promotional_cover_media"] = "An approved promotional cover is required when promotion is enabled."
         if self.promotional_cover_media_id:
             cover = self.promotional_cover_media
             if cover.event_id != self.pk:
@@ -999,6 +1001,7 @@ class EventPublicationSchedule(models.Model):
 
 
 class Speaker(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     first_name = models.CharField(max_length=150)
     last_name = models.CharField(max_length=150)
     professional_headline = models.CharField(max_length=255, blank=True)

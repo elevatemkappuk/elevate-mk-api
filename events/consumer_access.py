@@ -1,6 +1,6 @@
 """Audience policy for the read-only consumer Event API."""
 
-from django.db.models import Q, Subquery
+from django.db.models import F, Q, Subquery
 from django.utils import timezone
 
 from events.models import Event
@@ -32,7 +32,7 @@ def classify_event_lifecycle(event, *, now=None):
     return "ongoing"
 
 
-def consumer_event_queryset(*, user=None, filters=None, now=None):
+def consumer_event_queryset(*, user=None, filters=None, now=None, include_promotional=False):
     """Return only Events the current anonymous/member consumer may see.
 
     Publication, archive, invitation and membership checks are applied before
@@ -46,13 +46,27 @@ def consumer_event_queryset(*, user=None, filters=None, now=None):
         is_archived=False,
     ).exclude(visibility=Event.Visibility.INVITATION_ONLY)
     member = is_active_consumer_member(user)
+    promotional = Q(
+        visibility=Event.Visibility.MEMBERS_ONLY,
+        public_promotion_enabled=True,
+        promotional_summary__gt="",
+        promotional_cover_media__is_active=True,
+        promotional_cover_media__event_id=F("pk"),
+        promotional_cover_media__purpose="COVER",
+        promotional_cover_media__media_kind="IMAGE",
+        promotional_cover_media__source_type="UPLOAD",
+        promotional_cover_media__access_mode="PUBLIC",
+    )
     if not member:
-        queryset = queryset.filter(visibility=Event.Visibility.PUBLIC)
+        queryset = queryset.filter(Q(visibility=Event.Visibility.PUBLIC) | promotional if include_promotional else Q(visibility=Event.Visibility.PUBLIC))
     audience = filters.get("audience")
     if audience:
-        if audience == Event.Visibility.MEMBERS_ONLY and not member:
+        if audience == Event.Visibility.MEMBERS_ONLY and not member and not include_promotional:
             return queryset.none()
-        queryset = queryset.filter(visibility=audience)
+        if audience == Event.Visibility.MEMBERS_ONLY and not member and include_promotional:
+            queryset = queryset.filter(promotional)
+        elif not (audience == Event.Visibility.MEMBERS_ONLY and not member and include_promotional):
+            queryset = queryset.filter(visibility=audience)
     lifecycle = filters.get("lifecycle", "upcoming")
     if lifecycle == "upcoming":
         queryset = queryset.filter(start_at__gt=now)
@@ -79,34 +93,29 @@ def consumer_event_queryset(*, user=None, filters=None, now=None):
     if filters.get("q"):
         term = filters["q"].strip()
         if term:
-            queryset = queryset.filter(
-                Q(name__icontains=term)
-                | Q(short_description__icontains=term)
-                | Q(location_name__icontains=term)
-                | Q(venue__name__icontains=term)
-                | Q(category__name__icontains=term)
-            )
+            normal = Q(name__icontains=term) | Q(short_description__icontains=term) | Q(location_name__icontains=term) | Q(venue__name__icontains=term) | Q(category__name__icontains=term)
+            promoted = Q(name__icontains=term) | Q(promotional_summary__icontains=term) | Q(location_name__icontains=term) | Q(category__name__icontains=term)
+            queryset = queryset.filter(normal if member or not include_promotional else promoted | (Q(visibility=Event.Visibility.PUBLIC) & normal))
     if filters.get("location"):
         location = filters["location"].strip()
         if location:
-            queryset = queryset.filter(
-                Q(location_name__icontains=location)
-                | Q(venue__name__icontains=location)
-            )
+            normal = Q(location_name__icontains=location) | Q(venue__name__icontains=location)
+            promoted = Q(location_name__icontains=location)
+            queryset = queryset.filter(normal if member or not include_promotional else promoted | (Q(visibility=Event.Visibility.PUBLIC) & normal))
     return queryset
 
 
-def consumer_event_queryset_with_related(*, user=None, filters=None, now=None):
-    return consumer_event_queryset(user=user, filters=filters, now=now).select_related(
+def consumer_event_queryset_with_related(*, user=None, filters=None, now=None, include_promotional=False):
+    return consumer_event_queryset(user=user, filters=filters, now=now, include_promotional=include_promotional).select_related(
         "series", "venue", "venue_space", "category"
     )
 
 
-def consumer_event_content_queryset(*, user=None, filters=None, now=None):
+def consumer_event_content_queryset(*, user=None, filters=None, now=None, include_promotional=False):
     """Content projection queryset with only independently eligible parents."""
-    queryset = consumer_event_queryset_with_related(user=user, filters=filters, now=now)
+    queryset = consumer_event_queryset_with_related(user=user, filters=filters, now=now, include_promotional=include_promotional)
     member = is_active_consumer_member(user)
-    if not member:
+    if not member and not include_promotional:
         queryset = queryset.filter(visibility=Event.Visibility.PUBLIC)
     return queryset
 
@@ -129,7 +138,7 @@ def consumer_next_event_queryset(*, user=None, filters=None, now=None):
     now = now or timezone.now()
     next_filters = dict(filters or {})
     next_filters.update(lifecycle="all", next_event=True)
-    candidates = consumer_event_queryset(user=user, filters=next_filters, now=now)
+    candidates = consumer_event_queryset(user=user, filters=next_filters, now=now, include_promotional=not is_active_consumer_member(user))
     earliest_id = candidates.order_by("start_at", "public_id").values("pk")[:1]
     return candidates.filter(pk=Subquery(earliest_id)).select_related(
         "series", "venue", "venue_space", "category"

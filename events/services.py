@@ -141,6 +141,8 @@ def _validate_promotional_values(*, event, values):
         summary = values.get("promotional_summary", event.promotional_summary)
         if not str(summary or "").strip():
             raise ValidationError({"promotional_summary": "A promotional summary is required when promotion is enabled."})
+        if values.get("promotional_cover_media", event.promotional_cover_media) is None:
+            raise ValidationError({"promotional_cover_media": "An approved promotional cover is required when promotion is enabled."})
     cover = values.get("promotional_cover_media", event.promotional_cover_media)
     if cover is not None:
         if cover.event_id != event.pk:

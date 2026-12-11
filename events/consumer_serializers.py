@@ -3,6 +3,7 @@
 from rest_framework import serializers
 
 from events.consumer_access import classify_event_lifecycle
+from events.consumer_access import is_active_consumer_member
 from events.models import Event
 
 
@@ -69,3 +70,20 @@ class ConsumerEventSerializer(serializers.ModelSerializer):
 
     def get_lifecycle(self, instance):
         return classify_event_lifecycle(instance, now=self.context.get("lifecycle_now"))
+
+
+class ConsumerEventDiscoverySerializer(ConsumerEventSerializer):
+    """Suppress restricted fields for anonymous promotional previews."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = self.context.get("request").user if self.context.get("request") else None
+        if instance.visibility == Event.Visibility.MEMBERS_ONLY and not is_active_consumer_member(user):
+            return {
+                "public_id": data["public_id"], "slug": data["slug"], "name": data["name"],
+                "start_at": data["start_at"], "end_at": data["end_at"], "timezone": data["timezone"],
+                "format": data["format"], "category": data["category"], "status": data["status"],
+                "lifecycle": data["lifecycle"], "promotional_summary": instance.promotional_summary,
+                "location": instance.location_name or None, "membership_required": True,
+            }
+        return data

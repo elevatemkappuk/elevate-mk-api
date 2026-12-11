@@ -57,6 +57,8 @@ PUBLIC_SPONSOR_RECOGNITION_API_ENABLED = env.bool(
 API_DOCUMENTATION_PERMISSION = "accounts.access_api_documentation"
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
+# Optional exact HTTPS origin for stable Event sharing and calendar URLs.
+CANONICAL_EVENT_ORIGIN = env("CANONICAL_EVENT_ORIGIN", default="")
 
 # Railway terminates TLS at its proxy and forwards the original scheme.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

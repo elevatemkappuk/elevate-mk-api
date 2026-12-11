@@ -1,4 +1,5 @@
 from decimal import Decimal
+import uuid
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -78,6 +79,7 @@ class SnapshotCaptureReason(models.TextChoices):
 
 class Sponsor(models.Model):
     objects = NonDeletingManager()
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     sponsor_type = models.CharField(max_length=20, choices=SponsorType.choices)
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
