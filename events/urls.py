@@ -16,10 +16,11 @@ from events.agenda_views import (
     EventAgendaItemCreateView, EventAgendaItemDetailView, EventAgendaItemRemoveView,
     EventAgendaPublishView, EventAgendaUnpublishView, EventAgendaView, EventReschedulePreviewView,
 )
-from events.staff_registration_views import StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationCommandView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView
+from events.staff_registration_views import StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationCommandView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView, StaffRegistrationPersonSearchView
 
 urlpatterns = [
     path("events/<int:pk>/registration/", StaffRegistrationConfigView.as_view(), name="event-registration-config"),
+    path("events/<int:pk>/registration/people/", StaffRegistrationPersonSearchView.as_view(), name="event-registration-person-search"),
     path("events/<int:pk>/registration/override/", StaffRegistrationConfigOverrideView.as_view(), name="event-registration-config-override"),
     path("events/<int:pk>/participants/", StaffEventParticipantsView.as_view(), name="event-participants"),
     path("participations/<int:participation_id>/<str:action>/", StaffParticipationCommandView.as_view(), name="staff-participation-command"),

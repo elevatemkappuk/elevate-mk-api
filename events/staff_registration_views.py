@@ -19,6 +19,7 @@ from events.staff_registration_serializers import (
 )
 from events.views import EventsBaseView, permitted
 from people.models import Person
+from people.serializers import PersonDirectoryListSerializer
 from staff_access.models import CapabilityDefinition
 
 
@@ -90,6 +91,35 @@ class StaffRegistrationConfigView(EventsBaseView, APIView):
         except DjangoValidationError as exc:
             return _validation(exc)
         return Response({"event_id": int(pk), "config": _config_payload(config)})
+
+
+class StaffRegistrationPersonSearchView(EventsBaseView, APIView):
+    """Authoritative Person projection for staff registration selection."""
+
+    class Pagination(PageNumberPagination):
+        page_size = 25
+        page_size_query_param = "page_size"
+        max_page_size = 25
+
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        get_object_or_404(Event, pk=pk)
+        query = request.query_params.get("q", "").strip()
+        queryset = Person.objects.select_related("membership", "professional_profile", "user").filter(
+            archived_at__isnull=True,
+        ).exclude(record_type=Person.RecordType.TECHNICAL)
+        if query:
+            queryset = queryset.filter(
+                Q(first_name__icontains=query)
+                | Q(last_name__icontains=query)
+                | Q(primary_email__icontains=query)
+            )
+        queryset = queryset.order_by("last_name", "first_name", "pk")
+        paginator = self.Pagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        rows = PersonDirectoryListSerializer(page, many=True, context={"request": request}).data
+        return paginator.get_paginated_response(rows)
 
 
 class StaffRegistrationConfigOverrideView(EventsBaseView, APIView):

@@ -1,6 +1,7 @@
 from django.test import SimpleTestCase
 
 from events.staff_registration_serializers import EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer
+from people.serializers import PersonDirectoryListSerializer
 
 
 class Phase3EStaffApiContractTests(SimpleTestCase):
@@ -18,3 +19,7 @@ class Phase3EStaffApiContractTests(SimpleTestCase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertNotIn("eligibility_policy", serializer.validated_data)
         self.assertNotIn("capacity", serializer.validated_data)
+
+    def test_registration_person_search_uses_the_people_directory_projection(self):
+        fields = set(PersonDirectoryListSerializer().get_fields())
+        self.assertTrue({"record_type", "primary_email", "privacy", "relationship", "community_account_status"}.issubset(fields))
