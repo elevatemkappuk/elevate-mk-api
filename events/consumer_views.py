@@ -69,13 +69,21 @@ class ConsumerEventAuthentication(BaseAuthentication):
         return "Bearer"
 
 
+class ConsumerEventBaseView:
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Vary"] = "Authorization, Cookie"
+        return response
+
+
 class ConsumerEventPagination(PageNumberPagination):
     page_size = 20
     page_size_query_param = "page_size"
     max_page_size = 50
 
 
-class ConsumerEventListView(generics.ListAPIView):
+class ConsumerEventListView(ConsumerEventBaseView, generics.ListAPIView):
     authentication_classes = (ConsumerEventAuthentication,)
     serializer_class = ConsumerEventSerializer
     pagination_class = ConsumerEventPagination
@@ -84,7 +92,7 @@ class ConsumerEventListView(generics.ListAPIView):
         return consumer_event_queryset_with_related(user=self.request.user).order_by("start_at", "public_id")
 
 
-class ConsumerEventDetailView(generics.RetrieveAPIView):
+class ConsumerEventDetailView(ConsumerEventBaseView, generics.RetrieveAPIView):
     authentication_classes = (ConsumerEventAuthentication,)
     serializer_class = ConsumerEventSerializer
     lookup_field = "public_id"

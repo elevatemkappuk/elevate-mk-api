@@ -352,6 +352,7 @@ _EVENT_ACTIVITY_FIELDS = frozenset({
     "name", "short_description", "format", "start_at", "end_at", "timezone",
     "location_name", "visibility", "status", "publication_status", "is_archived",
     "first_published_at", "publication_at", "category", "venue", "tags",
+    "public_promotion_enabled", "promotional_summary", "promotional_cover_media",
 })
 _SERIES_ACTIVITY_FIELDS = frozenset({
     "title", "short_description", "format", "visibility", "timezone", "first_start_at",

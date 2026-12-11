@@ -472,6 +472,18 @@ Status: **Implemented / source-inspected; runtime behavior and automated tests u
 
 The current Events app contains these models:
 
+Phase 2.2 adds the following additive governance fields through
+`events.0019_consumer_content_governance`: `Event.public_promotion_enabled`
+(default `False`), `Event.promotional_summary` (blank, maximum 500
+characters), `Event.promotional_cover_media` (nullable protected relation to an
+EventMedia cover), and `Speaker.consumer_visibility_enabled` (default
+`False`). Existing rows remain private/unapproved. The cover relation is
+validated by the domain service for same-Event ownership, active cover-image
+status and eligible media access mode; it does not create a consumer media
+delivery path. Migration application and rollback have not been performed.
+Rollback must first withdraw governance state and verify no later consumer
+projection depends on these fields before reversing the additive schema change.
+
 - `Event`: provider-neutral event content, time and timezone, optional series/category/venue, tags, online joining information, visibility, lifecycle/publication state, and actor/timestamps. It has an optional protected `EventSeries`, `EventCategory`, and `Venue` relation, plus many-to-many `EventTag`.
 - `EventParticipation`: protected many-to-one links to `Event` and `people.Person`; one participation per Person/Event. Status defaults to `REGISTERED`; ticket quantity and registration time are optional.
 - `ExternalEventReference`: external provider identity and optional `data_imports.ImportRecord` provenance, linked to an Event and optionally a participation. Its provider/type/external ID tuple is unique; `EVENT` references must have no participation and `PARTICIPATION` references must have one.

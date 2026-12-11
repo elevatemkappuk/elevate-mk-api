@@ -52,6 +52,8 @@ class ConsumerEventApiTests(TestCase):
         response = self.client.get("/api/v1/community/events/")
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertIn("Authorization", response["Vary"])
         ids = {item["public_id"] for item in response.data["results"]}
         self.assertIn(str(self.public_event.public_id), ids)
         self.assertNotIn(str(self.members_event.public_id), ids)
@@ -102,3 +104,4 @@ class ConsumerEventApiTests(TestCase):
         self.assertNotIn("publication_status", response.data)
         self.assertNotIn("online_join_url", response.data)
         self.assertNotIn("created_by", response.data)
+        self.assertNotIn("tags", response.data)

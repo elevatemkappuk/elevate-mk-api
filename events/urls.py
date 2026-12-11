@@ -4,7 +4,7 @@ from events.views import EventActivityView, EventCompletionView, EventDeleteView
 from events.venue_views import FacilityDefinitionDetailView, FacilityDefinitionView, VenueActivityView, VenueAssociationsView, VenueContactDetailView, VenueContactView, VenueDependenciesView, VenueDetailView, VenueDirectoryView, VenueDuplicateView, VenueFacilityDetailView, VenueFacilityView, VenueLayoutDetailView, VenueLayoutView, VenueLifecycleView, VenueRateDetailView, VenueRateView, VenueSpaceActivityView, VenueSpaceDependenciesView, VenueSpaceDetailView, VenueSpaceFacilityDetailView, VenueSpaceFacilityView, VenueSpaceLayoutDetailView, VenueSpaceLayoutView, VenueSpaceLifecycleView, VenueSpaceListCreateView, VenueSpaceRateDetailView, VenueSpaceRateView
 from events.catalogue_views import CatalogueActivityView, CatalogueImpactView, CatalogueLifecycleView, FacilityBulkAssignmentView, FacilityBulkImpactView, FacilityCategoryCatalogueDetailView, FacilityCategoryCatalogueView, FacilityCategoryReorderView, FacilityDefinitionCatalogueDetailView, FacilityDefinitionCatalogueView, LayoutTypeCatalogueDetailView, LayoutTypeCatalogueView, LayoutTypeReorderView, SpaceFacilityBulkAssignmentView, SpaceFacilityBulkImpactView
 from events.photo_views import VenuePhotoAccessView, VenuePhotoDetailView, VenuePhotoListCreateView, VenuePhotoPreviewView, VenuePhotoReorderView, VenueSpacePhotoAccessView, VenueSpacePhotoDetailView, VenueSpacePhotoListCreateView, VenueSpacePhotoPreviewView, VenueSpacePhotoReorderView
-from events.speaker_views import SpeakerActivityView, SpeakerDetailView, SpeakerDirectoryView, SpeakerLifecycleView, SpeakerPrivacyActivityView, SpeakerPrivacyView
+from events.speaker_views import SpeakerActivityView, SpeakerConsumerVisibilityView, SpeakerDetailView, SpeakerDirectoryView, SpeakerLifecycleView, SpeakerPrivacyActivityView, SpeakerPrivacyView
 from events.speaker_photo_views import SpeakerPhotoAccessView, SpeakerPhotoPreviewView, SpeakerPhotoView
 from events.assignment_views import (
     EventSeriesSpeakerAssignmentDetailView, EventSeriesSpeakerAssignmentListView,
@@ -30,6 +30,7 @@ urlpatterns = [
     path("speakers/<int:pk>/lifecycle/", SpeakerLifecycleView.as_view(), name="speaker-lifecycle"),
     path("speakers/<int:pk>/privacy/activity/", SpeakerPrivacyActivityView.as_view(), name="speaker-privacy-activity"),
     path("speakers/<int:pk>/privacy/<str:action>/", SpeakerPrivacyView.as_view(), name="speaker-privacy"),
+    path("speakers/<int:pk>/consumer-visibility/", SpeakerConsumerVisibilityView.as_view(), name="speaker-consumer-visibility"),
     path("speakers/<int:pk>/activity/", SpeakerActivityView.as_view(), name="speaker-activity"),
     path("speakers/<int:pk>/photo/", SpeakerPhotoView.as_view(), name="speaker-photo"),
     path("speakers/<int:pk>/photo/access/", SpeakerPhotoAccessView.as_view(), name="speaker-photo-access"),

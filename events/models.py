@@ -80,6 +80,15 @@ class Event(models.Model):
     online_join_url = models.TextField(blank=True)
     online_access_instructions = models.TextField(blank=True)
     visibility = models.CharField(max_length=24, choices=Visibility.choices, default=Visibility.PUBLIC)
+    public_promotion_enabled = models.BooleanField(default=False)
+    promotional_summary = models.CharField(max_length=500, blank=True)
+    promotional_cover_media = models.ForeignKey(
+        "events.EventMedia",
+        on_delete=models.PROTECT,
+        related_name="promoted_event_covers",
+        null=True,
+        blank=True,
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
     publication_status = models.CharField(max_length=20, choices=PublicationStatus.choices, default=PublicationStatus.UNPUBLISHED)
     first_published_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -109,6 +118,7 @@ class Event(models.Model):
         ]
 
     def clean(self):
+        errors = {}
         if self.end_at is not None and self.start_at is not None and self.end_at <= self.start_at:
             raise ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         try:
@@ -127,6 +137,19 @@ class Event(models.Model):
             raise ValidationError({"location_source": "Reusable venue locations require a venue."})
         if self.location_source == LocationSource.ONE_OFF_STRUCTURED and not self.location_details:
             raise ValidationError({"location_details": "Structured locations require location details."})
+        if self.public_promotion_enabled:
+            if self.visibility != self.Visibility.MEMBERS_ONLY:
+                errors["public_promotion_enabled"] = "Promotion is only available for members-only Events."
+            if not self.promotional_summary.strip():
+                errors["promotional_summary"] = "A promotional summary is required when promotion is enabled."
+        if self.promotional_cover_media_id:
+            cover = self.promotional_cover_media
+            if cover.event_id != self.pk:
+                errors["promotional_cover_media"] = "The promotional cover must belong to this Event."
+            elif not cover.is_active or cover.purpose != EventMedia.Purpose.COVER or cover.media_kind != EventMedia.Kind.IMAGE:
+                errors["promotional_cover_media"] = "The promotional cover must be an active Event cover image."
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return self.name
@@ -999,6 +1022,7 @@ class Speaker(models.Model):
     website_url = models.URLField(max_length=500, blank=True, validators=[URLValidator(schemes=["http", "https"])])
     is_archived = models.BooleanField(default=False)
     privacy_restricted = models.BooleanField(default=False)
+    consumer_visibility_enabled = models.BooleanField(default=False)
     revision = models.PositiveBigIntegerField(default=1, editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

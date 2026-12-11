@@ -63,6 +63,19 @@ anonymous members-only previews are denied until the approved Phase 2.2
 contract exists. Detail lookup uses the same filtered queryset to avoid
 disclosing hidden Event existence.
 
+### Phase 2.2 consumer content governance
+
+Consumer promotion and related-content approval are separate from Event
+audience and publication. Mutations require the narrowly scoped
+`EVENTS_CONSUMER_CONTENT_MANAGE` capability; CRM manager/viewer defaults do
+not receive it, while the existing CRM administrator default does. Promotion
+requires a members-only Event and an explicit sanitized promotional summary.
+The approved cover is a same-Event active cover image and is stored by asset
+identity, so cover replacement or removal cannot silently inherit approval.
+Archived or privacy-restricted Speakers cannot receive positive consumer
+visibility approval. No governance field grants anonymous access by itself;
+the Phase 2.1 consumer selector remains the effective public-access boundary.
+
 ## Canonical V1 Roles
 Currently implemented canonical roles:
 

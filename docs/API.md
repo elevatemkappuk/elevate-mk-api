@@ -441,8 +441,11 @@ new obligations and non-status historical rewriting are lifecycle restricted.
 | `POST` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
 | `GET` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
 
-Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
-authenticate CRM-only Events routes.
+Events expose the read-only consumer foundation at
+`/api/v1/community/events/` and
+`/api/v1/community/events/{event_public_id}/`. Consumer content remains
+backend-authorized; promotional previews and consumer media delivery are not
+yet implemented. Mobile JWTs do not authenticate CRM-only Events routes.
 
 #### Catalogue integration contract
 

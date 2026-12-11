@@ -46,6 +46,31 @@ previews are not implemented until the Phase 2.2 approval contract exists;
 Featured Events remain deferred. Runtime, browser, deployment and final
 hardening verification remain outstanding.
 
+## Phase 2.2 Consumer Content Governance
+
+**Implemented / source-inspected; migration application, automated tests and
+runtime acceptance remain outstanding.** Events now have additive governance
+fields: `public_promotion_enabled` (default `false`), a separate sanitized
+`promotional_summary` limited to 500 characters, and an asset-specific
+`promotional_cover_media` relation. Promotion is valid only for members-only
+Events with a nonblank summary. Covers must be active Event cover images and
+must belong to the same Event; replacement, removal and reassignment do not
+transfer approval automatically.
+
+Governance mutations require the dedicated
+`EVENTS_CONSUMER_CONTENT_MANAGE` capability. Governance updates also require
+the current `expected_updated_at` concurrency value. The capability is enabled
+for CRM admins by
+the additive capability migration and is not granted to managers or viewers.
+Event governance changes use the existing transactional Event service and
+privacy-safe `EVENT_UPDATED` audit records with operation metadata. A positive
+`Speaker.consumer_visibility_enabled` approval is also available through the
+CRM API and is denied for archived or privacy-restricted Speakers.
+
+These fields establish governance only. Phase 2.2 does not expose anonymous
+promotional previews, media delivery, related consumer content, or CRM UI
+controls. Phase 2.1 anonymous members-only denial remains effective.
+
 ## Speaker Management V1 Phase 1 foundation
 
 **Implemented / source-inspected; tests and migration application are deferred to

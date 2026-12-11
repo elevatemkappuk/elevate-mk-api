@@ -207,6 +207,7 @@ class CapabilityDefinition(models.Model):
     EVENTS_EDIT = "EVENTS_EDIT"
     EVENTS_SERIES_MANAGE = "EVENTS_SERIES_MANAGE"
     EVENTS_MEDIA_MANAGE = "EVENTS_MEDIA_MANAGE"
+    EVENTS_CONSUMER_CONTENT_MANAGE = "EVENTS_CONSUMER_CONTENT_MANAGE"
     EVENTS_VENUE_MANAGE = "EVENTS_VENUE_MANAGE"
     EVENTS_VENUE_OPERATIONS_READ = "EVENTS_VENUE_OPERATIONS_READ"
     EVENTS_VENUE_OPERATIONS_MANAGE = "EVENTS_VENUE_OPERATIONS_MANAGE"
@@ -243,6 +244,7 @@ class CapabilityDefinition(models.Model):
         (EVENTS_EDIT, "Events edit", "Edit event content and schedule details."),
         (EVENTS_SERIES_MANAGE, "Events series management", "Create and manage recurring event series."),
         (EVENTS_MEDIA_MANAGE, "Events media management", "Manage event and series media."),
+        (EVENTS_CONSUMER_CONTENT_MANAGE, "Events consumer content management", "Approve Event content for controlled consumer visibility."),
         (EVENTS_VENUE_MANAGE, "Events venue management", "Manage reusable venues and snapshots."),
         (EVENTS_VENUE_OPERATIONS_READ, "Events venue operations read", "Read permitted venue and space operational information."),
         (EVENTS_VENUE_OPERATIONS_MANAGE, "Events venue operations management", "Manage permitted venue and space operational information."),
