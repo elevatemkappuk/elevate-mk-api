@@ -22,6 +22,30 @@ capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
 
+## Phase 2.1 Consumer API Foundation
+
+**Implemented / source-inspected; automated tests are added but not executed.**
+The read-only consumer contract is available at:
+
+- `GET /api/v1/community/events/`
+- `GET /api/v1/community/events/{event_public_id}/`
+
+The list is paginated and orders by start time. Both routes use the existing
+stable Event UUID and an explicit consumer serializer; CRM serializers,
+publication controls, online join details, internal IDs and staff attribution
+are not exposed. Requests may be anonymous, use a valid Community session, or
+use a valid Mobile JWT. A presented invalid bearer credential fails rather than
+downgrading to anonymous, and recognized session/bearer combinations are
+rejected as conflicting credentials. CRM sessions do not authenticate this
+consumer boundary.
+
+Phase 2.1 currently exposes published, non-archived public Events to guests
+and the same plus members-only Events to users with a current active Community
+membership. Invitation-only Events remain hidden. Members-only promotional
+previews are not implemented until the Phase 2.2 approval contract exists;
+Featured Events remain deferred. Runtime, browser, deployment and final
+hardening verification remain outstanding.
+
 ## Speaker Management V1 Phase 1 foundation
 
 **Implemented / source-inspected; tests and migration application are deferred to

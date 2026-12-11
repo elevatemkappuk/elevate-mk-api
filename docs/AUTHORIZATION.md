@@ -51,6 +51,18 @@ Current backend rule:
 - the separately approved eligible Django superuser exception remains narrow
   and does not convert the technical identity into a Staff identity
 
+### Phase 2.1 consumer Event audience policy
+
+The consumer Event selector is backend-authoritative and separate from CRM
+capabilities. It requires `publication_status=PUBLISHED` and
+`is_archived=False`, excludes invitation-only Events, and exposes public Events
+to anonymous callers. Members-only Events require a non-archived Community
+Person with an `ACTIVE` Membership; staff role, `is_staff`, and `is_superuser`
+do not bypass this check. Phase 2.1 has no promotional approval field, so
+anonymous members-only previews are denied until the approved Phase 2.2
+contract exists. Detail lookup uses the same filtered queryset to avoid
+disclosing hidden Event existence.
+
 ## Canonical V1 Roles
 Currently implemented canonical roles:
 

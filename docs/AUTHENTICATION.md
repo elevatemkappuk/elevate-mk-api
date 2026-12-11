@@ -32,6 +32,17 @@ Current identity rules:
   `Person`/`User` identities; the application does not automatically link or
   merge those identities.
 
+### Phase 2.1 consumer Event authentication
+
+The read-only `/api/v1/community/events/` boundary uses a local composition of
+the existing Community session and Mobile JWT authenticators. No credential is
+required for public Event access. A malformed or invalid presented bearer
+credential returns an authentication failure and cannot silently become an
+anonymous request. A recognized Community or CRM session combined with a
+bearer credential is rejected as a conflicting identity; unrelated cookies do
+not create a recognized session. CRM authentication is never treated as
+consumer membership authorization.
+
 ## Authentication Identifier
 Current behavior:
 
