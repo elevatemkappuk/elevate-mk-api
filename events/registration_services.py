@@ -168,7 +168,18 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
     _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request)
     event = Event.objects.select_for_update().get(pk=event_id)
     _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request)
-    config, created = EventRegistrationConfig.objects.select_for_update().get_or_create(event_id=event.pk)
+    config, created = EventRegistrationConfig.objects.select_for_update().get_or_create(
+        event_id=event.pk,
+        defaults={"registration_method": EventRegistrationConfig.RegistrationMethod.NATIVE},
+    )
+    if created:
+        if event.is_archived or event.status != Event.Status.SCHEDULED or event.start_at <= timezone.now():
+            raise ValidationError({"registration": "Native registration is unavailable for this Event."})
+        if EventParticipation.objects.filter(
+            event_id=event.pk,
+            registration_method=EventParticipation.RegistrationMethod.EXTERNAL,
+        ).exists():
+            raise ValidationError({"registration": "This Event already has an established external registration arrangement."})
     if expected_revision is not None and not created:
         try:
             revision = int(expected_revision)

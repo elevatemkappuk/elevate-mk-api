@@ -130,9 +130,10 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         rows = [_participation_payload(item, include_contact=include_contact) for item in page]
         active = EventParticipation.RegistrationLifecycle
         going = queryset.filter(registration_lifecycle__in=[active.CONFIRMED, active.PENDING_RECONFIRMATION]).count()
+        pending_reconfirmations = queryset.filter(registration_lifecycle=active.PENDING_RECONFIRMATION).count()
         config = EventRegistrationConfig.objects.filter(event=event).first()
         occupied = going
-        summary = {"total_going": going, "occupied_capacity": occupied, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None}
+        summary = {"total_going": going, "occupied_capacity": occupied, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None, "pending_reconfirmations": pending_reconfirmations}
         response = paginator.get_paginated_response(rows)
         response.data["summary"] = summary
         return response

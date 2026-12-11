@@ -27,7 +27,7 @@ from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
-from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -392,6 +392,14 @@ def _resolve_event_taxonomy(*, category=None, tags=None):
     return category, [tags_by_id[tag_id] for tag_id in tag_ids]
 
 
+def _ensure_native_registration_config(event):
+    """Give newly created first-party occurrences the current native default."""
+    EventRegistrationConfig.objects.get_or_create(
+        event=event,
+        defaults={"registration_method": EventRegistrationConfig.RegistrationMethod.NATIVE},
+    )
+
+
 @transaction.atomic
 def create_event(*, actor, request=None, **values):
     values.pop("expected_updated_at", None)
@@ -418,6 +426,7 @@ def create_event(*, actor, request=None, **values):
     event = Event(**values)
     event.full_clean()
     event.save()
+    _ensure_native_registration_config(event)
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
@@ -1357,6 +1366,7 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
             },
         )
         if was_created:
+            _ensure_native_registration_config(event)
             event.tags.set(series.tags.all())
             _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
             created.append(event)
@@ -1418,6 +1428,7 @@ def series_recovery_apply(*, series, actor, reason, confirm, expected_revision, 
             "category": locked.category, "created_by": actor, "updated_by": actor,
         })
         if was_created:
+            _ensure_native_registration_config(event)
             event.tags.set(locked.tags.all())
             created.append(event)
     recovery.status = EventSeriesRecovery.Status.RESOLVED
