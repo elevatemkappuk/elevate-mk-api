@@ -11,6 +11,7 @@ from events.credentials import CredentialInfrastructureUnavailable, SecureTicket
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.registration_services import (
     register_native,
+    render_opaque_ticket_qr_png,
     render_ticket_qr,
     replace_ticket,
     retrieve_ticket_credential,
@@ -54,6 +55,15 @@ class Phase3DCredentialTests(TestCase):
         self.assertNotIn(self.person.first_name, rendered)
         self.assertEqual(len(ticket.credential_digest), 64)
         self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation).exists())
+
+    @override_settings(
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_png_renderer_returns_image_bytes_for_the_opaque_payload(self):
+        png = render_opaque_ticket_qr_png("EMK-TICKET-1.synthetic.opaque")
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
 
     @override_settings(
         EVENTS_NATIVE_REGISTRATION_ENABLED=True,

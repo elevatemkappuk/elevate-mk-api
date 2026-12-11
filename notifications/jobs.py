@@ -105,6 +105,7 @@ def process_next_transactional_email_job():
             recipient_name=prepared["recipient_name"],
             template_id=prepared["template_id"],
             template_params=prepared["template_params"],
+            attachments=prepared.get("attachments"),
         )
     except TransactionalEmailConfigurationError:
         return _record_definitive_failure(job.id, "TRANSACTIONAL_EMAIL_CONFIGURATION")
@@ -231,7 +232,7 @@ def _prepare_event_send(job):
         _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
         return None
     if ticket is not None:
-        from events.registration_services import evaluate_ticket_validity
+        from events.registration_services import evaluate_ticket_validity, render_opaque_ticket_qr_png
         if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket)["valid"]:
             _cancel_job(locked_job, "EVENT_NOTIFICATION_TICKET_NOT_CURRENT")
             return None
@@ -241,6 +242,18 @@ def _prepare_event_send(job):
     if not locked_job.template_id:
         _cancel_job(locked_job, "EVENT_NOTIFICATION_CONFIGURATION")
         return None
+    attachments = None
+    if ticket is not None and locked_job.notification_kind in {
+        "REGISTRATION_CONFIRMED", "REGISTRATION_REJOINED", "REGISTRATION_STAFF_CREATED",
+        "RECONFIRMED", "TICKET_REPLACED", "TICKET_RESEND", "EVENT_REINSTATED",
+    }:
+        try:
+            from events.credentials import SecureTicketCredentialService
+            credential = SecureTicketCredentialService().decrypt(ticket=ticket)
+            attachments = [{"name": "elevate-mk-ticket.png", "content": render_opaque_ticket_qr_png(f"EMK-TICKET-1.{ticket.public_id}.{credential}")}]
+        except Exception:
+            _cancel_job(locked_job, "EVENT_NOTIFICATION_QR_RENDER_FAILED")
+            return None
     locked_job.save(update_fields=["recipient_email", "recipient_name", "first_name", "updated_at"])
     return {
         "recipient_email": locked_job.recipient_email,
@@ -252,6 +265,7 @@ def _prepare_event_send(job):
             "event_start_at": participation.event.start_at.isoformat(),
             "notification_kind": locked_job.notification_kind,
         },
+        "attachments": attachments,
     }
 
 

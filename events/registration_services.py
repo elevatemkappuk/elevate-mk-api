@@ -1,8 +1,7 @@
 """Authoritative Phase 3C registration and ticket lifecycle services.
 
-This module is intentionally service-only. No HTTP endpoint, QR credential
-implementation, notification delivery or historical conversion is activated
-by Phase 3C.
+This module is intentionally service-only. No HTTP endpoint, QR scanning,
+notification delivery or historical conversion is activated by Phase 3D.1.
 """
 
 from dataclasses import dataclass
@@ -606,18 +605,37 @@ def verify_presented_ticket_credential(*, credential, actor, request=None, now=N
     return ticket
 
 
-def render_ticket_qr(*, ticket_public_id, actor, renderer, request=None, now=None):
+def render_ticket_qr(*, ticket_public_id, actor, renderer=None, request=None, now=None):
     """Render an opaque QR payload through an approved renderer boundary.
 
     QR dependencies are intentionally not added here. The renderer receives no
     personal data and must return a presentation artifact without logging the
     credential.
     """
-    if renderer is None or not callable(renderer):
-        raise CredentialInfrastructureUnavailable("QR rendering infrastructure is unavailable.")
     credential = retrieve_ticket_credential(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
     payload = f"EMK-TICKET-1.{ticket_public_id}.{credential}"
+    if renderer is None:
+        renderer = render_opaque_ticket_qr_png
+    if not callable(renderer):
+        raise CredentialInfrastructureUnavailable("QR rendering infrastructure is unavailable.")
     return renderer(payload)
+
+
+def render_opaque_ticket_qr_png(payload):
+    """Render an opaque ticket payload to an in-memory PNG."""
+    try:
+        import qrcode
+        from qrcode.constants import ERROR_CORRECT_M
+        from io import BytesIO
+        qr = qrcode.QRCode(error_correction=ERROR_CORRECT_M, box_size=8, border=4)
+        qr.add_data(payload)
+        qr.make(fit=True)
+        image = qr.make_image()
+        output = BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        raise CredentialInfrastructureUnavailable("QR rendering infrastructure is unavailable.") from exc
 
 
 @transaction.atomic

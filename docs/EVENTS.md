@@ -1307,7 +1307,8 @@ the same transaction as the participation mutation. Replacement locks the Event,
 Participation and current Ticket, permanently supersedes the old row, and
 preserves participation and capacity. No public ticket-sharing or QR-scanning
 endpoint exists. QR rendering accepts only an injected renderer and an opaque
-payload; no QR dependency was added because no repository renderer exists.
+payload. The pinned `qrcode==8.2` dependency uses the existing Pillow
+dependency and produces PNG bytes in memory; no QR image is persisted.
 
 Event notification jobs are durable database rows created in the business
 transaction. The worker prepares and validates recipient, participation version,

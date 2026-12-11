@@ -1,10 +1,12 @@
 from datetime import timedelta
+from uuid import uuid4
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from events.models import Event, EventParticipation, EventRegistrationConfig
+from events.credentials import SecureTicketCredentialService
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from notifications.event_notifications import enqueue_event_notification
 from notifications.jobs import process_next_transactional_email_job
 from notifications.models import TransactionalEmailJob
@@ -42,3 +44,26 @@ class Phase3DEventNotificationTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
         send.assert_not_called()
+
+    @override_settings(
+        EVENTS_NOTIFICATION_DELIVERY_ENABLED=True,
+        EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID="42",
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("notifications.jobs.send_transactional_email")
+    def test_event_delivery_prepares_an_in_memory_qr_attachment(self, send):
+        ticket_id = uuid4()
+        material = SecureTicketCredentialService().issue(participation=self.participation, ticket_public_id=ticket_id)
+        ticket = Ticket.objects.create(
+            participation=self.participation,
+            public_id=ticket_id,
+            credential_digest=material.credential_digest,
+            credential_ciphertext=material.credential_ciphertext,
+            credential_nonce=material.credential_nonce,
+            credential_key_version=material.credential_key_version,
+        )
+        enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
+        process_next_transactional_email_job()
+        self.assertTrue(send.call_args.kwargs["attachments"][0]["content"].startswith(b"\x89PNG\r\n\x1a\n"))

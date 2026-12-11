@@ -730,7 +730,8 @@ remain deferred and must not be reported as passed.
 `events/test_phase3d_credentials.py` adds unexecuted coverage for AES-GCM
 issuance, repeated authorized retrieval, opaque QR payloads, key rotation,
 missing-key fail-closed behavior, permanent replacement invalidation and
-single-current-ticket enforcement. Final hardening must additionally verify
+single-current-ticket enforcement. Phase 3D.1 adds unexecuted PNG rendering,
+payload consistency and notification attachment coverage. Final hardening must additionally verify
 cryptographic tamper rejection, authorization scope, notification version races,
 recipient changes, provider uncertainty, resend rate limiting, and PostgreSQL
 concurrency. No Brevo calls, migrations, databases or production keys were
