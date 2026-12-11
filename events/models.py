@@ -232,6 +232,10 @@ class EventParticipation(models.Model):
     registration_lifecycle = models.CharField(max_length=32, choices=RegistrationLifecycle.choices, null=True, blank=True)
     registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, null=True, blank=True)
     registration_lifecycle_changed_at = models.DateTimeField(null=True, blank=True)
+    registration_version = models.PositiveBigIntegerField(default=1, editable=False)
+    reconfirmation_version = models.PositiveBigIntegerField(default=0, editable=False)
+    reconfirmation_deadline = models.DateTimeField(null=True, blank=True)
+    registration_expires_at = models.DateTimeField(null=True, blank=True)
     registered_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -245,6 +249,8 @@ class EventParticipation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["event", "person"], name="event_participation_event_person_unique"),
             models.CheckConstraint(condition=Q(ticket_quantity__isnull=True) | Q(ticket_quantity__gt=0), name="event_part_ticket_positive"),
+            models.CheckConstraint(condition=Q(registration_version__gte=1), name="event_part_registration_version_positive"),
+            models.CheckConstraint(condition=Q(reconfirmation_version__gte=0), name="event_part_reconfirmation_version_nonnegative"),
         ]
 
     def __str__(self):
@@ -254,8 +260,9 @@ class EventParticipation(models.Model):
 class EventRegistrationConfig(models.Model):
     """Registration policy for one concrete Event occurrence.
 
-    This foundation model is intentionally passive in Phase 3B. Registration
-    services and native activation are introduced in later phases.
+    This model is the passive configuration boundary for the Phase 3C service
+    layer. Native activation remains disabled until secure Phase 3D credential
+    infrastructure is available.
     """
 
     class RegistrationMethod(models.TextChoices):

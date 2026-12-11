@@ -1,0 +1,112 @@
+from datetime import date, timedelta
+from unittest.mock import patch
+
+from django.core.exceptions import ValidationError
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from accounts.models import User
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.registration_services import (
+    CredentialInfrastructureUnavailable,
+    TicketCredential,
+    cancel_registration,
+    evaluate_ticket_validity,
+    register_native,
+    request_reconfirmation,
+    reconfirm_registration,
+    update_registration_config,
+    validate_contact_email,
+)
+from memberships.models import Membership
+from people.models import Person
+
+
+class FakeCredentialIssuer:
+    def issue(self, *, participation):
+        return TicketCredential(
+            credential_digest=("a" * 64),
+            credential_ciphertext=b"encrypted",
+            credential_nonce=b"0123456789ab",
+            credential_key_version="test-v1",
+        )
+
+
+class Phase3CLifecycleServiceTests(TestCase):
+    def setUp(self):
+        now = timezone.now()
+        self.person = Person.objects.create(first_name="Native", last_name="Member", primary_email="native@example.com")
+        self.user = User.objects.create_user(email="native@example.com", password="password", person=self.person)
+        Membership.objects.create(person=self.person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        self.event = Event.objects.create(name="Lifecycle Event", start_at=now + timedelta(days=3), timezone="Europe/London")
+        self.config = EventRegistrationConfig.objects.create(
+            event=self.event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            registration_open_at=now - timedelta(hours=1),
+            registration_close_at=now + timedelta(days=1),
+            cancellation_deadline=now + timedelta(days=1),
+            capacity=1,
+        )
+        self.issuer = FakeCredentialIssuer()
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=False)
+    def test_native_registration_fails_closed_before_mutation_when_disabled(self):
+        with self.assertRaises(ValidationError):
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        self.assertFalse(EventParticipation.objects.exists())
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_registration_and_rejoin_issue_secure_ticket_atomically(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(ticket.is_current)
+        with self.assertRaises(ValidationError):
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_incomplete_credential_material_rolls_back_registration(self):
+        issuer = type("Issuer", (), {"issue": lambda self, participation: {"credential_digest": "", "credential_ciphertext": b"x", "credential_nonce": b"n", "credential_key_version": "v"}})()
+        with self.assertRaises(CredentialInfrastructureUnavailable):
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=issuer)
+        self.assertFalse(EventParticipation.objects.exists())
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_capacity_is_derived_and_duplicate_requests_do_not_overbook(self):
+        register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        self.assertEqual(EventParticipation.objects.filter(registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED).count(), 1)
+        self.assertEqual(register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)[0].pk, self.user.person.event_participations.get(event=self.event).pk)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_cancellation_permanently_invalidates_current_ticket(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        cancel_registration(participation_id=participation.pk, actor=self.user)
+        ticket.refresh_from_db()
+        self.assertFalse(ticket.is_current)
+        self.assertEqual(ticket.status, Ticket.Status.REVOKED)
+        self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_reconfirmation_deadline_is_capped_at_event_start_and_stale_versions_rejected(self):
+        participation, _ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, expected_registration_version=participation.registration_version, actor=self.user)
+        participation.refresh_from_db()
+        self.assertLessEqual(participation.reconfirmation_deadline, self.event.start_at)
+        with self.assertRaises(ValidationError):
+            request_reconfirmation(participation_id=participation.pk, expected_registration_version=1, actor=self.user)
+        reconfirm_registration(participation_id=participation.pk, expected_reconfirmation_version=participation.reconfirmation_version, actor=self.user)
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_configuration_method_locks_after_established_registration(self, _has_capability):
+        self.config.registration_method = EventRegistrationConfig.RegistrationMethod.EXTERNAL
+        self.config.save(update_fields=["registration_method"])
+        participation = EventParticipation.objects.create(event=self.event, person=self.person, registration_method=EventParticipation.RegistrationMethod.EXTERNAL, registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED)
+        with self.assertRaises(ValidationError):
+            update_registration_config(event_id=self.event.pk, actor=self.user, registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE)
+        participation.refresh_from_db()
+        self.assertEqual(participation.registration_method, EventParticipation.RegistrationMethod.EXTERNAL)
+
+    def test_contact_email_validation_is_independent_and_explicit(self):
+        self.person.primary_email = ""
+        self.person.save(update_fields=["primary_email"])
+        with self.assertRaises(ValidationError):
+            validate_contact_email(person=self.person)

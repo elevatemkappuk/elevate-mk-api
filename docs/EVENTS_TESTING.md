@@ -712,3 +712,15 @@ version/deduplication behavior, runtime endpoint authorization, and the exact
 stakeholder 124-criterion traceability are **Unverified** and deferred to the
 approved later hardening gates. No historical participation conversion or
 ticket generation is tested or performed.
+
+## Phase 3C lifecycle coverage
+
+`events/test_phase3c_services.py` adds unexecuted coverage for native
+activation fail-closed behavior, atomic credential issuance failure, duplicate
+registration and derived capacity, cancellation and permanent ticket
+invalidation, reconfirmation deadline/version handling, method locking, and
+Contact email validation. Additional final-hardening coverage remains required
+for PostgreSQL concurrency races, account-deactivation ordering, capability
+scope/escalation, administrative override invariants, audit rollback, and
+dynamic ticket validity across authoritative identity state. Automated tests
+remain deferred and must not be reported as passed.

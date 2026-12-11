@@ -1,0 +1,566 @@
+"""Authoritative Phase 3C registration and ticket lifecycle services.
+
+This module is intentionally service-only. No HTTP endpoint, QR credential
+implementation, notification delivery or historical conversion is activated
+by Phase 3C.
+"""
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from django.conf import settings
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from accounts.models import User
+from audit.models import AuditEvent
+from audit.services import record_audit_event
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from memberships.models import Membership
+from people.models import Person
+from staff_access.models import CapabilityDefinition
+from staff_access.permissions import user_has_capability
+
+
+RECONFIRMATION_WINDOW = timedelta(hours=48)
+NATIVE_REGISTRATION_DISABLED = "Native registration is not active."
+
+
+class CredentialInfrastructureUnavailable(RuntimeError):
+    """Raised when a secure Phase 3D ticket issuer is not available."""
+
+
+@dataclass(frozen=True)
+class TicketCredential:
+    credential_digest: str
+    credential_ciphertext: bytes
+    credential_nonce: bytes
+    credential_key_version: str
+
+
+def _require_capability(actor, capability, request=None):
+    if actor is None or not user_has_capability(actor, capability, request=request):
+        raise PermissionDenied("The required Events capability is not available.")
+
+
+def _require_justification(justification):
+    value = (justification or "").strip()
+    if not value:
+        raise ValidationError({"justification": "A justification is required."})
+    if len(value) > 4000:
+        raise ValidationError({"justification": "The justification must be 4,000 characters or fewer."})
+    return value
+
+
+def _audit(*, action, actor, participation=None, event=None, metadata=None, request=None):
+    subject = participation.person if participation is not None else None
+    entity = participation or event
+    entity_type = "EventParticipation" if participation is not None else "Event"
+    entity_id = entity.pk if entity is not None else None
+    request_id = None
+    ip_address = None
+    if request is not None:
+        request_id = request.headers.get("X-Request-ID") or request.META.get("HTTP_X_REQUEST_ID")
+        ip_address = request.META.get("REMOTE_ADDR")
+    record_audit_event(
+        action=action,
+        actor_user=actor,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        metadata=metadata or {},
+        subject_person=subject,
+        request_id=request_id,
+        ip_address=ip_address,
+    )
+
+
+def _lock_subject(*, person_id, user_id=None):
+    """Lock identity in User -> Person -> Membership order and re-read state."""
+    user = None
+    if user_id is not None:
+        user = User.objects.select_for_update().select_related(None).get(pk=user_id)
+        person_id = user.person_id
+    person = Person.objects.select_for_update().get(pk=person_id)
+    membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+    if user is not None:
+        user.refresh_from_db(fields=["is_active", "account_lifecycle_state", "auth_version", "person_id"])
+    return user, person, membership
+
+
+def _lock_event_context(*, event_id, person_id):
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person_id).first()
+    ticket = None
+    if participation is not None:
+        ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    return event, config, participation, ticket
+
+
+def evaluate_native_registration_eligibility(*, person, user, membership, policy=None, now=None):
+    """Centralized, backend-authoritative eligibility projection."""
+    now = now or timezone.now()
+    reasons = []
+    policy = policy or {}
+    if not isinstance(policy, dict):
+        raise ValidationError({"eligibility_policy": "Eligibility policy must be an object."})
+    supported_policy = {"require_community_access", "require_active_membership", "require_usable_email"}
+    unknown_policy = set(policy).difference(supported_policy)
+    if unknown_policy:
+        raise ValidationError({"eligibility_policy": f"Unsupported eligibility rule(s): {', '.join(sorted(unknown_policy))}."})
+    if person.record_type != Person.RecordType.COMMUNITY:
+        reasons.append("PERSON_TYPE")
+    if person.archived_at is not None:
+        reasons.append("PERSON_ARCHIVED")
+    if policy.get("require_community_access", True) and user is None:
+        reasons.append("COMMUNITY_ACCESS_REQUIRED")
+    elif user is not None:
+        if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+            reasons.append("ACCOUNT_INACTIVE")
+        if user.person_id != person.pk:
+            reasons.append("IDENTITY_MISMATCH")
+    if policy.get("require_active_membership", True) and (membership is None or membership.status != Membership.Status.ACTIVE):
+        reasons.append("ACTIVE_MEMBERSHIP_REQUIRED")
+    if policy.get("require_usable_email", True) and not person.primary_email:
+        reasons.append("USABLE_EMAIL_REQUIRED")
+    elif policy.get("require_usable_email", True):
+        try:
+            validate_email(person.primary_email)
+        except ValidationError:
+            reasons.append("USABLE_EMAIL_REQUIRED")
+    return {"eligible": not reasons, "reasons": tuple(reasons), "evaluated_at": now}
+
+
+def validate_registration_config(*, event, config, now=None):
+    now = now or timezone.now()
+    if config is None:
+        raise ValidationError({"registration": "Registration is not configured for this Event."})
+    if config.registration_method != EventRegistrationConfig.RegistrationMethod.NATIVE:
+        raise ValidationError({"registration_method": "Native registration is not configured for this Event."})
+    if config.is_paused:
+        raise ValidationError({"registration": "Registration is paused."})
+    if event.status != Event.Status.SCHEDULED or event.is_archived:
+        raise ValidationError({"event": "Registration is unavailable for this Event state."})
+    if event.start_at <= now:
+        raise ValidationError({"registration": "Registration is unavailable after the Event has started."})
+    if config.registration_open_at is None or now < config.registration_open_at:
+        raise ValidationError({"registration": "Registration has not opened."})
+    if config.registration_close_at is not None and now >= config.registration_close_at:
+        raise ValidationError({"registration": "Registration has closed."})
+    return config
+
+
+def validate_contact_email(*, person):
+    if not person.primary_email:
+        raise ValidationError({"email": "A usable email address is required before registration."})
+    try:
+        validate_email(person.primary_email)
+    except ValidationError as exc:
+        raise ValidationError({"email": "A usable email address is required before registration."}) from exc
+    return person.primary_email.strip().lower()
+
+
+@transaction.atomic
+def update_registration_config(*, event_id, actor, expected_revision=None, request=None, reason="", **changes):
+    """Update policy under Event locking and lock method after any registration."""
+    _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request)
+    event = Event.objects.select_for_update().get(pk=event_id)
+    _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request)
+    config, created = EventRegistrationConfig.objects.select_for_update().get_or_create(event_id=event.pk)
+    if expected_revision is not None and not created:
+        try:
+            revision = int(expected_revision)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"revision": "A valid configuration revision is required."}) from exc
+        if revision != config.revision:
+            raise ValidationError({"revision": "The registration configuration changed; refresh and retry."})
+    allowed = {
+        "registration_method", "eligibility_policy", "capacity", "registration_open_at",
+        "registration_close_at", "cancellation_deadline", "is_paused",
+    }
+    unknown = set(changes).difference(allowed)
+    if unknown:
+        raise ValidationError({"configuration": f"Unsupported configuration field(s): {', '.join(sorted(unknown))}."})
+    if not created and any(value != getattr(config, key) for key, value in changes.items()):
+        if EventParticipation.objects.filter(event_id=event.pk).exists() and "registration_method" in changes and changes["registration_method"] != config.registration_method:
+            raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
+    for key, value in changes.items():
+        setattr(config, key, value)
+    config.full_clean()
+    if not created:
+        config.revision += 1
+    config.save()
+    significant = bool(changes)
+    if significant and not created:
+        participations = EventParticipation.objects.select_for_update().filter(
+            event_id=event.pk,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+        ).order_by("pk")
+        now = timezone.now()
+        for participation in participations:
+            Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+            _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=None, now=now)
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventRegistrationConfig",
+        entity_id=config.pk,
+        metadata={"operation": "REGISTRATION_CONFIG_UPDATED", "changed_fields": sorted(changes), "reason_provided": bool(reason.strip())},
+        subject_person=None,
+        request_id=(request.headers.get("X-Request-ID") if request else None),
+        ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+    )
+    return config
+
+
+def _ensure_native_activation():
+    if not getattr(settings, "EVENTS_NATIVE_REGISTRATION_ENABLED", False):
+        raise ValidationError({"registration": NATIVE_REGISTRATION_DISABLED})
+
+
+def _issue_secure_ticket(*, participation, credential_issuer):
+    if credential_issuer is None or not callable(getattr(credential_issuer, "issue", None)):
+        raise CredentialInfrastructureUnavailable("Secure ticket credential infrastructure is unavailable.")
+    material = credential_issuer.issue(participation=participation)
+    if isinstance(material, TicketCredential):
+        values = material
+    elif isinstance(material, dict):
+        values = TicketCredential(
+            credential_digest=material.get("credential_digest"),
+            credential_ciphertext=material.get("credential_ciphertext"),
+            credential_nonce=material.get("credential_nonce"),
+            credential_key_version=material.get("credential_key_version"),
+        )
+    else:
+        raise CredentialInfrastructureUnavailable("Secure ticket issuer returned an invalid result.")
+    if not all((values.credential_digest, values.credential_ciphertext, values.credential_nonce, values.credential_key_version)):
+        raise CredentialInfrastructureUnavailable("Secure ticket issuer returned incomplete credential material.")
+    if not isinstance(values.credential_ciphertext, bytes) or not isinstance(values.credential_nonce, bytes):
+        raise CredentialInfrastructureUnavailable("Secure ticket issuer returned unsafe credential material.")
+    return Ticket.objects.create(
+        participation=participation,
+        credential_digest=values.credential_digest,
+        credential_ciphertext=values.credential_ciphertext,
+        credential_nonce=values.credential_nonce,
+        credential_key_version=values.credential_key_version,
+    )
+
+
+def _occupied_capacity(*, event_id, now):
+    return EventParticipation.objects.filter(
+        event_id=event_id,
+        registration_lifecycle__in=[
+            EventParticipation.RegistrationLifecycle.CONFIRMED,
+            EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        ],
+    ).filter(
+        registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+    ).count() + EventParticipation.objects.filter(
+        event_id=event_id,
+        registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        reconfirmation_deadline__gt=now,
+    ).count()
+
+
+def _ensure_capacity(*, event, config, now, current_participation=None):
+    if config.capacity is None:
+        return
+    occupied = _occupied_capacity(event_id=event.pk, now=now)
+    if current_participation is not None and current_participation.registration_lifecycle in {
+        EventParticipation.RegistrationLifecycle.CONFIRMED,
+        EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+    }:
+        occupied -= 1
+    if occupied >= config.capacity:
+        raise ValidationError({"capacity": "The Event is at capacity."})
+
+
+def _invalidate_ticket(*, ticket, actor, participation, request=None, reason):
+    if ticket is None:
+        return None
+    if ticket.status == Ticket.Status.REVOKED and not ticket.is_current:
+        return ticket
+    ticket.status = Ticket.Status.REVOKED
+    ticket.is_current = False
+    ticket.revoked_at = timezone.now()
+    ticket.save(update_fields=["status", "is_current", "revoked_at", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_TICKET_INVALIDATED, actor=actor, participation=participation, metadata={"reason": reason}, request=request)
+    return ticket
+
+
+def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None):
+    """Register or rejoin atomically, failing closed without Phase 3D issuer."""
+    _ensure_native_activation()
+    now = now or timezone.now()
+    with transaction.atomic():
+        user, person, membership = _lock_subject(person_id=None, user_id=user_id)
+        event, config, participation, current_ticket = _lock_event_context(event_id=event_id, person_id=person.pk)
+        validate_registration_config(event=event, config=config, now=now)
+        eligibility = evaluate_native_registration_eligibility(person=person, user=user, membership=membership, policy=config.eligibility_policy, now=now)
+        if not eligibility["eligible"]:
+            raise ValidationError({"registration": list(eligibility["reasons"])})
+        if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.NATIVE:
+            raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
+        if participation is not None and participation.registration_lifecycle in {
+            EventParticipation.RegistrationLifecycle.CONFIRMED,
+            EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        }:
+            if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED and current_ticket is not None:
+                return participation, current_ticket
+            raise ValidationError({"registration": "Reconfirmation is required before rejoining."})
+        _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
+        if participation is None:
+            participation = EventParticipation.objects.create(
+                event=event,
+                person=person,
+                status=EventParticipation.Status.REGISTERED,
+                registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+                registration_method=EventParticipation.RegistrationMethod.NATIVE,
+                registration_lifecycle_changed_at=now,
+                registered_at=now,
+            )
+            action = AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED
+        else:
+            participation.status = EventParticipation.Status.REGISTERED
+            participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+            participation.registration_lifecycle_changed_at = now
+            participation.registration_version += 1
+            participation.reconfirmation_deadline = None
+            participation.registration_expires_at = None
+            participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "registration_expires_at", "updated_at"])
+            action = AuditEvent.Action.EVENT_REGISTRATION_REJOINED
+        ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer)
+        if config.first_registration_at is None:
+            config.first_registration_at = now
+            config.save(update_fields=["first_registration_at", "updated_at"])
+        _audit(action=action, actor=user, participation=participation, metadata={"registration_method": EventParticipation.RegistrationMethod.NATIVE}, request=request)
+        return participation, ticket
+
+
+@transaction.atomic
+def cancel_registration(*, participation_id, actor, request=None, now=None):
+    now = now or timezone.now()
+    user, person, membership = _lock_subject(person_id=None, user_id=actor.pk)
+    if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+        raise PermissionDenied("The authenticated account is not active.")
+    identity = EventParticipation.objects.get(pk=participation_id, person_id=person.pk)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if config and config.cancellation_deadline is not None and now >= config.cancellation_deadline:
+        raise ValidationError({"cancellation": "The cancellation deadline has passed."})
+    if participation.registration_lifecycle in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED}:
+        return participation
+    _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="registration_cancelled")
+    participation.status = EventParticipation.Status.CANCELLED
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+    participation.registration_lifecycle_changed_at = now
+    participation.registration_version += 1
+    participation.reconfirmation_deadline = None
+    participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, actor=actor, participation=participation, metadata={"capacity_released": True}, request=request)
+    return participation
+
+
+def _set_reconfirmation_locked(*, participation, event, expected_registration_version, now):
+    if expected_registration_version is not None and int(expected_registration_version) != participation.registration_version:
+        raise ValidationError({"registration_version": "The registration changed; refresh and retry."})
+    if participation.registration_lifecycle not in {EventParticipation.RegistrationLifecycle.CONFIRMED, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION}:
+        raise ValidationError({"registration": "Only an active registration can require reconfirmation."})
+    deadline = min(now + RECONFIRMATION_WINDOW, event.start_at)
+    if deadline <= now:
+        raise ValidationError({"reconfirmation": "The Event start does not allow a reconfirmation window."})
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+    participation.registration_lifecycle_changed_at = now
+    participation.registration_version += 1
+    participation.reconfirmation_version += 1
+    participation.reconfirmation_deadline = deadline
+    participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_version", "reconfirmation_deadline", "updated_at"])
+    return participation
+
+
+@transaction.atomic
+def request_reconfirmation(*, participation_id, expected_registration_version=None, actor=None, request=None, now=None):
+    now = now or timezone.now()
+    identity = EventParticipation.objects.get(pk=participation_id)
+    if actor is None:
+        raise PermissionDenied("An authenticated owner or authorized staff actor is required.")
+    owner_request = getattr(actor, "person_id", None) == identity.person_id
+    if owner_request:
+        locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
+        if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+            raise PermissionDenied("The authenticated account is not active.")
+    else:
+        _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    if not owner_request:
+        _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    participation = _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=expected_registration_version, now=now)
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED, actor=actor, participation=participation, metadata={"reconfirmation_version": participation.reconfirmation_version, "deadline": participation.reconfirmation_deadline.isoformat()}, request=request)
+    return participation
+
+
+@transaction.atomic
+def reconfirm_registration(*, participation_id, expected_reconfirmation_version, actor=None, request=None, now=None):
+    now = now or timezone.now()
+    identity = EventParticipation.objects.select_related("person").get(pk=participation_id)
+    locked_user = None
+    if actor is not None and getattr(actor, "person_id", None) == identity.person_id:
+        locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
+        if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+            raise PermissionDenied("The authenticated account is not active.")
+    elif actor is None:
+        raise PermissionDenied("An authenticated owner or authorized staff actor is required.")
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+        raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
+    if getattr(actor, "person_id", None) != participation.person_id:
+        _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    if int(expected_reconfirmation_version) != participation.reconfirmation_version:
+        raise ValidationError({"reconfirmation_version": "The reconfirmation changed; refresh and retry."})
+    if participation.reconfirmation_deadline is None or now >= participation.reconfirmation_deadline:
+        _expire_participation_locked(participation=participation, ticket=ticket, actor=actor, now=now, request=request)
+        return participation
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+    participation.registration_lifecycle_changed_at = now
+    participation.reconfirmation_deadline = None
+    participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "reconfirmation_deadline", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED, actor=actor, participation=participation, metadata={"reconfirmation_version": participation.reconfirmation_version}, request=request)
+    return participation
+
+
+def _expire_participation_locked(*, participation, ticket, actor, now, request=None):
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.EXPIRED
+    participation.registration_lifecycle_changed_at = now
+    participation.reconfirmation_deadline = None
+    participation.registration_version += 1
+    participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "reconfirmation_deadline", "registration_version", "updated_at"])
+    _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="reconfirmation_expired")
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_EXPIRED, actor=actor, participation=participation, metadata={"capacity_released": True}, request=request)
+
+
+@transaction.atomic
+def enforce_effective_expiry(*, participation_id, actor=None, request=None, now=None):
+    now = now or timezone.now()
+    identity = EventParticipation.objects.get(pk=participation_id)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION and participation.reconfirmation_deadline and now >= participation.reconfirmation_deadline:
+        _expire_participation_locked(participation=participation, ticket=ticket, actor=actor, now=now, request=request)
+    elif participation.registration_expires_at and now >= participation.registration_expires_at and participation.registration_lifecycle not in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED}:
+        _expire_participation_locked(participation=participation, ticket=ticket, actor=actor, now=now, request=request)
+    return participation
+
+
+def evaluate_ticket_validity(*, ticket, now=None):
+    now = now or timezone.now()
+    participation = ticket.participation
+    event = participation.event
+    person = participation.person
+    reasons = []
+    if not ticket.is_current or ticket.status != Ticket.Status.ISSUED:
+        reasons.append("TICKET_NOT_CURRENT")
+    if participation.status == EventParticipation.Status.CANCELLED or participation.registration_lifecycle in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION}:
+        reasons.append("REGISTRATION_NOT_CONFIRMED")
+    if participation.reconfirmation_deadline and now >= participation.reconfirmation_deadline:
+        reasons.append("RECONFIRMATION_EXPIRED")
+    if participation.registration_expires_at and now >= participation.registration_expires_at:
+        reasons.append("REGISTRATION_EXPIRED")
+    if event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED} or event.is_archived:
+        reasons.append("EVENT_INVALID")
+    if person.archived_at is not None:
+        reasons.append("PERSON_ARCHIVED")
+    user = User.objects.filter(person_id=person.pk).first()
+    if user is not None and (not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE):
+        reasons.append("ACCOUNT_INACTIVE")
+    return {"valid": not reasons, "reasons": tuple(dict.fromkeys(reasons)), "evaluated_at": now}
+
+
+@transaction.atomic
+def staff_reconfirm_contact(*, participation_id, actor, justification, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    justification = _require_justification(justification)
+    now = now or timezone.now()
+    identity = EventParticipation.objects.select_related("person").get(pk=participation_id)
+    linked_user = User.objects.select_for_update().filter(person_id=identity.person_id).first()
+    person = Person.objects.select_for_update().get(pk=identity.person_id)
+    membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+    if linked_user is not None:
+        raise ValidationError({"person": "Staff-assisted Contact reconfirmation is only for Contacts without Community access."})
+    validate_contact_email(person=person)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+    Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+        raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
+    if participation.reconfirmation_deadline is None or now >= participation.reconfirmation_deadline:
+        _expire_participation_locked(participation=participation, ticket=Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first(), actor=actor, now=now, request=request)
+        return participation
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+    participation.registration_lifecycle_changed_at = now
+    participation.reconfirmation_deadline = None
+    participation.save(update_fields=["registration_lifecycle", "registration_lifecycle_changed_at", "reconfirmation_deadline", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED, actor=actor, participation=participation, metadata={"staff_assisted": True, "justification_provided": bool(justification)}, request=request)
+    return participation
+
+
+@transaction.atomic
+def override_registration_lifecycle(*, participation_id, target_lifecycle, actor, justification, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
+    justification = _require_justification(justification)
+    now = now or timezone.now()
+    identity = EventParticipation.objects.get(pk=participation_id)
+    event = Event.objects.select_for_update().get(pk=identity.event_id)
+    participation = EventParticipation.objects.select_for_update().select_related("person").get(pk=identity.pk)
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    try:
+        target_lifecycle = EventParticipation.RegistrationLifecycle(target_lifecycle)
+    except ValueError as exc:
+        raise ValidationError({"target_lifecycle": "Unsupported registration lifecycle."}) from exc
+    if target_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
+        _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
+        participation.status = EventParticipation.Status.REGISTERED
+        participation.registration_lifecycle = target_lifecycle
+        participation.reconfirmation_deadline = None
+    elif target_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+        _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=participation.registration_version, now=now)
+    elif target_lifecycle in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED}:
+        _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="administrative_override")
+        participation.status = EventParticipation.Status.CANCELLED if target_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED else EventParticipation.Status.REGISTERED
+        participation.registration_lifecycle = target_lifecycle
+        participation.reconfirmation_deadline = None
+    else:
+        raise ValidationError({"target_lifecycle": "Unsupported administrative lifecycle target."})
+    participation.registration_lifecycle_changed_at = now
+    participation.registration_version += 1
+    participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE, actor=actor, participation=participation, metadata={"target_lifecycle": target_lifecycle, "justification_provided": bool(justification)}, request=request)
+    return participation
+
+
+@transaction.atomic
+def reinstate_cancelled_event(*, event_id, actor, reason, request=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_CANCEL, request=request)
+    reason = _require_justification(reason)
+    event = Event.objects.select_for_update().get(pk=event_id)
+    if event.status != Event.Status.CANCELLED:
+        raise ValidationError({"event": "Only cancelled Events can be reinstated."})
+    event.status = Event.Status.SCHEDULED
+    event.cancelled_at = None
+    event.cancellation_reason = ""
+    event.updated_by = actor
+    event.full_clean()
+    event.save(update_fields=["status", "cancelled_at", "cancellation_reason", "updated_by", "updated_at"])
+    record_audit_event(action=AuditEvent.Action.EVENT_RESTORED, actor_user=actor, entity_type="Event", entity_id=event.pk, metadata={"operation": "EVENT_REINSTATED", "reason_provided": True}, request_id=(request.headers.get("X-Request-ID") if request else None), ip_address=(request.META.get("REMOTE_ADDR") if request else None))
+    return event

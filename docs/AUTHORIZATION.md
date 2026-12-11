@@ -979,3 +979,20 @@ in Phase 3B, so backend enforcement and runtime revocation remain unverified.
 The evaluator also fails closed for individual participation/ticket mutation
 grants when the active CRM role is Viewer-only; a Viewer cannot be elevated by
 an explicit grant. Manager/Admin governed grants remain evaluated normally.
+
+## Phase 3C lifecycle service authorization
+
+Lifecycle mutation is backend-authoritative and remains behind the existing
+capability framework. Owner registration/cancellation/reconfirmation paths are
+identity-scoped; staff Contact reconfirmation requires
+`EVENTS_PARTICIPATION_MANAGE`; administrative lifecycle overrides require
+`EVENTS_PARTICIPATION_OVERRIDE` and a bounded justification. CRM Viewer remains
+strictly read-only. Every privileged lifecycle mutation records an audit event.
+
+The mandatory access-control checklist is implemented at the service boundary
+for deny-by-default capability checks, owner/resource scope, stale account
+revalidation, and privileged-operation auditing. Endpoint-level 401/403,
+horizontal/vertical escalation, response exposure, and executed functional
+regression evidence remain **Unverified** because Phase 3C adds no routes and
+tests are intentionally not executed. Exact stakeholder 124-criterion numbered
+traceability remains outstanding; no numbered coverage is claimed.

@@ -1996,3 +1996,17 @@ database-enforced one-to-one `PROTECT` ownership relation to `Speaker`, unique
 opaque storage namespace and storage key, image metadata, independent photo
 revision, attribution, and timestamps. Zero or one photo is valid for each
 Speaker. The migration has not been applied; no operational database was accessed.
+
+## Phase 3C lifecycle schema extension
+
+Migration `events.0022_participation_reconfirmation_fields` additively adds
+participation registration and reconfirmation versions, a reconfirmation
+deadline, and an optional registration expiry. Positive/non-negative database
+checks protect the version fields. There is no data migration: historical
+participations remain untouched, and no historical tickets are generated.
+
+Lifecycle services derive occupied capacity under an Event row lock and use the
+existing partial unique constraint to preserve at most one current Ticket per
+participation, including a currently suspended ticket. No TicketSuspension,
+Order, Payment, Checkout, or Attendance table is introduced. Migration
+application and database constraint execution remain deferred.

@@ -1255,3 +1255,38 @@ foreign keys, a resource version and unique deduplication key, while retaining
 the existing exactly-one-resource integrity constraint. Event notification
 workers are not activated by this phase; the existing worker fails closed and
 cancels any reserved Event job rather than routing it through a legacy template.
+
+## Phase 3C backend lifecycle services
+
+**Implemented service boundary; native activation remains disabled.**
+`events.registration_services` is the authoritative boundary for registration,
+rejoin, cancellation, reconfirmation, expiry, staff Contact reconfirmation,
+controlled lifecycle overrides, and registration configuration changes. No HTTP
+routes are activated in Phase 3C and no Contact creation is performed by these
+services; a failed registration cannot roll back an independently successful
+Contact creation.
+
+The legacy `status` field retains `REGISTERED`, `ATTENDED`, and `CANCELLED`
+semantics. Native lifecycle is represented separately as `CONFIRMED`,
+`PENDING_RECONFIRMATION`, `EXPIRED`, or `CANCELLED`. Confirmed and pending
+reconfirmation registrations occupy derived capacity only while a pending
+reconfirmation deadline is effective. Cancellation and expiry release capacity;
+they do not delete historical participation or alter `ticket_quantity`.
+
+Reconfirmation uses separate participation and reconfirmation versions.
+Significant configuration changes create a new pending version with a fixed
+48-hour deadline capped at Event start. Stale versions are rejected and expiry
+is enforced at command time, independently of scheduled processing.
+
+Registration and cancellation serialize through the PostgreSQL Event row lock
+after authenticated identity state is revalidated. Derived counts avoid
+maintained counters. Ticket validity is evaluated dynamically from Event,
+Participation, Person, and User state; account deactivation or Person archival
+suspends effective validity without releasing capacity. Ticket history is not
+deleted, and permanently invalidated credentials are never reactivated.
+
+Secure ticket issuance is an injected Phase 3D boundary. Phase 3C fails closed
+when that issuer is unavailable or returns incomplete credential material, so
+native registration cannot commit without an atomically issued secure ticket.
+No QR encryption, retrieval, replacement, notification delivery, or historical
+conversion is activated here.
