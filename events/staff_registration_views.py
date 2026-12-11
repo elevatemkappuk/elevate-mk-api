@@ -1,0 +1,194 @@
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.registration_services import (
+    cancel_registration, evaluate_ticket_validity, override_registration_lifecycle,
+    register_staff_participation, replace_ticket, request_reconfirmation,
+    resend_ticket_notification, staff_reconfirm_contact, update_registration_config,
+    override_registration_config,
+)
+from events.staff_registration_serializers import (
+    EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer,
+    ParticipationProjectionSerializer, StaffParticipationCreateSerializer,
+)
+from events.views import EventsBaseView, permitted
+from people.models import Person
+from staff_access.models import CapabilityDefinition
+
+
+def _validation(exc):
+    detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+    stale = isinstance(detail, dict) and any(key in detail for key in ("revision", "registration_version", "reconfirmation_version"))
+    return Response(detail, status=status.HTTP_409_CONFLICT if stale else status.HTTP_400_BAD_REQUEST)
+
+
+def _config_payload(config):
+    if config is None:
+        return None
+    return {
+        "id": config.pk, "registration_method": config.registration_method,
+        "eligibility_policy": config.eligibility_policy, "capacity": config.capacity,
+        "registration_open_at": config.registration_open_at,
+        "registration_close_at": config.registration_close_at,
+        "cancellation_deadline": config.cancellation_deadline,
+        "is_paused": config.is_paused, "revision": config.revision,
+    }
+
+
+def _ticket_payload(ticket):
+    if ticket is None:
+        return None
+    validity = evaluate_ticket_validity(ticket=ticket)
+    return {
+        "public_id": str(ticket.public_id), "status": ticket.status,
+        "is_current": ticket.is_current, "effective_valid": validity["valid"],
+        "invalidity_reasons": list(validity["reasons"]),
+        "created_at": ticket.created_at, "replaced_at": ticket.replaced_at,
+        "revoked_at": ticket.revoked_at,
+    }
+
+
+def _participation_payload(participation, *, include_contact=False):
+    person = participation.person
+    tickets = list(participation.tickets.all())
+    current = next((ticket for ticket in tickets if ticket.is_current), None)
+    return {
+        "id": participation.pk, "event_id": participation.event_id,
+        "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at},
+        "person": {"id": person.pk, "first_name": person.first_name, "last_name": person.last_name, "primary_email": person.primary_email if include_contact else None},
+        "status": participation.status, "registration_lifecycle": participation.registration_lifecycle,
+        "registration_method": participation.registration_method,
+        "registration_version": participation.registration_version,
+        "reconfirmation_version": participation.reconfirmation_version,
+        "reconfirmation_deadline": participation.reconfirmation_deadline,
+        "registered_at": participation.registered_at, "ticket": _ticket_payload(current),
+        "ticket_history": [_ticket_payload(ticket) for ticket in tickets],
+    }
+
+
+class StaffRegistrationConfigView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        event = get_object_or_404(Event, pk=pk)
+        config = EventRegistrationConfig.objects.filter(event=event).first()
+        return Response({"event_id": event.pk, "config": _config_payload(config)})
+
+    def patch(self, request, pk):
+        serializer = EventRegistrationConfigSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        try:
+            config = update_registration_config(event_id=pk, actor=request.user, request=request, **serializer.validated_data)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        return Response({"event_id": int(pk), "config": _config_payload(config)})
+
+
+class StaffRegistrationConfigOverrideView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        serializer = EventRegistrationOverrideSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        justification = values.pop("justification")
+        try:
+            config = override_registration_config(event_id=pk, actor=request.user, request=request, justification=justification, **values)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except (DjangoValidationError, ValueError) as exc:
+            return _validation(exc)
+        return Response({"event_id": int(pk), "config": _config_payload(config)})
+
+
+class StaffEventParticipantsView(EventsBaseView, APIView):
+    class Pagination(PageNumberPagination):
+        page_size = 25
+        page_size_query_param = "page_size"
+        max_page_size = 100
+
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        event = get_object_or_404(Event, pk=pk)
+        queryset = EventParticipation.objects.select_related("person").prefetch_related("tickets").filter(event=event)
+        query = request.query_params.get("q", "").strip()
+        lifecycle = request.query_params.get("lifecycle")
+        if query:
+            queryset = queryset.filter(Q(person__first_name__icontains=query) | Q(person__last_name__icontains=query) | Q(person__primary_email__icontains=query))
+        if lifecycle:
+            queryset = queryset.filter(registration_lifecycle=lifecycle)
+        paginator = self.Pagination()
+        page = paginator.paginate_queryset(queryset.order_by("person__last_name", "person__first_name", "pk"), request, view=self)
+        include_contact = permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)
+        rows = [_participation_payload(item, include_contact=include_contact) for item in page]
+        active = EventParticipation.RegistrationLifecycle
+        going = queryset.filter(registration_lifecycle__in=[active.CONFIRMED, active.PENDING_RECONFIRMATION]).count()
+        config = EventRegistrationConfig.objects.filter(event=event).first()
+        occupied = going
+        summary = {"total_going": going, "occupied_capacity": occupied, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None}
+        response = paginator.get_paginated_response(rows)
+        response.data["summary"] = summary
+        return response
+
+    def post(self, request, pk):
+        serializer = StaffParticipationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            participation, ticket = register_staff_participation(event_id=pk, actor=request.user, request=request, **serializer.validated_data)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        participation = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation.pk)
+        return Response(_participation_payload(participation, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)), status=201)
+
+
+class StaffParticipationCommandView(EventsBaseView, APIView):
+    def get(self, request, participation_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        item = get_object_or_404(EventParticipation.objects.select_related("person").prefetch_related("tickets"), pk=participation_id)
+        return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
+
+    def post(self, request, participation_id, action):
+        serializer = ParticipationCommandSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        try:
+            if action == "cancel":
+                result = override_registration_lifecycle(participation_id=participation_id, target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED, actor=request.user, request=request, justification=values.get("justification", ""))
+            elif action == "reconfirm":
+                result = staff_reconfirm_contact(participation_id=participation_id, actor=request.user, request=request, justification=values.get("justification", ""))
+            elif action == "request-reconfirmation":
+                result = request_reconfirmation(participation_id=participation_id, actor=request.user, request=request, expected_registration_version=values.get("expected_registration_version"))
+            elif action == "replace-ticket":
+                result = replace_ticket(participation_id=participation_id, actor=request.user, request=request, justification=values.get("justification", ""))
+            elif action == "resend-ticket":
+                result = resend_ticket_notification(participation_id=participation_id, actor=request.user, request=request)
+            elif action == "override":
+                result = override_registration_lifecycle(participation_id=participation_id, target_lifecycle=values.get("target_lifecycle", ""), actor=request.user, request=request, justification=values.get("justification", ""))
+            else:
+                return Response({"detail": "Unsupported participation action."}, status=404)
+        except DjangoPermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=403)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        item = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation_id)
+        return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
+
+
+class StaffPersonEventParticipationView(EventsBaseView, APIView):
+    def get(self, request, person_id):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
+            return Response({"detail": "You do not have the required capability."}, status=403)
+        get_object_or_404(Person, pk=person_id)
+        rows = EventParticipation.objects.select_related("event", "person").prefetch_related("tickets").filter(person_id=person_id).order_by("-event__start_at", "-pk")
+        return Response({"results": [_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)) for item in rows]})
+

@@ -1316,3 +1316,31 @@ current ticket and effective validity under database locks, commits, then calls
 Brevo without locks. Delivery is disabled by default; obsolete, invalid,
 rate-limited or unconfigured jobs are cancelled without reversing the business
 mutation. Provider uncertainty retains the existing delivery-uncertain state.
+
+## Phase 3E staff CRM integration
+
+Staff CRM participation endpoints are capability-gated and call the shared
+registration services. Event participant responses distinguish `total_going`
+from `occupied_capacity` and `remaining_capacity`; attendee projections are
+paginated and expose only Person contact fields permitted to the Events staff
+workflow. Ticket projections contain only an opaque public reference, current
+state, effective-validity result and privacy-safe timestamps. Credential
+digests, ciphertext, nonces, key versions and raw QR credentials are never
+returned by these endpoints.
+
+The staff routes are additive: Event registration configuration is available
+under `/api/v1/events/<event-id>/registration/`, Event-centric participants
+under `/api/v1/events/<event-id>/participants/`, participation commands under
+`/api/v1/participations/<participation-id>/<action>/`, and Person-centric
+history under `/api/v1/people/<person-id>/event-participations/`. Mutations
+remain disabled in production through the existing native-registration and
+notification feature flags. CRM viewers receive read-only projections; ticket
+replacement and lifecycle overrides require their dedicated capabilities and
+justification through the authoritative service layer.
+Registration restriction overrides use a separate POST action and are limited
+to opening, closing, cancellation deadline and pause. They require
+`EVENTS_PARTICIPATION_OVERRIDE`, explicit confirmation and bounded
+justification; eligibility, capacity, event cancellation/start, identity,
+duplicate-registration and permanently invalidated-credential decisions cannot
+be overridden. Eligibility remains independent from Event visibility, and
+policy changes preserve existing confirmed participation.

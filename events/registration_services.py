@@ -217,6 +217,41 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
     return config
 
 
+@transaction.atomic
+def override_registration_config(*, event_id, actor, expected_revision=None, justification, request=None, **changes):
+    """Apply only explicitly approved lifecycle restriction overrides."""
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
+    justification = _require_justification(justification)
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    if config is None:
+        raise ValidationError({"configuration": "Registration settings are not configured for this Event."})
+    if expected_revision is not None and int(expected_revision) != config.revision:
+        raise ValidationError({"revision": "The registration configuration changed; refresh and retry."})
+    allowed = {"registration_open_at", "registration_close_at", "cancellation_deadline", "is_paused"}
+    unknown = set(changes).difference(allowed)
+    if unknown:
+        raise ValidationError({"configuration": "Only opening, closing, cancellation deadline and pause restrictions may be overridden."})
+    if not changes:
+        raise ValidationError({"configuration": "Select a registration restriction to override."})
+    for key, value in changes.items():
+        setattr(config, key, value)
+    config.full_clean()
+    config.revision += 1
+    config.save()
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+        actor_user=actor,
+        entity_type="EventRegistrationConfig",
+        entity_id=config.pk,
+        metadata={"operation": "REGISTRATION_CONFIG_OVERRIDE", "changed_fields": sorted(changes), "justification_provided": True},
+        subject_person=None,
+        request_id=(request.headers.get("X-Request-ID") if request else None),
+        ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+    )
+    return config
+
+
 def _ensure_native_activation():
     if not getattr(settings, "EVENTS_NATIVE_REGISTRATION_ENABLED", False):
         raise ValidationError({"registration": NATIVE_REGISTRATION_DISABLED})
