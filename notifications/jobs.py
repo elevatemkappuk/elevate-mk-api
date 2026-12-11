@@ -167,6 +167,15 @@ def _prepare_send(job_id):
         return _prepare_staff_email_change_security_send(job)
     if job.job_type == TransactionalEmailJob.JobType.ADMIN_PASSWORD_RESET:
         return _prepare_administrative_password_reset_send(job)
+    if job.job_type in {
+        TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+        TransactionalEmailJob.JobType.EVENT_TICKET,
+    }:
+        # Phase 3B reserves the resource shape only. Never route an inactive
+        # Event job through the legacy invitation preparation path.
+        job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+        _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        return None
     invitation_id = job.invitation_id
     invitation = CommunityAccountInvitation.objects.select_for_update().get(pk=invitation_id)
     job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)

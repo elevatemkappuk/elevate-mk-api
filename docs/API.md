@@ -1184,7 +1184,7 @@ Successful response:
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 33 capability codes; the CRM disclosure allowlist contains 32 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The independent Event category/tag management capabilities are included in the API allowlist; CRM clients must add them to their strict disclosure registries before an API deployment can return those grants to them.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 40 capability codes; the CRM disclosure allowlist contains 39 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. Events participation and ticket capability codes are included in the additive Phase 3B allowlist; runtime endpoint enforcement remains deferred.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.

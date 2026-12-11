@@ -70,7 +70,7 @@ class EffectiveAccessEndpointTests(TestCase):
         self.assertEqual(set(response.data), {"capability_codes", "policy_version"})
         self.assertEqual(
             response.data["capability_codes"],
-            sorted({CapabilityDefinition.PERSON_CONTACT_READ, CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_CREATE, CapabilityDefinition.EVENTS_EDIT, CapabilityDefinition.EVENTS_SERIES_MANAGE, CapabilityDefinition.EVENTS_MEDIA_MANAGE, CapabilityDefinition.EVENTS_VENUE_MANAGE, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, CapabilityDefinition.EVENTS_VENUE_CONTACT_READ, CapabilityDefinition.EVENTS_VENUE_CONTACT_MANAGE, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ}),
+            sorted({CapabilityDefinition.PERSON_CONTACT_READ, CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_CREATE, CapabilityDefinition.EVENTS_EDIT, CapabilityDefinition.EVENTS_SERIES_MANAGE, CapabilityDefinition.EVENTS_MEDIA_MANAGE, CapabilityDefinition.EVENTS_VENUE_MANAGE, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, CapabilityDefinition.EVENTS_VENUE_CONTACT_READ, CapabilityDefinition.EVENTS_VENUE_CONTACT_MANAGE, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ, CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE, CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ, CapabilityDefinition.EVENTS_PARTICIPATION_READ, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, CapabilityDefinition.EVENTS_TICKET_RESEND}),
         )
         self.assertEqual(
             response.data["policy_version"],
@@ -100,6 +100,9 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
                 CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+                CapabilityDefinition.EVENTS_TICKET_RESEND,
                 CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH,
                 CapabilityDefinition.EVENTS_VENUE_ARCHIVE,
                 CapabilityDefinition.EVENTS_VENUE_RESTORE,
@@ -169,6 +172,9 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
                 CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+                CapabilityDefinition.EVENTS_TICKET_RESEND,
                 CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH,
                 CapabilityDefinition.EVENTS_VENUE_ARCHIVE,
                 CapabilityDefinition.EVENTS_VENUE_RESTORE,

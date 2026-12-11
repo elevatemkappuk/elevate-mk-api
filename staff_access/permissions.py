@@ -51,6 +51,17 @@ CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST = frozenset({
     CapabilityDefinition.EVENTS_DELETE,
     CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE,
     CapabilityDefinition.EVENTS_LAYOUT_CATALOGUE_MANAGE,
+    CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+    CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+    CapabilityDefinition.EVENTS_TICKET_RESEND,
+    CapabilityDefinition.EVENTS_TICKET_REPLACE,
+    CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
+})
+CRM_VIEWER_MUTATION_CAPABILITIES = frozenset({
+    CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+    CapabilityDefinition.EVENTS_TICKET_RESEND,
+    CapabilityDefinition.EVENTS_TICKET_REPLACE,
+    CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
 })
 CRM_OPERATIONAL_ROLE_CODES = tuple(code for code, _name in StaffRole.CANONICAL_ROLES)
 GOVERNANCE_DENIAL_ACTION = AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED
@@ -186,6 +197,7 @@ def get_privacy_capability_projection(user, *, role_codes=None, suspend_active_g
             is_enabled=True,
         ).values_list("capability__code", flat=True)
     )
+    viewer_only = requested_role_codes == {StaffRole.CRM_VIEWER}
     assignments = {}
     for assignment in StaffCapabilityAssignment.objects.filter(
             user=user,
@@ -217,7 +229,12 @@ def get_privacy_capability_projection(user, *, role_codes=None, suspend_active_g
         else:
             if capability.code in defaults:
                 sources.append("ROLE_DEFAULT")
-            if assignment is not None and assignment.state == StaffCapabilityAssignment.State.ACTIVE and not simulated_suspended:
+            if (
+                assignment is not None
+                and assignment.state == StaffCapabilityAssignment.State.ACTIVE
+                and not simulated_suspended
+                and not (viewer_only and capability.code in CRM_VIEWER_MUTATION_CAPABILITIES)
+            ):
                 sources.append("INDIVIDUAL_GRANT")
             effective = bool(sources)
             if not effective and assignment is not None:

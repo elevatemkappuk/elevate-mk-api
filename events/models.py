@@ -214,10 +214,24 @@ class EventParticipation(models.Model):
         ATTENDED = "ATTENDED", "Attended"
         CANCELLED = "CANCELLED", "Cancelled"
 
+    class RegistrationLifecycle(models.TextChoices):
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        PENDING_RECONFIRMATION = "PENDING_RECONFIRMATION", "Pending reconfirmation"
+        EXPIRED = "EXPIRED", "Expired"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    class RegistrationMethod(models.TextChoices):
+        NATIVE = "NATIVE", "Native"
+        EXTERNAL = "EXTERNAL", "External"
+        STAFF = "STAFF", "Staff"
+
     event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="participations")
     person = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="event_participations")
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.REGISTERED)
     ticket_quantity = models.PositiveIntegerField(null=True, blank=True)
+    registration_lifecycle = models.CharField(max_length=32, choices=RegistrationLifecycle.choices, null=True, blank=True)
+    registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, null=True, blank=True)
+    registration_lifecycle_changed_at = models.DateTimeField(null=True, blank=True)
     registered_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -235,6 +249,83 @@ class EventParticipation(models.Model):
 
     def __str__(self):
         return f"{self.person} at {self.event}"
+
+
+class EventRegistrationConfig(models.Model):
+    """Registration policy for one concrete Event occurrence.
+
+    This foundation model is intentionally passive in Phase 3B. Registration
+    services and native activation are introduced in later phases.
+    """
+
+    class RegistrationMethod(models.TextChoices):
+        NATIVE = "NATIVE", "Native"
+        EXTERNAL = "EXTERNAL", "External"
+        NONE = "NONE", "None"
+
+    event = models.OneToOneField(Event, on_delete=models.PROTECT, related_name="registration_config")
+    registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, default=RegistrationMethod.NONE)
+    eligibility_policy = models.JSONField(default=dict, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    registration_open_at = models.DateTimeField(null=True, blank=True)
+    registration_close_at = models.DateTimeField(null=True, blank=True)
+    cancellation_deadline = models.DateTimeField(null=True, blank=True)
+    is_paused = models.BooleanField(default=False)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    first_registration_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(capacity__isnull=True) | Q(capacity__gt=0), name="event_registration_config_capacity_positive"),
+            models.CheckConstraint(condition=Q(registration_close_at__isnull=True) | Q(registration_open_at__isnull=True) | Q(registration_close_at__gte=models.F("registration_open_at")), name="event_registration_config_window_ordered"),
+            models.CheckConstraint(condition=Q(revision__gte=1), name="event_registration_config_revision_positive"),
+        ]
+        indexes = [
+            models.Index(fields=["registration_method", "is_paused"], name="event_reg_config_method_idx"),
+            models.Index(fields=["registration_close_at"], name="event_reg_config_close_idx"),
+        ]
+
+
+class Ticket(models.Model):
+    """Immutable ticket history row with one current row per participation.
+
+    Credential material is reserved for Phase 3D. Validity is derived from
+    authoritative identity, event, participation and ticket state; no
+    TicketSuspension table is used.
+    """
+
+    class Status(models.TextChoices):
+        ISSUED = "ISSUED", "Issued"
+        REPLACED = "REPLACED", "Replaced"
+        REVOKED = "REVOKED", "Revoked"
+
+    participation = models.ForeignKey(EventParticipation, on_delete=models.PROTECT, related_name="tickets")
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ISSUED)
+    is_current = models.BooleanField(default=True)
+    credential_digest = models.CharField(max_length=64, null=True, blank=True, editable=False)
+    credential_ciphertext = models.BinaryField(null=True, blank=True, editable=False)
+    credential_nonce = models.BinaryField(max_length=12, null=True, blank=True, editable=False)
+    credential_key_version = models.CharField(max_length=64, null=True, blank=True, editable=False)
+    replaced_at = models.DateTimeField(null=True, blank=True, editable=False)
+    revoked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["participation_id", "-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["participation"], condition=Q(is_current=True), name="ticket_one_current_per_participation"),
+            models.UniqueConstraint(fields=["credential_digest"], condition=Q(credential_digest__isnull=False), name="ticket_credential_digest_unique"),
+            models.CheckConstraint(condition=Q(credential_digest__isnull=True, credential_ciphertext__isnull=True, credential_nonce__isnull=True, credential_key_version__isnull=True) | Q(credential_digest__isnull=False, credential_ciphertext__isnull=False, credential_nonce__isnull=False, credential_key_version__isnull=False), name="ticket_credential_material_complete"),
+            models.CheckConstraint(condition=Q(is_current=True, status="ISSUED") | Q(is_current=False), name="ticket_current_issued_shape"),
+        ]
+        indexes = [
+            models.Index(fields=["participation", "is_current"], name="ticket_part_current_idx"),
+            models.Index(fields=["status", "created_at"], name="ticket_status_created_idx"),
+        ]
 
 
 class ExternalEventReference(models.Model):

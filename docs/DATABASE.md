@@ -126,6 +126,8 @@ The current Elevate-owned models are:
 - `data_imports.ImportRecord`
 - `events.Event`
 - `events.EventParticipation`
+- `events.EventRegistrationConfig`
+- `events.Ticket`
 - `events.ExternalEventReference`
 - `events.EventCategory`
 - `events.EventTag`
@@ -138,6 +140,30 @@ The current Elevate-owned models are:
 - `community.JoinSubmissionReceipt`
 - `community.CommunityAccountInvitation`
 - `community.CommunityProfile`
+
+## Phase 3B Event registration and ticket foundation
+
+Migration `events.0021_registration_ticket_foundation` is additive and
+backward-compatible. `EventRegistrationConfig` is one-to-one with a concrete
+Event and stores registration method, policy JSON, capacity, timing, pause and
+revision metadata. `EventParticipation` retains its historical status and
+`ticket_quantity` fields and gains nullable lifecycle/method foundation fields;
+existing rows are not converted. `Ticket` is append-only history with a
+database partial unique constraint allowing at most one `is_current` row per
+participation, including dynamically suspended tickets. Credential storage
+columns are reserved for Phase 3D and do not imply that credentials are yet
+generated or retrievable.
+
+Migration `notifications.0007_event_resource_jobs` extends the durable email
+job resource shape to participation and ticket rows, adds resource versioning
+and deduplication, and preserves exactly-one-resource integrity. No worker or
+registration service is activated in Phase 3B. Migration application and
+automated tests remain deferred to final hardening.
+
+The schema does not store suspension reasons in a separate ticket table.
+“Suspended ticket” is a derived validity result from authoritative identity,
+Event, participation and ticket state; `Ticket` remains history plus
+current-row integrity only.
 
 ## Administrator approval persistence
 
@@ -165,8 +191,8 @@ not change existing API endpoint authorization.
 
 ### Capability tables
 
-- `CapabilityDefinition` stores the 29 current source capability identifiers and
-  their descriptions. The ordinary CRM disclosure projection contains 28 codes;
+- `CapabilityDefinition` stores the 40 current source capability identifiers and
+  their descriptions. The ordinary CRM disclosure projection contains 39 codes;
   `PERSON_RESTRICTED_ACCESS` is intentionally excluded as an exceptional backend gate.
   The original six-capability capability-foundation catalogue remains represented by
   its historical baseline event, while later capability additions are separately audited.

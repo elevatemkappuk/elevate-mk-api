@@ -361,8 +361,8 @@ The historical capability-and-audit foundation contains those six baseline capab
 definitions introduced by `staff_access.0013_events_capabilities`,
 `staff_access.0014_events_venue_location_capabilities`, and
 `staff_access.0016_event_taxonomy_capabilities`. The current source therefore defines
-33 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
-32 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+40 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+39 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
 disclosed through `GET /api/v1/staff/access/me/`.
 
 Migration `staff_access.0008_legal_hold_admin` advances the
@@ -399,8 +399,8 @@ role-based permission class; capability endpoint enforcement remains deferred.
 
 ### Current catalogue status
 
-**Implemented in source:** the 33 current `CapabilityDefinition` codes and the
-32-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
+**Implemented in source:** the 40 current `CapabilityDefinition` codes and the
+39-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
 `EVENTS_TAG_MANAGE` are independent Event taxonomy management capabilities;
 `EVENTS_TAXONOMY_MANAGE` remains a compatibility grant. `EVENTS_FACILITY_CATALOGUE_MANAGE`
 and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
@@ -963,3 +963,19 @@ provenance or storage-key data.
 Historical descriptions and websites are current public-safe Sponsor fields by
 approved contract; historical display names, branding and ordering remain
 snapshot-derived and are never reconstructed from current Sponsor data.
+
+## Phase 3B participation and ticket capabilities
+
+Migration `staff_access.0019_event_participation_capabilities` registers the
+additive capabilities `EVENTS_PARTICIPATION_READ`,
+`EVENTS_PARTICIPATION_MANAGE`, `EVENTS_TICKET_RESEND`,
+`EVENTS_TICKET_REPLACE` and `EVENTS_PARTICIPATION_OVERRIDE`. CRM Viewer
+defaults to read-only participation access and receives none of the mutation,
+replacement or override capabilities. Manager defaults include participation
+read/manage and ticket resend; replacement and override remain separately
+grantable through existing governed capability assignment and audit workflows.
+CRM Admin receives all five defaults. No endpoint is introduced or activated
+in Phase 3B, so backend enforcement and runtime revocation remain unverified.
+The evaluator also fails closed for individual participation/ticket mutation
+grants when the active CRM role is Viewer-only; a Viewer cannot be elevated by
+an explicit grant. Manager/Admin governed grants remain evaluated normally.

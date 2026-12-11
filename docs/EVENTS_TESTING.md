@@ -700,3 +700,15 @@ The follow-up also records that MP4 validation remains framing/signature based
 rather than full container, codec or malware analysis. The review provided
 findings, not specialist approval or acceptance. Operational databases were
 not modified.
+
+## Phase 3B schema foundation
+
+Phase 3B adds model and constraint coverage for `EventRegistrationConfig`,
+additive `EventParticipation` lifecycle fields, `Ticket` current-row
+uniqueness and credential-material completeness, notification resource fields,
+and the CRM capability matrix. These tests are added but **not executed**.
+Migration application, PostgreSQL constraint execution, notification-worker
+version/deduplication behavior, runtime endpoint authorization, and the exact
+stakeholder 124-criterion traceability are **Unverified** and deferred to the
+approved later hardening gates. No historical participation conversion or
+ticket generation is tested or performed.

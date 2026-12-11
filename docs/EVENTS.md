@@ -1232,3 +1232,26 @@ and response bodies omit those internal identifiers. Related content is
 independently audience-authorized. Online information fails closed. Media is
 metadata-only. The internal promotional projection is not routable and
 anonymous promotional access remains disabled pending Phase 2.5.
+
+## Phase 3B schema and capability foundation
+
+**Implemented schema foundation; registration, ticket issuance and runtime
+authorization remain unverified and inactive.** Migration
+`events.0021_registration_ticket_foundation` adds the one-to-one
+`EventRegistrationConfig` for each concrete Event occurrence, additive nullable
+registration lifecycle/method fields on `EventParticipation`, and immutable
+history rows in `Ticket`. Existing `REGISTERED`, `ATTENDED`, `CANCELLED` and
+`ticket_quantity` semantics are unchanged; no historical conversion or ticket
+generation is performed.
+
+`Ticket` enforces at most one current row per participation, including a
+currently suspended ticket. Credential digest, ciphertext, nonce and key
+version columns are reserved but remain empty until the approved Phase 3D
+cryptography implementation. Validity is planned to remain dynamically
+derived and uses no TicketSuspension table.
+
+`notifications.0007_event_resource_jobs` adds participation/ticket resource
+foreign keys, a resource version and unique deduplication key, while retaining
+the existing exactly-one-resource integrity constraint. Event notification
+workers are not activated by this phase; the existing worker fails closed and
+cancels any reserved Event job rather than routing it through a legacy template.

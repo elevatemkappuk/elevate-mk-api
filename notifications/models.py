@@ -13,6 +13,8 @@ class TransactionalEmailJob(models.Model):
         STAFF_EMAIL_CHANGE = "STAFF_EMAIL_CHANGE", "Staff email change verification"
         ADMIN_PASSWORD_RESET = "ADMIN_PASSWORD_RESET", "Administrative password reset"
         STAFF_EMAIL_CHANGE_SECURITY = "STAFF_EMAIL_CHANGE_SECURITY", "Staff email change security notification"
+        EVENT_PARTICIPATION = "EVENT_PARTICIPATION", "Event participation notification"
+        EVENT_TICKET = "EVENT_TICKET", "Event ticket notification"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -57,6 +59,22 @@ class TransactionalEmailJob(models.Model):
         blank=True,
         related_name="password_reset_email_jobs",
     )
+    participation = models.ForeignKey(
+        "events.EventParticipation",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="transactional_email_jobs",
+    )
+    ticket = models.ForeignKey(
+        "events.Ticket",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="transactional_email_jobs",
+    )
+    resource_version = models.PositiveBigIntegerField(null=True, blank=True)
+    deduplication_key = models.CharField(max_length=255, null=True, blank=True, unique=True)
     template_id = models.CharField(max_length=100)
     recipient_email = models.EmailField()
     recipient_name = models.CharField(max_length=255, blank=True)
@@ -86,11 +104,13 @@ class TransactionalEmailJob(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    models.Q(invitation__isnull=False, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True)
-                    | models.Q(invitation__isnull=True, email_change_request__isnull=False, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True)
-                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=False, staff_email_change_request__isnull=True, password_reset_user__isnull=True)
-                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=False, password_reset_user__isnull=True)
-                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=False)
+                    models.Q(invitation__isnull=False, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=False, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=False, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=False, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=False, participation__isnull=True, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=False, ticket__isnull=True)
+                    | models.Q(invitation__isnull=True, email_change_request__isnull=True, staff_invitation__isnull=True, staff_email_change_request__isnull=True, password_reset_user__isnull=True, participation__isnull=True, ticket__isnull=False)
                 ),
                 name="transactional_email_job_single_resource",
             ),
