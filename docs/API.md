@@ -2072,7 +2072,7 @@ Only CRM-visible `BUSINESS` Persons are created or mutated. `record_type`, ident
 
 ### Endpoint: `POST /api/v1/people/`
 
-Creates an active `BUSINESS` Contact with no Membership. Required fields are `first_name` and `last_name`; optional Person-owned fields are `primary_email`, `mobile`, `location`, `age_range`, and `gender`. `age_range` accepts `UNDER_25`, `25_29`, `30_34`, `35_39`, `40_45`, or `OVER_45`; `gender` accepts `MALE`, `FEMALE`, `NON_BINARY`, `TRANSGENDER`, or `OTHER`. The response is `201 Created` with the standard Person representation.
+Creates an active `BUSINESS` Contact with no Membership. Required fields are `first_name`, `last_name`, and a valid `primary_email`; optional Person-owned fields are `mobile`, `location`, `age_range`, and `gender`. Email validation uses the existing CRM identity and duplicate-detection path. `age_range` accepts `UNDER_25`, `25_29`, `30_34`, `35_39`, `40_45`, or `OVER_45`; `gender` accepts `MALE`, `FEMALE`, `NON_BINARY`, `TRANSGENDER`, or `OTHER`. The response is `201 Created` with the standard Person representation.
 
 Before persistence, the API checks existing `BUSINESS` records, including archived records, for an exact normalized email (trimmed, lowercase) and a conservatively normalized mobile (trimmed with spaces, hyphens, and parentheses removed). Name alone never blocks creation. A collision returns `409 Conflict` with safe candidate summaries:
 
