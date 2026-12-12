@@ -13,6 +13,7 @@ from events.registration_services import (
     cancel_registration, evaluate_ticket_validity, override_registration_lifecycle,
     register_staff_participation, replace_ticket, request_reconfirmation,
     resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
+    effective_registration_lifecycle,
     override_registration_config,
 )
 from events.staff_registration_serializers import (
@@ -62,6 +63,7 @@ def _ticket_payload(ticket):
     validity = evaluate_ticket_validity(ticket=ticket)
     return {
         "public_id": str(ticket.public_id), "status": ticket.status,
+        "effective_status": "REVOKED" if not validity["valid"] and "RECONFIRMATION_EXPIRED" in validity["reasons"] else ticket.status,
         "is_current": ticket.is_current, "effective_valid": validity["valid"],
         "invalidity_reasons": list(validity["reasons"]),
         "created_at": ticket.created_at, "replaced_at": ticket.replaced_at,
@@ -77,7 +79,7 @@ def _participation_payload(participation, *, include_contact=False):
         "id": participation.pk, "event_id": participation.event_id,
         "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at, "status": participation.event.status},
         "person": {"id": person.pk, "first_name": person.first_name, "last_name": person.last_name, "primary_email": person.primary_email if include_contact else None},
-        "status": participation.status, "registration_lifecycle": participation.registration_lifecycle,
+        "status": participation.status, "registration_lifecycle": effective_registration_lifecycle(participation=participation),
         "registration_method": participation.registration_method,
         "registration_version": participation.registration_version,
         "reconfirmation_version": participation.reconfirmation_version,
@@ -170,10 +172,21 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         if query:
             queryset = queryset.filter(Q(person__first_name__icontains=query) | Q(person__last_name__icontains=query) | Q(person__primary_email__icontains=query))
         if lifecycle:
+            now = timezone.now()
             if lifecycle == "HISTORICAL":
                 queryset = queryset.filter(registration_lifecycle__isnull=True)
             elif lifecycle not in {value for value, _label in EventParticipation.RegistrationLifecycle.choices}:
                 return Response({"detail": "Unsupported registration status filter."}, status=status.HTTP_400_BAD_REQUEST)
+            elif lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+                queryset = queryset.filter(
+                    registration_lifecycle=lifecycle,
+                    reconfirmation_deadline__gt=now,
+                )
+            elif lifecycle == EventParticipation.RegistrationLifecycle.EXPIRED:
+                queryset = queryset.filter(
+                    Q(registration_lifecycle=EventParticipation.RegistrationLifecycle.EXPIRED)
+                    | Q(registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION, reconfirmation_deadline__lte=now)
+                )
             else:
                 queryset = queryset.filter(registration_lifecycle=lifecycle)
         if registration_method:

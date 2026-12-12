@@ -68,3 +68,28 @@ class StaffParticipantFilterTests(TestCase):
         assert response.data["summary"]["occupied_capacity"] == 2
         assert response.data["summary"]["remaining_capacity"] == 0
         assert response.data["summary"]["pending_reconfirmations"] == 1
+
+    def test_passive_projection_shows_overdue_reconfirmation_without_mutating_get(self):
+        event = Event.objects.create(name="Expiry Projection Event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        EventRegistrationConfig.objects.create(event=event, registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE, capacity=2)
+        person = Person.objects.create(first_name="Overdue", last_name="Participant", primary_email="overdue@example.test")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            reconfirmation_deadline=timezone.now() - timedelta(minutes=1),
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        assert response.status_code == 200
+        assert response.data["results"][0]["registration_lifecycle"] == "EXPIRED"
+        assert response.data["results"][0]["ticket"]["effective_status"] == "REVOKED"
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        assert participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+        assert ticket.is_current is True
