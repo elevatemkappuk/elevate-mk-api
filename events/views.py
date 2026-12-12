@@ -475,6 +475,26 @@ def _safe_activity_values(values):
     }
 
 
+def _registration_override_title(metadata):
+    restrictions = metadata.get("overridden_restrictions")
+    if not isinstance(restrictions, list):
+        restriction = metadata.get("overridden_restriction")
+        restrictions = [restriction] if isinstance(restriction, str) else []
+    restrictions = [value for value in restrictions if isinstance(value, str)]
+    if len(restrictions) != 1:
+        return None
+    return {
+        "registration_open_at": "Registration opening date overridden",
+        "REGISTRATION_OPEN_AT": "Registration opening date overridden",
+        "registration_close_at": "Registration closing date overridden",
+        "REGISTRATION_CLOSE_AT": "Registration closing date overridden",
+        "is_paused": "Registration pause overridden",
+        "IS_PAUSED": "Registration pause overridden",
+        "cancellation_deadline": "Cancellation deadline overridden",
+        "CANCELLATION_DEADLINE": "Cancellation deadline overridden",
+    }.get(restrictions[0])
+
+
 def _activity_structured_fields(item, *, participant, can_view_override_reason):
     metadata = item.metadata if isinstance(item.metadata, dict) else {}
     category = _activity_category(item)
@@ -484,6 +504,8 @@ def _activity_structured_fields(item, *, participant, can_view_override_reason):
         previous_values.update({key: metadata[key] for key in ("previous_lifecycle", "previous_registration_status") if metadata.get(key) is not None})
         resulting_values.update({key: metadata[key] for key in ("new_lifecycle", "new_registration_status") if metadata.get(key) is not None})
     title = _ACTIVITY_TITLES.get(item.action, item.action.replace("_", " ").title())
+    if item.action == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE:
+        title = _registration_override_title(metadata) or title
     if item.entity_type == "EventRegistrationConfig" and metadata.get("operation", metadata.get("operation_type")) == "REGISTRATION_CONFIG_UPDATED":
         title = "Registration settings updated"
         category = "REGISTRATION_SETTINGS"
@@ -501,7 +523,11 @@ def _activity_structured_fields(item, *, participant, can_view_override_reason):
         "summary": title,
         "previous_values": previous_values or None,
         "resulting_values": resulting_values or None,
-        "overridden_restriction": metadata.get("overridden_restriction") if isinstance(metadata.get("overridden_restriction"), str) else None,
+        "overridden_restriction": (
+            metadata.get("overridden_restriction")
+            if isinstance(metadata.get("overridden_restriction"), str)
+            else (metadata.get("overridden_restrictions")[0] if isinstance(metadata.get("overridden_restrictions"), list) and len(metadata.get("overridden_restrictions")) == 1 else None)
+        ),
         "effective_cancellation_deadline": metadata.get("effective_cancellation_deadline") if isinstance(metadata.get("effective_cancellation_deadline"), str) else None,
         "capacity_reservations_released": metadata.get("capacity_reservations_released") if isinstance(metadata.get("capacity_reservations_released"), int) else None,
         "ticket_public_id": metadata.get("ticket_public_id") if isinstance(metadata.get("ticket_public_id"), str) else None,

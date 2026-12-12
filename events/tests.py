@@ -1705,6 +1705,31 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(rows[second_person.pk], "Current value")
         self.assertIsNone(rows[third_person.pk])
 
+    def test_event_activity_uses_operation_specific_configuration_override_titles(self):
+        config = EventRegistrationConfig.objects.create(event=self.event, registration_method="NATIVE")
+        for restriction in ("REGISTRATION_OPEN_AT", "REGISTRATION_CLOSE_AT", "IS_PAUSED", "CANCELLATION_DEADLINE"):
+            AuditEvent.objects.create(
+                actor_user=self.manager,
+                action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+                entity_type="EventRegistrationConfig",
+                entity_id=str(config.pk),
+                metadata={"overridden_restrictions": [restriction]},
+            )
+
+        response = self._client(self.admin).get(
+            f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES"
+        )
+        titles = {row["operation_title"] for row in response.data["results"]}
+        self.assertEqual(
+            titles,
+            {
+                "Registration opening date overridden",
+                "Registration closing date overridden",
+                "Registration pause overridden",
+                "Cancellation deadline overridden",
+            },
+        )
+
     def test_event_activity_redacts_legacy_override_reason_for_restricted_staff_and_search(self):
         person = Person.objects.create(first_name="Restricted", last_name="Reason", record_type=Person.RecordType.COMMUNITY)
         participation = EventParticipation.objects.create(event=self.event, person=person)

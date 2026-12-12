@@ -330,6 +330,33 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertEqual(audit.metadata["effective_cancellation_deadline"], self.config.cancellation_deadline.isoformat())
         self.assertEqual(audit.metadata["justification"], "Approved temporary registration restriction.")
 
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_override_rejects_normalized_no_op_without_audit(self, _has_capability):
+        equivalent_opening = self.config.registration_open_at.astimezone(timezone.utc)
+        with self.assertRaisesMessage(ValidationError, "does not change"):
+            override_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                expected_revision=self.config.revision,
+                registration_open_at=equivalent_opening,
+                justification="No-op configuration check.",
+            )
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.revision, 1)
+        self.assertFalse(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE).exists())
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_override_rejects_punctuation_only_justification(self, _has_capability):
+        with self.assertRaisesMessage(ValidationError, "at least one letter or number"):
+            override_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                expected_revision=self.config.revision,
+                is_paused=True,
+                justification=".",
+            )
+        self.assertFalse(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE).exists())
+
     @patch("events.registration_services.user_has_capability", return_value=False)
     def test_rejected_registration_override_writes_no_success_audit(self, _has_capability):
         with self.assertRaises(PermissionDenied):

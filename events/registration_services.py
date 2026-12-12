@@ -5,7 +5,7 @@ notification delivery or historical conversion is activated by Phase 3D.1.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 from uuid import uuid4
 
 from django.conf import settings
@@ -77,8 +77,18 @@ def _require_justification(justification):
     value = (justification or "").strip()
     if not value:
         raise ValidationError({"justification": "A justification is required."})
+    if not any(character.isalnum() for character in value):
+        raise ValidationError({"justification": "A justification must include at least one letter or number."})
     if len(value) > 4000:
         raise ValidationError({"justification": "The justification must be 4,000 characters or fewer."})
+    return value
+
+
+def _normalized_override_value(value):
+    if isinstance(value, datetime):
+        if timezone.is_naive(value):
+            value = timezone.make_aware(value)
+        return value.astimezone(datetime_timezone.utc)
     return value
 
 
@@ -371,6 +381,13 @@ def override_registration_config(*, event_id, actor, expected_revision=None, jus
         raise ValidationError({"configuration": "Only opening, closing, cancellation deadline and pause restrictions may be overridden."})
     if not changes:
         raise ValidationError({"configuration": "Select a registration restriction to override."})
+    changes = {
+        key: value
+        for key, value in changes.items()
+        if _normalized_override_value(getattr(config, key)) != _normalized_override_value(value)
+    }
+    if not changes:
+        raise ValidationError({"configuration": "The override does not change the current registration settings."})
     previous_values = {key: _audit_value(getattr(config, key)) for key in changes}
     for key, value in changes.items():
         setattr(config, key, value)
