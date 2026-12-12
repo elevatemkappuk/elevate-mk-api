@@ -232,6 +232,26 @@ def effective_registration_lifecycle(*, participation, now=None):
     return participation.registration_lifecycle
 
 
+def staff_registration_eligibility(*, participation, now=None):
+    """Project whether Add Participant may create a new staff registration."""
+    if participation is None:
+        return {"allowed": True, "lifecycle": None, "message": None}
+    lifecycle = effective_registration_lifecycle(participation=participation, now=now)
+    if lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
+        return {
+            "allowed": False,
+            "lifecycle": lifecycle,
+            "message": "Already registered. This person already has a confirmed registration for this Event.",
+        }
+    if lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+        return {
+            "allowed": False,
+            "lifecycle": lifecycle,
+            "message": "This person has a pending reconfirmation. Use the existing reconfirmation workflow.",
+        }
+    return {"allowed": True, "lifecycle": lifecycle, "message": None}
+
+
 def staff_reconfirmation_action_eligibility(*, participation, now=None):
     """Project whether staff may reconfirm this Contact without exposing identity state."""
     now = now or timezone.now()
@@ -341,6 +361,15 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
     unknown = set(changes).difference(allowed)
     if unknown:
         raise ValidationError({"configuration": f"Unsupported configuration field(s): {', '.join(sorted(unknown))}."})
+    requested_capacity = changes.get("capacity", config.capacity)
+    if requested_capacity is not None:
+        occupied_capacity = registration_metrics(event_id=event.pk)
+        occupied_capacity = occupied_capacity["occupied_capacity"]
+        if requested_capacity < occupied_capacity:
+            place_label = "place" if occupied_capacity == 1 else "places"
+            raise ValidationError({
+                "capacity": f"Capacity cannot be lower than the {occupied_capacity} currently occupied {place_label}."
+            })
     if not created and any(value != getattr(config, key) for key, value in changes.items()):
         if EventParticipation.objects.filter(event_id=event.pk).exists() and "registration_method" in changes and changes["registration_method"] != config.registration_method:
             raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
@@ -554,9 +583,9 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
             EventParticipation.RegistrationLifecycle.CONFIRMED,
             EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
         }:
-            if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED and current_ticket is not None:
-                return participation, current_ticket
-            raise ValidationError({"registration": "Reconfirmation is required before rejoining."})
+            if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
+                raise ValidationError({"registration": "This person is already registered for this Event."})
+            raise ValidationError({"registration": "This person has a pending reconfirmation. Use the existing reconfirmation workflow."})
         _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
         if participation is None:
             participation = EventParticipation.objects.create(
@@ -607,16 +636,15 @@ def register_staff_participation(*, event_id, person_id, actor, justification, c
     current_ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first() if participation else None
     if participation and _materialize_expiry_locked(participation=participation, ticket=current_ticket, actor=actor, request=request, now=now):
         current_ticket = None
-    if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.STAFF:
-        raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
     if participation is not None and participation.registration_lifecycle in {
         EventParticipation.RegistrationLifecycle.CONFIRMED,
         EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
     }:
-        current_ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
-        if current_ticket is not None:
-            return participation, current_ticket
-        raise ValidationError({"registration": "This registration has no replaceable current ticket."})
+        if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
+            raise ValidationError({"registration": "This person is already registered for this Event."})
+        raise ValidationError({"registration": "This person has a pending reconfirmation. Use the existing reconfirmation workflow."})
+    if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.STAFF:
+        raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
     _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
     if participation is None:
         participation = EventParticipation.objects.create(

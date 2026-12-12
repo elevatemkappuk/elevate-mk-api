@@ -92,9 +92,31 @@ class Phase3CLifecycleServiceTests(TestCase):
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_capacity_is_derived_and_duplicate_requests_do_not_overbook(self):
-        register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        registered_at = participation.registered_at
+        ticket_count = Ticket.objects.filter(participation=participation).count()
         self.assertEqual(EventParticipation.objects.filter(registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED).count(), 1)
-        self.assertEqual(register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)[0].pk, self.user.person.event_participations.get(event=self.event).pk)
+        with self.assertRaisesMessage(ValidationError, "This person is already registered for this Event."):
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertEqual(Ticket.objects.filter(participation=participation).count(), ticket_count)
+        self.assertTrue(ticket.is_current)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_pending_reconfirmation_cannot_be_registered_again(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        participation.refresh_from_db()
+        deadline = participation.reconfirmation_deadline
+        with self.assertRaisesMessage(ValidationError, "This person has a pending reconfirmation. Use the existing reconfirmation workflow."):
+            register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(participation.reconfirmation_deadline, deadline)
+        self.assertTrue(ticket.is_current)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_full_capacity_returns_user_facing_fully_booked_message(self):
@@ -251,6 +273,47 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertEqual(participation.reconfirmation_deadline, original_deadline)
         self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
         self.assertTrue(ticket.is_current)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_rejects_capacity_below_confirmed_and_pending_occupancy(self, _has_capability):
+        self.config.capacity = 2
+        self.config.save(update_fields=["capacity"])
+        confirmed, _ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=confirmed.pk, actor=self.user)
+
+        other_person = Person.objects.create(first_name="Second", last_name="Participant", primary_email="second@example.com")
+        other_user = User.objects.create_user(email="second@example.com", password="password", person=other_person)
+        Membership.objects.create(person=other_person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        register_native(event_id=self.event.pk, user_id=other_user.pk, credential_issuer=self.issuer)
+
+        with self.assertRaisesMessage(ValidationError, "Capacity cannot be lower than the 2 currently occupied places."):
+            update_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                expected_revision=self.config.revision,
+                capacity=1,
+            )
+
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.capacity, 2)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_allows_capacity_equal_to_occupied_capacity(self, _has_capability):
+        participation, _ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        self.config.capacity = 2
+        self.config.save(update_fields=["capacity"])
+
+        updated = update_registration_config(
+            event_id=self.event.pk,
+            actor=self.user,
+            expected_revision=self.config.revision,
+            capacity=1,
+        )
+
+        self.assertEqual(updated.capacity, 1)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_cancellation_permanently_invalidates_current_ticket(self):

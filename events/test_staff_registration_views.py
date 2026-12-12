@@ -7,7 +7,7 @@ from rest_framework.test import APIRequestFactory
 
 from events.credentials import CredentialInfrastructureUnavailable
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
-from events.staff_registration_views import StaffEventParticipantsView
+from events.staff_registration_views import StaffEventParticipantsView, StaffRegistrationPersonSearchView
 from accounts.models import User
 from people.models import Person
 
@@ -35,6 +35,25 @@ def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavail
 
 
 class StaffParticipantFilterTests(TestCase):
+    def test_registration_people_projection_blocks_confirmed_person(self):
+        event = Event.objects.create(name="Duplicate projection event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Already", last_name="Registered", primary_email="already@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/registration/people/?q=Already")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffRegistrationPersonSearchView().get(request, event.pk)
+        assert response.data["results"][0]["registration_eligibility"] == {
+            "allowed": False,
+            "lifecycle": "CONFIRMED",
+            "message": "Already registered. This person already has a confirmed registration for this Event.",
+        }
+
     def test_staff_reconfirmation_action_eligibility_excludes_community_enabled_participants(self):
         event = Event.objects.create(name="Community reconfirmation event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
         person = Person.objects.create(first_name="Community", last_name="Participant", primary_email="community@example.test")

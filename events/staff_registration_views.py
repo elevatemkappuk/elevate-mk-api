@@ -15,6 +15,7 @@ from events.registration_services import (
     register_staff_participation, replace_ticket, request_reconfirmation,
     resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
     effective_registration_lifecycle,
+    staff_registration_eligibility,
     staff_reconfirmation_action_eligibility,
     cancellation_action_eligibility,
     override_registration_config,
@@ -172,8 +173,19 @@ class StaffRegistrationPersonSearchView(EventsBaseView, APIView):
             )
         queryset = queryset.order_by("last_name", "first_name", "pk")
         paginator = self.Pagination()
-        page = paginator.paginate_queryset(queryset, request, view=self)
+        page = list(paginator.paginate_queryset(queryset, request, view=self))
+        participation_by_person = {
+            participation.person_id: participation
+            for participation in EventParticipation.objects.filter(
+                event_id=pk,
+                person_id__in=[person.pk for person in page],
+            )
+        }
         rows = PersonDirectoryListSerializer(page, many=True, context={"request": request}).data
+        for row, person in zip(rows, page):
+            row["registration_eligibility"] = staff_registration_eligibility(
+                participation=participation_by_person.get(person.pk),
+            )
         return paginator.get_paginated_response(rows)
 
 
