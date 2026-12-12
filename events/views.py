@@ -487,6 +487,13 @@ def _activity_structured_fields(item, *, participant, can_view_override_reason):
     if item.entity_type == "EventRegistrationConfig" and metadata.get("operation", metadata.get("operation_type")) == "REGISTRATION_CONFIG_UPDATED":
         title = "Registration settings updated"
         category = "REGISTRATION_SETTINGS"
+    override_justification = None
+    if item.action == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE and can_view_override_reason:
+        for key in ("justification", "override_justification", "reason"):
+            value = metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                override_justification = value
+                break
     return {
         "category": category,
         "operation_title": title,
@@ -498,7 +505,7 @@ def _activity_structured_fields(item, *, participant, can_view_override_reason):
         "effective_cancellation_deadline": metadata.get("effective_cancellation_deadline") if isinstance(metadata.get("effective_cancellation_deadline"), str) else None,
         "capacity_reservations_released": metadata.get("capacity_reservations_released") if isinstance(metadata.get("capacity_reservations_released"), int) else None,
         "ticket_public_id": metadata.get("ticket_public_id") if isinstance(metadata.get("ticket_public_id"), str) else None,
-        "override_justification": metadata.get("justification") if can_view_override_reason and isinstance(metadata.get("justification"), str) else None,
+        "override_justification": override_justification,
     }
 
 
