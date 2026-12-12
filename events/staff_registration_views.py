@@ -12,7 +12,7 @@ from events.credentials import CredentialInfrastructureUnavailable
 from events.registration_services import (
     cancel_registration, evaluate_ticket_validity, override_registration_lifecycle,
     register_staff_participation, replace_ticket, request_reconfirmation,
-    resend_ticket_notification, staff_reconfirm_contact, update_registration_config,
+    resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
     override_registration_config,
 )
 from events.staff_registration_serializers import (
@@ -75,13 +75,13 @@ def _participation_payload(participation, *, include_contact=False):
     current = next((ticket for ticket in tickets if ticket.is_current), None)
     return {
         "id": participation.pk, "event_id": participation.event_id,
-        "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at},
+        "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at, "status": participation.event.status},
         "person": {"id": person.pk, "first_name": person.first_name, "last_name": person.last_name, "primary_email": person.primary_email if include_contact else None},
         "status": participation.status, "registration_lifecycle": participation.registration_lifecycle,
         "registration_method": participation.registration_method,
         "registration_version": participation.registration_version,
         "reconfirmation_version": participation.reconfirmation_version,
-        "reconfirmation_deadline": participation.reconfirmation_deadline,
+        "reconfirmation_deadline": None if participation.event.status == Event.Status.CANCELLED else participation.reconfirmation_deadline,
         "registered_at": participation.registered_at, "ticket": _ticket_payload(current),
         "ticket_history": [_ticket_payload(ticket) for ticket in tickets],
     }
@@ -203,12 +203,10 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         page = paginator.paginate_queryset(queryset.order_by("person__last_name", "person__first_name", "pk"), request, view=self)
         include_contact = permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)
         rows = [_participation_payload(item, include_contact=include_contact) for item in page]
-        active = EventParticipation.RegistrationLifecycle
-        going = base_queryset.filter(registration_lifecycle__in=[active.CONFIRMED, active.PENDING_RECONFIRMATION]).count()
-        pending_reconfirmations = base_queryset.filter(registration_lifecycle=active.PENDING_RECONFIRMATION).count()
+        metrics = registration_metrics(event_id=event.pk)
         config = EventRegistrationConfig.objects.filter(event=event).first()
-        occupied = going
-        summary = {"total_going": going, "occupied_capacity": occupied, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None, "pending_reconfirmations": pending_reconfirmations}
+        occupied = metrics["occupied_capacity"]
+        summary = {**metrics, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None}
         response = paginator.get_paginated_response(rows)
         response.data["summary"] = summary
         return response

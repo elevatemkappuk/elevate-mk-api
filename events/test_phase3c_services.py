@@ -18,7 +18,9 @@ from events.registration_services import (
     update_registration_config,
     validate_contact_email,
 )
+from events.services import update_event
 from memberships.models import Membership
+from notifications.models import TransactionalEmailJob
 from people.models import Person
 
 
@@ -113,6 +115,24 @@ class Phase3CLifecycleServiceTests(TestCase):
         with self.assertRaises(ValidationError):
             request_reconfirmation(participation_id=participation.pk, expected_registration_version=1, actor=self.user)
         reconfirm_registration(participation_id=participation.pk, expected_reconfirmation_version=participation.reconfirmation_version, actor=self.user)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_significant_event_schedule_change_requests_reconfirmation_without_replacing_ticket(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        registered_at = participation.registered_at
+        revised_start = self.event.start_at + timedelta(hours=1)
+
+        update_event(event=self.event, actor=self.user, start_at=revised_start)
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertIsNotNone(participation.reconfirmation_deadline)
+        self.assertLessEqual(participation.reconfirmation_deadline, revised_start)
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, notification_kind="EVENT_CHANGED").exists())
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_configuration_method_locks_after_established_registration(self, _has_capability):

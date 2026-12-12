@@ -19,9 +19,10 @@ from PIL import Image
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Ticket, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, event_deletion_eligibility, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
+from events.registration_services import request_reconfirmation
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
 from django.contrib import admin as django_admin
@@ -33,6 +34,7 @@ from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIEL
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
 from sponsors.models import ArrangementScope, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
+from notifications.models import TransactionalEmailJob
 
 
 def valid_png_bytes():
@@ -367,6 +369,126 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(projected.status_code, 200, projected.data)
         self.assertEqual(projected.data["location_details"]["display_name"], "Room One")
         self.assertNotIn("restricted_arrival_instructions", projected.data["location_details"])
+
+    def test_event_patch_reconfirms_staff_participation_through_crm_endpoint(self):
+        event = Event.objects.create(
+            name="CRM reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+        )
+        person = Person.objects.create(first_name="CRM", last_name="Participant", primary_email="crm-participant@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now(),
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        registered_at = participation.registered_at
+        client = self._client(self.manager)
+
+        response = client.patch(
+            f"/api/v1/events/{event.pk}/",
+            {"start_at": (event.start_at + timedelta(hours=1)).isoformat()},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, notification_kind="EVENT_CHANGED").exists())
+
+    def test_staff_reconfirmation_endpoint_restores_current_ticket_validity(self):
+        event = Event.objects.create(
+            name="Staff reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+        )
+        person = Person.objects.create(first_name="Contact", last_name="Reconfirmation", primary_email="reconfirm@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now() - timedelta(days=1),
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        registered_at = participation.registered_at
+
+        response = self._client(self.manager).post(
+            f"/api/v1/participations/{participation.pk}/reconfirm/",
+            {"justification": "Confirmed the revised Event schedule with the participant."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertIsNone(participation.reconfirmation_deadline)
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertEqual(response.data["ticket"]["public_id"], str(ticket.public_id))
+        self.assertTrue(response.data["ticket"]["effective_valid"])
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, ticket=ticket, notification_kind="RECONFIRMED").exists())
+
+    def test_cancelled_event_metrics_retain_capacity_without_actionable_going(self):
+        event = Event.objects.create(
+            name="Cancelled metrics event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+        )
+        confirmed = Person.objects.create(first_name="Confirmed", last_name="Cancelled")
+        pending = Person.objects.create(first_name="Pending", last_name="Cancelled")
+        EventParticipation.objects.create(
+            event=event,
+            person=confirmed,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        EventParticipation.objects.create(
+            event=event,
+            person=pending,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+
+        response = self._client(self.manager).get(f"/api/v1/events/{event.pk}/participants/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["summary"]["total_going"], 0)
+        self.assertEqual(response.data["summary"]["pending_reconfirmations"], 0)
+        self.assertEqual(response.data["summary"]["occupied_capacity"], 2)
+
+    def test_cancelled_event_rejects_reconfirmation(self):
+        event = Event.objects.create(
+            name="Cancelled reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+        )
+        person = Person.objects.create(first_name="Pending", last_name="Cancelled", primary_email="pending-cancelled@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+
+        with self.assertRaises(ValidationError):
+            request_reconfirmation(participation_id=participation.pk, actor=self.manager)
 
     def test_event_and_series_location_audits_redact_restricted_details(self):
         manager = self._client(self.manager)

@@ -28,6 +28,7 @@ from audit.models import LegalHold
 from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
 from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.registration_services import apply_significant_event_change_reconfirmation
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -493,6 +494,9 @@ def update_event(*, event, actor, request=None, **values):
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, changes=changed)
+    significant_event_fields = {"start_at", "timezone", "venue", "venue_space", "format"}
+    if significant_event_fields.intersection(changed):
+        apply_significant_event_change_reconfirmation(event=event, actor=actor, request=request)
     if "public_promotion_enabled" in values and previous_governance["public_promotion_enabled"] != event.public_promotion_enabled:
         _audit(
             action=AuditEvent.Action.EVENT_UPDATED,

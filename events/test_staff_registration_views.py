@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory
 
 from events.credentials import CredentialInfrastructureUnavailable
-from events.models import Event, EventParticipation, Ticket
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.staff_registration_views import StaffEventParticipantsView
 from people.models import Person
 
@@ -36,6 +36,11 @@ def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavail
 class StaffParticipantFilterTests(TestCase):
     def test_filters_are_server_side_and_summary_remains_global(self):
         event = Event.objects.create(name="Filtered Event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        EventRegistrationConfig.objects.create(
+            event=event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            capacity=2,
+        )
         valid_person = Person.objects.create(first_name="Valid", last_name="Participant", primary_email="valid@example.test")
         pending_person = Person.objects.create(first_name="Pending", last_name="Participant", primary_email="pending@example.test")
         valid = EventParticipation.objects.create(
@@ -49,6 +54,7 @@ class StaffParticipantFilterTests(TestCase):
             person=pending_person,
             registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
             registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
         )
         Ticket.objects.create(participation=valid)
         request = APIRequestFactory().get("/api/v1/events/1/participants/?q=Valid&lifecycle=CONFIRMED&registration_method=STAFF&ticket_status=VALID")
@@ -58,5 +64,7 @@ class StaffParticipantFilterTests(TestCase):
         assert response.status_code == 200
         assert response.data["count"] == 1
         assert response.data["results"][0]["person"]["first_name"] == "Valid"
-        assert response.data["summary"]["total_going"] == 2
+        assert response.data["summary"]["total_going"] == 1
+        assert response.data["summary"]["occupied_capacity"] == 2
+        assert response.data["summary"]["remaining_capacity"] == 0
         assert response.data["summary"]["pending_reconfirmations"] == 1
