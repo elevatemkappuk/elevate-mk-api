@@ -12,13 +12,16 @@ from events.registration_services import (
     TicketCredential,
     cancel_registration,
     evaluate_ticket_validity,
+    effective_registration_window,
     register_native,
+    register_staff_participation,
     request_reconfirmation,
     reconfirm_registration,
     registration_metrics,
     override_registration_config,
     update_registration_config,
     validate_contact_email,
+    validate_registration_config,
 )
 from events.services import update_event
 from memberships.models import Membership
@@ -98,6 +101,116 @@ class Phase3CLifecycleServiceTests(TestCase):
         Membership.objects.create(person=person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
         with self.assertRaisesMessage(ValidationError, "This event is fully booked."):
             register_native(event_id=self.event.pk, user_id=user.pk, credential_issuer=self.issuer)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_published_event_with_null_opening_uses_publication_as_effective_opening(self):
+        now = timezone.now()
+        self.event.publication_status = Event.PublicationStatus.PUBLISHED
+        self.event.first_published_at = now - timedelta(minutes=1)
+        self.event.save(update_fields=["publication_status", "first_published_at"])
+        self.config.registration_open_at = None
+        self.config.registration_close_at = None
+        self.config.cancellation_deadline = None
+        self.config.save(update_fields=["registration_open_at", "registration_close_at", "cancellation_deadline"])
+
+        window = effective_registration_window(event=self.event, config=self.config)
+        self.assertTrue(window.opening_requires_publication)
+        self.assertEqual(window.closing_at, self.event.start_at)
+        self.assertEqual(window.cancellation_deadline, self.event.start_at)
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer, now=now)
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(ticket.is_current)
+
+    def test_unpublished_event_with_null_opening_remains_closed(self):
+        self.config.registration_open_at = None
+        self.config.registration_close_at = None
+        self.config.cancellation_deadline = None
+        self.config.save(update_fields=["registration_open_at", "registration_close_at", "cancellation_deadline"])
+        with self.assertRaisesMessage(ValidationError, "Registration has not opened."):
+            validate_registration_config(event=self.event, config=self.config, now=timezone.now())
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_staff_registration_on_unpublished_event_requires_explicit_opening_window(self, _has_capability):
+        now = timezone.now()
+        self.config.registration_open_at = now - timedelta(minutes=1)
+        self.config.registration_close_at = now + timedelta(days=1)
+        self.config.cancellation_deadline = now + timedelta(days=1)
+        self.config.save(update_fields=["registration_open_at", "registration_close_at", "cancellation_deadline"])
+        participation, ticket = register_staff_participation(
+            event_id=self.event.pk,
+            person_id=self.person.pk,
+            actor=self.user,
+            justification="Approved staff registration.",
+            credential_issuer=self.issuer,
+            now=now,
+        )
+        self.assertEqual(participation.registration_method, EventParticipation.RegistrationMethod.STAFF)
+        self.assertTrue(ticket.is_current)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.publication_status, Event.PublicationStatus.UNPUBLISHED)
+
+    def test_event_start_is_the_hard_registration_and_cancellation_cutoff(self):
+        self.config.registration_open_at = self.event.start_at - timedelta(days=1)
+        self.config.registration_close_at = None
+        self.config.cancellation_deadline = None
+        self.config.save(update_fields=["registration_open_at", "registration_close_at", "cancellation_deadline"])
+        with self.assertRaisesMessage(ValidationError, "Registration is unavailable after the Event has started."):
+            validate_registration_config(event=self.event, config=self.config, now=self.event.start_at)
+        window = effective_registration_window(event=self.event, config=self.config)
+        self.assertEqual(window.closing_at, self.event.start_at)
+        self.assertEqual(window.cancellation_deadline, self.event.start_at)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_updates_preserve_confirmed_participation_and_ticket(self, _has_capability):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        original_registered_at = participation.registered_at
+        original_reconfirmation_version = participation.reconfirmation_version
+
+        update_registration_config(
+            event_id=self.event.pk,
+            actor=self.user,
+            expected_revision=self.config.revision,
+            registration_open_at=None,
+            registration_close_at=None,
+            cancellation_deadline=None,
+            capacity=10,
+            is_paused=True,
+            eligibility_policy={"require_active_membership": True},
+        )
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertEqual(participation.reconfirmation_version, original_reconfirmation_version)
+        self.assertIsNone(participation.reconfirmation_deadline)
+        self.assertEqual(participation.registered_at, original_registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_updates_preserve_pending_reconfirmation_state(self, _has_capability):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        participation.refresh_from_db()
+        original_deadline = participation.reconfirmation_deadline
+        original_reconfirmation_version = participation.reconfirmation_version
+
+        update_registration_config(
+            event_id=self.event.pk,
+            actor=self.user,
+            expected_revision=self.config.revision,
+            registration_close_at=self.event.start_at,
+        )
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(participation.reconfirmation_version, original_reconfirmation_version)
+        self.assertEqual(participation.reconfirmation_deadline, original_deadline)
+        self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
+        self.assertTrue(ticket.is_current)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_cancellation_permanently_invalidates_current_ticket(self):

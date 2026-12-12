@@ -5,7 +5,7 @@ notification delivery or historical conversion is activated by Phase 3D.1.
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from django.conf import settings
@@ -38,6 +38,34 @@ class TicketCredential:
     credential_nonce: bytes
     credential_key_version: str
     credential: str | None = None
+
+
+@dataclass(frozen=True)
+class EffectiveRegistrationWindow:
+    """Effective registration cutoffs without materializing nullable defaults."""
+
+    opening_at: datetime | None
+    closing_at: datetime
+    cancellation_deadline: datetime
+    opening_requires_publication: bool
+
+
+def effective_registration_window(*, event, config):
+    """Resolve nullable registration dates against the Event lifecycle.
+
+    Event datetimes are stored as timezone-aware instants. The Event timezone is
+    used when those values are entered and displayed; comparisons remain in the
+    aware representation to avoid DST or local-time shifts.
+    """
+    if config is None:
+        return None
+    event_start = event.start_at
+    return EffectiveRegistrationWindow(
+        opening_at=config.registration_open_at,
+        closing_at=min(config.registration_close_at or event_start, event_start),
+        cancellation_deadline=min(config.cancellation_deadline or event_start, event_start),
+        opening_requires_publication=config.registration_open_at is None,
+    )
 
 
 def _require_capability(actor, capability, request=None):
@@ -172,9 +200,13 @@ def validate_registration_config(*, event, config, now=None):
         raise ValidationError({"event": "Registration is unavailable for this Event state."})
     if event.start_at <= now:
         raise ValidationError({"registration": "Registration is unavailable after the Event has started."})
-    if config.registration_open_at is None or now < config.registration_open_at:
+    window = effective_registration_window(event=event, config=config)
+    if window.opening_requires_publication:
+        if event.publication_status != Event.PublicationStatus.PUBLISHED:
+            raise ValidationError({"registration": "Registration has not opened."})
+    elif now < window.opening_at:
         raise ValidationError({"registration": "Registration has not opened."})
-    if config.registration_close_at is not None and now >= config.registration_close_at:
+    if now >= window.closing_at:
         raise ValidationError({"registration": "Registration has closed."})
     return config
 
@@ -231,9 +263,6 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
     if not created:
         config.revision += 1
     config.save()
-    significant = bool(changes)
-    if significant and not created:
-        apply_significant_event_change_reconfirmation(event=event, actor=actor, request=request)
     record_audit_event(
         action=AuditEvent.Action.EVENT_UPDATED,
         actor_user=actor,
@@ -518,7 +547,8 @@ def cancel_registration(*, participation_id, actor, request=None, now=None):
         ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
         if not expired:
-            if config and config.cancellation_deadline is not None and now >= config.cancellation_deadline:
+            window = effective_registration_window(event=event, config=config)
+            if window is not None and now >= window.cancellation_deadline:
                 raise ValidationError({"cancellation": "The cancellation deadline has passed."})
             if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED:
                 return participation

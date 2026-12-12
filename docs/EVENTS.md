@@ -1344,3 +1344,14 @@ justification; eligibility, capacity, event cancellation/start, identity,
 duplicate-registration and permanently invalidated-credential decisions cannot
 be overridden. Eligibility remains independent from Event visibility, and
 policy changes preserve existing confirmed participation.
+
+Nullable registration-window values are evaluated dynamically rather than
+backfilled. A null opening is closed until a scheduled Event is published;
+once published, it opens when the remaining eligibility, pause and capacity
+rules allow it. A null closing time and cancellation deadline both resolve to
+the Event start, which remains a hard cutoff even when an explicit override
+contains a later datetime. An explicit opening window may still support an
+authorized staff registration on an unpublished scheduled Event. Registration
+configuration updates affect subsequent registration decisions only; they do
+not independently request participant reconfirmation or alter existing
+participation, ticket, reservation, or registration-timestamp state.
