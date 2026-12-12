@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from audit.models import AuditEvent
 
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.credentials import CredentialInfrastructureUnavailable
@@ -61,12 +62,44 @@ def _config_payload(config):
 def _ticket_payload(ticket):
     if ticket is None:
         return None
-    validity = evaluate_ticket_validity(ticket=ticket)
+    # Dynamic validity belongs to the current ticket only.  Historical rows
+    # retain their immutable terminal status and must not inherit the current
+    # participation's reconfirmation, identity or Event restrictions.
+    if ticket.is_current:
+        validity = evaluate_ticket_validity(ticket=ticket)
+        effective_valid = validity["valid"]
+        invalidity_reasons = list(validity["reasons"])
+    else:
+        effective_valid = False
+        invalidity_reasons = []
+
+    recorded_reason = None
+    if ticket.status == Ticket.Status.REPLACED:
+        recorded_reason = "ticket_replaced"
+    elif ticket.status == Ticket.Status.REVOKED:
+        audits = AuditEvent.objects.filter(
+            entity_type="EventParticipation",
+            entity_id=str(ticket.participation_id),
+            action=AuditEvent.Action.EVENT_TICKET_INVALIDATED,
+        ).order_by("-occurred_at")[:20]
+        for audit in audits:
+            metadata = audit.metadata or {}
+            if metadata.get("ticket_public_id") == str(ticket.public_id):
+                recorded_reason = metadata.get("reason")
+                break
+        if recorded_reason is None and ticket.revoked_at is not None:
+            # Compatibility for older audit rows created before the ticket
+            # identifier was included in invalidation metadata.
+            for audit in audits:
+                if abs((audit.occurred_at - ticket.revoked_at).total_seconds()) <= 5:
+                    recorded_reason = (audit.metadata or {}).get("reason")
+                    break
     return {
         "public_id": str(ticket.public_id), "status": ticket.status,
-        "effective_status": "REVOKED" if not validity["valid"] and "RECONFIRMATION_EXPIRED" in validity["reasons"] else ticket.status,
-        "is_current": ticket.is_current, "effective_valid": validity["valid"],
-        "invalidity_reasons": list(validity["reasons"]),
+        "effective_status": ticket.status,
+        "is_current": ticket.is_current, "effective_valid": effective_valid,
+        "invalidity_reasons": invalidity_reasons,
+        "recorded_reason": recorded_reason,
         "created_at": ticket.created_at, "replaced_at": ticket.replaced_at,
         "revoked_at": ticket.revoked_at,
     }

@@ -131,6 +131,27 @@ def _lock_event_context(*, event_id, person_id, now=None):
     return event, config, participation, ticket
 
 
+def _materialize_due_event_expiry_locked(*, event, actor=None, request=None, now=None, exclude_participation_id=None):
+    """Materialize all due reservations while the Event row is locked.
+
+    Registration mutations must release expired reservations before capacity is
+    evaluated.  This keeps expiry persistence transactional without making GET
+    projections mutate state.
+    """
+    now = now or timezone.now()
+    due = EventParticipation.objects.select_for_update().filter(
+        event_id=event.pk,
+        registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        reconfirmation_deadline__isnull=False,
+        reconfirmation_deadline__lte=now,
+    ).order_by("pk")
+    if exclude_participation_id is not None:
+        due = due.exclude(pk=exclude_participation_id)
+    for participation in due:
+        ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
+
+
 def _participation_expired(*, participation, now):
     return (
         participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
@@ -434,7 +455,13 @@ def _invalidate_ticket(*, ticket, actor, participation, request=None, reason):
     ticket.is_current = False
     ticket.revoked_at = timezone.now()
     ticket.save(update_fields=["status", "is_current", "revoked_at", "updated_at"])
-    _audit(action=AuditEvent.Action.EVENT_TICKET_INVALIDATED, actor=actor, participation=participation, metadata={"reason": reason}, request=request)
+    _audit(
+        action=AuditEvent.Action.EVENT_TICKET_INVALIDATED,
+        actor=actor,
+        participation=participation,
+        metadata={"reason": reason, "ticket_public_id": str(ticket.public_id)},
+        request=request,
+    )
     return ticket
 
 
@@ -455,6 +482,7 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
     with transaction.atomic():
         user, person, membership = _lock_subject(person_id=None, user_id=user_id)
         event, config, participation, current_ticket = _lock_event_context(event_id=event_id, person_id=person.pk, now=now)
+        _materialize_due_event_expiry_locked(event=event, actor=user, request=request, now=now, exclude_participation_id=getattr(participation, "pk", None))
         validate_registration_config(event=event, config=config, now=now)
         eligibility = evaluate_native_registration_eligibility(person=person, user=user, membership=membership, policy=config.eligibility_policy, now=now)
         if not eligibility["eligible"]:
@@ -511,6 +539,7 @@ def register_staff_participation(*, event_id, person_id, actor, justification, c
     event = Event.objects.select_for_update().get(pk=event_id)
     config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person.pk).first()
+    _materialize_due_event_expiry_locked(event=event, actor=actor, request=request, now=now, exclude_participation_id=getattr(participation, "pk", None))
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
     validate_contact_email(person=person)
     validate_registration_config(event=event, config=config, now=now)

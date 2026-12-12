@@ -330,6 +330,32 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertTrue(replacement_ticket.is_current)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_new_registration_materializes_other_due_reconfirmation(self):
+        self.config.registration_close_at = self.event.start_at
+        self.config.save(update_fields=["registration_close_at", "updated_at"])
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user, now=timezone.now())
+        participation.refresh_from_db()
+        registration_now = participation.reconfirmation_deadline + timedelta(seconds=1)
+
+        person = Person.objects.create(first_name="Second", last_name="Member", primary_email="second@example.com")
+        user = User.objects.create_user(email="second@example.com", password="password", person=person)
+        Membership.objects.create(person=person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        replacement, replacement_ticket = register_native(
+            event_id=self.event.pk,
+            user_id=user.pk,
+            credential_issuer=self.issuer,
+            now=registration_now,
+        )
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.EXPIRED)
+        self.assertEqual(ticket.status, Ticket.Status.REVOKED)
+        self.assertEqual(replacement.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(replacement_ticket.is_current)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_expired_registration_rejects_cancellation_after_persisting_expiry(self):
         participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
         request_reconfirmation(participation_id=participation.pk, actor=self.user)
