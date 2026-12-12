@@ -188,6 +188,29 @@ def effective_registration_lifecycle(*, participation, now=None):
     return participation.registration_lifecycle
 
 
+def staff_reconfirmation_action_eligibility(*, participation, now=None):
+    """Project whether staff may reconfirm this Contact without exposing identity state."""
+    now = now or timezone.now()
+    lifecycle = effective_registration_lifecycle(participation=participation, now=now)
+    if lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+        return {"allowed": False, "message": None}
+    if participation.event.status == Event.Status.CANCELLED or participation.event.is_archived:
+        return {"allowed": False, "message": None}
+    if participation.reconfirmation_deadline is None or now >= participation.reconfirmation_deadline:
+        return {"allowed": False, "message": None}
+    try:
+        linked_user = participation.person.user
+    except User.DoesNotExist:
+        linked_user = None
+    if linked_user is not None:
+        return {"allowed": False, "message": "This participant must reconfirm through Community."}
+    try:
+        validate_contact_email(person=participation.person)
+    except ValidationError:
+        return {"allowed": False, "message": "A usable email address is required before staff can reconfirm this participant."}
+    return {"allowed": True, "message": None}
+
+
 def validate_registration_config(*, event, config, now=None):
     now = now or timezone.now()
     if config is None:

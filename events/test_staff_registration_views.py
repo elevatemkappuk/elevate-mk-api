@@ -8,6 +8,7 @@ from rest_framework.test import APIRequestFactory
 from events.credentials import CredentialInfrastructureUnavailable
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.staff_registration_views import StaffEventParticipantsView
+from accounts.models import User
 from people.models import Person
 
 
@@ -34,6 +35,39 @@ def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavail
 
 
 class StaffParticipantFilterTests(TestCase):
+    def test_staff_reconfirmation_action_eligibility_excludes_community_enabled_participants(self):
+        event = Event.objects.create(name="Community reconfirmation event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Community", last_name="Participant", primary_email="community@example.test")
+        User.objects.create_user("community@example.test", "password", person=person)
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+        assert response.data["results"][0]["action_eligibility"]["staff_reconfirmation"] == {"allowed": False, "message": "This participant must reconfirm through Community."}
+
+    def test_staff_reconfirmation_action_eligibility_allows_contact_independent_of_staff_source(self):
+        event = Event.objects.create(name="Contact reconfirmation event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Contact", last_name="Participant", primary_email="contact@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+        assert response.data["results"][0]["action_eligibility"]["staff_reconfirmation"] == {"allowed": True, "message": None}
+
     def test_filters_are_server_side_and_summary_remains_global(self):
         event = Event.objects.create(name="Filtered Event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
         EventRegistrationConfig.objects.create(
