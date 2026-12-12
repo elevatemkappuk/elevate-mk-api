@@ -470,6 +470,85 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(response.data["summary"]["pending_reconfirmations"], 0)
         self.assertEqual(response.data["summary"]["occupied_capacity"], 2)
 
+    def test_reinstate_endpoint_reopens_active_participation_for_reconfirmation(self):
+        event = Event.objects.create(
+            name="Reinstatement event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+            cancellation_reason="Venue availability changed",
+        )
+        active_person = Person.objects.create(first_name="Active", last_name="Participant", primary_email="active@example.invalid")
+        native_person = Person.objects.create(first_name="Native", last_name="Participant", primary_email="native@example.invalid")
+        cancelled_person = Person.objects.create(first_name="Cancelled", last_name="Participant")
+        expired_person = Person.objects.create(first_name="Expired", last_name="Participant")
+        active = EventParticipation.objects.create(
+            event=event,
+            person=active_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now() - timedelta(days=2),
+        )
+        ticket = Ticket.objects.create(participation=active)
+        native = EventParticipation.objects.create(
+            event=event,
+            person=native_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registered_at=timezone.now() - timedelta(days=1),
+        )
+        native_ticket = Ticket.objects.create(participation=native)
+        cancelled = EventParticipation.objects.create(
+            event=event,
+            person=cancelled_person,
+            status=EventParticipation.Status.CANCELLED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        expired = EventParticipation.objects.create(
+            event=event,
+            person=expired_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.EXPIRED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        registered_at = active.registered_at
+
+        client = self._client(self.manager)
+        response = client.post(
+            f"/api/v1/events/{event.pk}/reinstate/",
+            {"reason": "The venue is available again and participants need to reconfirm."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        event.refresh_from_db()
+        active.refresh_from_db()
+        native.refresh_from_db()
+        cancelled.refresh_from_db()
+        expired.refresh_from_db()
+        ticket.refresh_from_db()
+        native_ticket.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.SCHEDULED)
+        self.assertEqual(active.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(native.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertGreater(active.reconfirmation_deadline, timezone.now())
+        self.assertLessEqual(active.reconfirmation_deadline, event.start_at)
+        self.assertEqual(active.registered_at, registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertTrue(native_ticket.is_current)
+        self.assertEqual(cancelled.registration_lifecycle, EventParticipation.RegistrationLifecycle.CANCELLED)
+        self.assertEqual(expired.registration_lifecycle, EventParticipation.RegistrationLifecycle.EXPIRED)
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=active, notification_kind="EVENT_REINSTATED").exists())
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=native, notification_kind="EVENT_REINSTATED").exists())
+        metrics = client.get(f"/api/v1/events/{event.pk}/participants/")
+        self.assertEqual(metrics.status_code, 200, metrics.data)
+        self.assertEqual(metrics.data["summary"]["total_going"], 0)
+        self.assertEqual(metrics.data["summary"]["occupied_capacity"], 2)
+        self.assertEqual(metrics.data["summary"]["pending_reconfirmations"], 2)
+
     def test_cancelled_event_rejects_reconfirmation(self):
         event = Event.objects.create(
             name="Cancelled reconfirmation event",

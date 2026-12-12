@@ -508,7 +508,7 @@ def _set_reconfirmation_locked(*, participation, event, expected_registration_ve
     return participation
 
 
-def apply_significant_event_change_reconfirmation(*, event, actor, request=None, now=None):
+def apply_significant_event_change_reconfirmation(*, event, actor, request=None, now=None, notification_kind="EVENT_CHANGED", reason="significant_event_change"):
     """Move active native or staff registrations to reconfirmation after a significant Event change.
 
     The caller owns the Event row lock. Ticket validity remains dynamically
@@ -534,10 +534,10 @@ def apply_significant_event_change_reconfirmation(*, event, actor, request=None,
             action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED,
             actor=actor,
             participation=participation,
-            metadata={"reason": "significant_event_change", "reconfirmation_version": participation.reconfirmation_version, "deadline": participation.reconfirmation_deadline.isoformat()},
+            metadata={"reason": reason, "reconfirmation_version": participation.reconfirmation_version, "deadline": participation.reconfirmation_deadline.isoformat()},
             request=request,
         )
-        enqueue_event_notification(participation=participation, kind="EVENT_CHANGED")
+        enqueue_event_notification(participation=participation, kind=notification_kind)
         affected += 1
     return affected
 
@@ -860,16 +860,24 @@ def reinstate_cancelled_event(*, event_id, actor, reason, request=None):
     event = Event.objects.select_for_update().get(pk=event_id)
     if event.status != Event.Status.CANCELLED:
         raise ValidationError({"event": "Only cancelled Events can be reinstated."})
+    if event.is_archived:
+        raise ValidationError({"event": "Archived Events cannot be reinstated."})
+    now = timezone.now()
+    if event.start_at <= now:
+        raise ValidationError({"event": "Only future Events can be reinstated."})
     event.status = Event.Status.SCHEDULED
     event.cancelled_at = None
     event.cancellation_reason = ""
     event.updated_by = actor
     event.full_clean()
     event.save(update_fields=["status", "cancelled_at", "cancellation_reason", "updated_by", "updated_at"])
-    for participation in EventParticipation.objects.select_related("person").filter(
-        event_id=event.pk,
-        registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
-    ).order_by("pk"):
-        enqueue_event_notification(participation=participation, kind="EVENT_REINSTATED")
+    apply_significant_event_change_reconfirmation(
+        event=event,
+        actor=actor,
+        request=request,
+        now=now,
+        notification_kind="EVENT_REINSTATED",
+        reason="event_reinstated",
+    )
     record_audit_event(action=AuditEvent.Action.EVENT_RESTORED, actor_user=actor, entity_type="Event", entity_id=event.pk, metadata={"operation": "EVENT_REINSTATED", "reason_provided": True}, request_id=(request.headers.get("X-Request-ID") if request else None), ip_address=(request.META.get("REMOTE_ADDR") if request else None))
     return event

@@ -25,6 +25,7 @@ from events.serializers import (EventCategorySerializer, EventMediaAccessSeriali
     EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesRecurrencePreviewSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
 from events.services import (apply_series_future_update, create_event, create_event_series, create_event_taxonomy, create_media, delete_event,
     event_taxonomy_impact, recurrence_preview, recurrence_preview_from_configuration, remove_media, reschedule_event, schedule_publication, transition_event, update_event, update_event_series, update_event_taxonomy, update_media, location_snapshot_preview, location_snapshot_refresh, location_navigation_payload, bulk_location_snapshot_refresh, location_freshness, series_recovery_preview, series_recovery_apply)
+from events.registration_services import reinstate_cancelled_event
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import HasCrmOperationalAccess
 from sponsors.recognition_services import complete_event
@@ -511,10 +512,13 @@ class EventSeriesActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIVie
 
 class EventTransitionView(EventsBaseView, APIView):
     def post(self, request, pk, transition):
-        caps = {"publish": CapabilityDefinition.EVENTS_PUBLISH, "unpublish": CapabilityDefinition.EVENTS_PUBLISH, "cancel": CapabilityDefinition.EVENTS_CANCEL, "postpone": CapabilityDefinition.EVENTS_CANCEL, "archive": CapabilityDefinition.EVENTS_ARCHIVE, "restore": CapabilityDefinition.EVENTS_RESTORE}
+        caps = {"publish": CapabilityDefinition.EVENTS_PUBLISH, "unpublish": CapabilityDefinition.EVENTS_PUBLISH, "cancel": CapabilityDefinition.EVENTS_CANCEL, "postpone": CapabilityDefinition.EVENTS_CANCEL, "reinstate": CapabilityDefinition.EVENTS_CANCEL, "archive": CapabilityDefinition.EVENTS_ARCHIVE, "restore": CapabilityDefinition.EVENTS_RESTORE}
         if transition not in caps or not permitted(request.user, caps[transition], request): return Response({"detail": "You do not have the required capability."}, status=403)
         try:
-            event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
+            if transition == "reinstate":
+                event = reinstate_cancelled_event(event_id=pk, actor=request.user, request=request, reason=request.data.get("reason", ""))
+            else:
+                event = transition_event(event=get_object_or_404(Event, pk=pk), actor=request.user, transition=transition, reason=request.data.get("reason", ""))
         except DjangoValidationError as exc:
             detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
             raise serializers.ValidationError(detail) from exc
