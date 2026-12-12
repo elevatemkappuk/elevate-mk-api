@@ -23,7 +23,7 @@ from events.registration_services import (
     validate_contact_email,
     validate_registration_config,
 )
-from events.services import update_event
+from events.services import transition_event, update_event
 from memberships.models import Membership
 from notifications.models import TransactionalEmailJob
 from people.models import Person
@@ -128,6 +128,43 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.config.save(update_fields=["registration_open_at", "registration_close_at", "cancellation_deadline"])
         with self.assertRaisesMessage(ValidationError, "Registration has not opened."):
             validate_registration_config(event=self.event, config=self.config, now=timezone.now())
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_publication_preserves_confirmed_and_pending_registrations(self):
+        self.event.format = Event.Format.ONLINE
+        self.event.save(update_fields=["format"])
+        confirmed, confirmed_ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=confirmed.pk, actor=self.user)
+        confirmed.refresh_from_db()
+        original_deadline = confirmed.reconfirmation_deadline
+        original_version = confirmed.reconfirmation_version
+
+        second_person = Person.objects.create(first_name="Second", last_name="Member", primary_email="second@example.com")
+        second_user = User.objects.create_user(email="second@example.com", password="password", person=second_person)
+        Membership.objects.create(person=second_person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        self.config.registration_open_at = timezone.now() - timedelta(hours=1)
+        self.config.capacity = 2
+        self.config.save(update_fields=["registration_open_at", "capacity"])
+        pending, pending_ticket = register_native(event_id=self.event.pk, user_id=second_user.pk, credential_issuer=self.issuer)
+
+        transition_event(event=self.event, actor=self.user, transition="publish")
+
+        confirmed.refresh_from_db()
+        pending.refresh_from_db()
+        confirmed_ticket.refresh_from_db()
+        pending_ticket.refresh_from_db()
+        self.assertEqual(confirmed.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(confirmed.reconfirmation_deadline, original_deadline)
+        self.assertEqual(confirmed.reconfirmation_version, original_version)
+        self.assertEqual(pending.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(confirmed_ticket.is_current)
+        self.assertTrue(pending_ticket.is_current)
+
+        transition_event(event=self.event, actor=self.user, transition="unpublish")
+        confirmed.refresh_from_db()
+        pending.refresh_from_db()
+        self.assertEqual(confirmed.reconfirmation_deadline, original_deadline)
+        self.assertEqual(pending.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_staff_registration_on_unpublished_event_requires_explicit_opening_window(self, _has_capability):

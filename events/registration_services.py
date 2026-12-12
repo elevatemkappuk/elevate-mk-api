@@ -606,12 +606,14 @@ def _set_reconfirmation_locked(*, participation, event, expected_registration_ve
     return participation
 
 
-def apply_significant_event_change_reconfirmation(*, event, actor, request=None, now=None, notification_kind="EVENT_CHANGED", reason="significant_event_change"):
+def apply_significant_event_change_reconfirmation(*, event, actor, request=None, now=None, notification_kind="EVENT_CHANGED", reason="significant_event_change", changed_fields=None):
     """Move active native or staff registrations to reconfirmation after a significant Event change.
 
     The caller owns the Event row lock. Ticket validity remains dynamically
     suspended through the participation lifecycle; no ticket record is changed.
     """
+    if changed_fields is not None and not {"start_at", "timezone", "venue", "venue_space", "format"}.intersection(changed_fields):
+        return 0
     now = now or timezone.now()
     participations = EventParticipation.objects.select_for_update().filter(
         event_id=event.pk,

@@ -496,7 +496,7 @@ def update_event(*, event, actor, request=None, **values):
     _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, changes=changed)
     significant_event_fields = {"start_at", "timezone", "venue", "venue_space", "format"}
     if significant_event_fields.intersection(changed):
-        apply_significant_event_change_reconfirmation(event=event, actor=actor, request=request)
+        apply_significant_event_change_reconfirmation(event=event, actor=actor, request=request, changed_fields=changed.keys())
     if "public_promotion_enabled" in values and previous_governance["public_promotion_enabled"] != event.public_promotion_enabled:
         _audit(
             action=AuditEvent.Action.EVENT_UPDATED,
