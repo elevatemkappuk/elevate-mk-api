@@ -1,6 +1,7 @@
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
@@ -19,6 +20,7 @@ from events.staff_registration_serializers import (
     ParticipationProjectionSerializer, StaffParticipationCreateSerializer,
 )
 from events.views import EventsBaseView, permitted
+from accounts.models import User
 from people.models import Person
 from people.serializers import PersonDirectoryListSerializer
 from staff_access.models import CapabilityDefinition
@@ -159,20 +161,51 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
         event = get_object_or_404(Event, pk=pk)
-        queryset = EventParticipation.objects.select_related("person").prefetch_related("tickets").filter(event=event)
+        base_queryset = EventParticipation.objects.select_related("person").prefetch_related("tickets").filter(event=event)
+        queryset = base_queryset
         query = request.query_params.get("q", "").strip()
         lifecycle = request.query_params.get("lifecycle")
+        registration_method = request.query_params.get("registration_method")
+        ticket_status = request.query_params.get("ticket_status")
         if query:
             queryset = queryset.filter(Q(person__first_name__icontains=query) | Q(person__last_name__icontains=query) | Q(person__primary_email__icontains=query))
         if lifecycle:
-            queryset = queryset.filter(registration_lifecycle=lifecycle)
+            if lifecycle == "HISTORICAL":
+                queryset = queryset.filter(registration_lifecycle__isnull=True)
+            elif lifecycle not in {value for value, _label in EventParticipation.RegistrationLifecycle.choices}:
+                return Response({"detail": "Unsupported registration status filter."}, status=status.HTTP_400_BAD_REQUEST)
+            else:
+                queryset = queryset.filter(registration_lifecycle=lifecycle)
+        if registration_method:
+            if registration_method not in {value for value, _label in EventParticipation.RegistrationMethod.choices}:
+                return Response({"detail": "Unsupported registration source filter."}, status=status.HTTP_400_BAD_REQUEST)
+            queryset = queryset.filter(registration_method=registration_method)
+        if ticket_status:
+            if ticket_status not in {"VALID", "SUSPENDED", "NONE"}:
+                return Response({"detail": "Unsupported ticket status filter."}, status=status.HTTP_400_BAD_REQUEST)
+            current_ticket = Ticket.objects.filter(participation_id=OuterRef("pk"), is_current=True)
+            issued_ticket = current_ticket.filter(status=Ticket.Status.ISSUED)
+            queryset = queryset.annotate(has_current_ticket=Exists(current_ticket), has_current_issued_ticket=Exists(issued_ticket))
+            if ticket_status == "NONE":
+                queryset = queryset.filter(has_current_ticket=False)
+            else:
+                valid_ids = queryset.none() if event.status in {Event.Status.CANCELLED, Event.Status.COMPLETED} or event.is_archived else queryset.filter(
+                    has_current_issued_ticket=True,
+                    registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+                ).filter(
+                    Q(registration_expires_at__isnull=True) | Q(registration_expires_at__gt=timezone.now()),
+                    Q(reconfirmation_deadline__isnull=True) | Q(reconfirmation_deadline__gt=timezone.now()),
+                    Q(person__archived_at__isnull=True),
+                    Q(person__user__isnull=True) | Q(person__user__is_active=True, person__user__account_lifecycle_state=User.AccountLifecycleState.ACTIVE),
+                ).values("pk")
+                queryset = queryset.filter(pk__in=valid_ids) if ticket_status == "VALID" else queryset.filter(has_current_ticket=True).exclude(pk__in=valid_ids)
         paginator = self.Pagination()
         page = paginator.paginate_queryset(queryset.order_by("person__last_name", "person__first_name", "pk"), request, view=self)
         include_contact = permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)
         rows = [_participation_payload(item, include_contact=include_contact) for item in page]
         active = EventParticipation.RegistrationLifecycle
-        going = queryset.filter(registration_lifecycle__in=[active.CONFIRMED, active.PENDING_RECONFIRMATION]).count()
-        pending_reconfirmations = queryset.filter(registration_lifecycle=active.PENDING_RECONFIRMATION).count()
+        going = base_queryset.filter(registration_lifecycle__in=[active.CONFIRMED, active.PENDING_RECONFIRMATION]).count()
+        pending_reconfirmations = base_queryset.filter(registration_lifecycle=active.PENDING_RECONFIRMATION).count()
         config = EventRegistrationConfig.objects.filter(event=event).first()
         occupied = going
         summary = {"total_going": going, "occupied_capacity": occupied, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None, "pending_reconfirmations": pending_reconfirmations}
