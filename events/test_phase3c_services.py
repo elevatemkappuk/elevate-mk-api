@@ -16,6 +16,7 @@ from events.registration_services import (
     request_reconfirmation,
     reconfirm_registration,
     registration_metrics,
+    override_registration_config,
     update_registration_config,
     validate_contact_email,
 )
@@ -177,6 +178,31 @@ class Phase3CLifecycleServiceTests(TestCase):
         replacement, replacement_ticket = register_native(event_id=self.event.pk, user_id=user.pk, credential_issuer=self.issuer)
         self.assertEqual(replacement.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
         self.assertTrue(replacement_ticket.is_current)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_expired_registration_rejects_cancellation_after_persisting_expiry(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        participation.refresh_from_db()
+        with self.assertRaisesMessage(ValidationError, "Expired registrations cannot be cancelled"):
+            cancel_registration(participation_id=participation.pk, actor=self.user, now=participation.reconfirmation_deadline + timedelta(seconds=1))
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.EXPIRED)
+        self.assertEqual(participation.status, EventParticipation.Status.REGISTERED)
+        self.assertFalse(ticket.is_current)
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_cancelled_event_rejects_registration_config_override(self, _has_capability):
+        self.event.status = Event.Status.CANCELLED
+        self.event.save(update_fields=["status"])
+        with self.assertRaisesMessage(ValidationError, "Cancelled Events do not allow registration changes"):
+            override_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                justification="Test cancelled Event protection.",
+                is_paused=True,
+            )
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_configuration_method_locks_after_established_registration(self, _has_capability):

@@ -253,6 +253,7 @@ def override_registration_config(*, event_id, actor, expected_revision=None, jus
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
     justification = _require_justification(justification)
     event = Event.objects.select_for_update().get(pk=event_id)
+    _ensure_event_registration_actionable(event=event)
     config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     if config is None:
         raise ValidationError({"configuration": "Registration settings are not configured for this Event."})
@@ -502,32 +503,36 @@ def register_staff_participation(*, event_id, person_id, actor, justification, c
     return participation, ticket
 
 
-@transaction.atomic
 def cancel_registration(*, participation_id, actor, request=None, now=None):
     now = now or timezone.now()
-    user, person, membership = _lock_subject(person_id=None, user_id=actor.pk)
-    if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-        raise PermissionDenied("The authenticated account is not active.")
-    identity = EventParticipation.objects.get(pk=participation_id, person_id=person.pk)
-    event = Event.objects.select_for_update().get(pk=identity.event_id)
-    _ensure_event_registration_actionable(event=event)
-    participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
-    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
-    ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
-    _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
-    if config and config.cancellation_deadline is not None and now >= config.cancellation_deadline:
-        raise ValidationError({"cancellation": "The cancellation deadline has passed."})
-    if participation.registration_lifecycle in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED}:
-        return participation
-    _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="registration_cancelled")
-    participation.status = EventParticipation.Status.CANCELLED
-    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
-    participation.registration_lifecycle_changed_at = now
-    participation.registration_version += 1
-    participation.reconfirmation_deadline = None
-    participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
-    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, actor=actor, participation=participation, metadata={"capacity_released": True}, request=request)
-    enqueue_event_notification(participation=participation, kind="REGISTRATION_CANCELLED")
+    expired = False
+    with transaction.atomic():
+        user, person, membership = _lock_subject(person_id=None, user_id=actor.pk)
+        if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+            raise PermissionDenied("The authenticated account is not active.")
+        identity = EventParticipation.objects.get(pk=participation_id, person_id=person.pk)
+        event = Event.objects.select_for_update().get(pk=identity.event_id)
+        _ensure_event_registration_actionable(event=event)
+        participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+        config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+        ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
+        if not expired:
+            if config and config.cancellation_deadline is not None and now >= config.cancellation_deadline:
+                raise ValidationError({"cancellation": "The cancellation deadline has passed."})
+            if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED:
+                return participation
+            _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="registration_cancelled")
+            participation.status = EventParticipation.Status.CANCELLED
+            participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+            participation.registration_lifecycle_changed_at = now
+            participation.registration_version += 1
+            participation.reconfirmation_deadline = None
+            participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+            _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, actor=actor, participation=participation, metadata={"capacity_released": True}, request=request)
+            enqueue_event_notification(participation=participation, kind="REGISTRATION_CANCELLED")
+    if expired:
+        raise ValidationError({"registration": "Expired registrations cannot be cancelled."})
     return participation
 
 
@@ -872,10 +877,12 @@ def staff_reconfirm_contact(*, participation_id, actor, justification, request=N
         _ensure_event_registration_actionable(event=event)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
         ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
-        if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
-            raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
-        if not expired:
+        if expired:
+            pass
+        elif participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+            raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
+        else:
             participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
             participation.registration_lifecycle_changed_at = now
             participation.reconfirmation_deadline = None
@@ -899,6 +906,8 @@ def _override_registration_lifecycle_locked(*, participation_id, target_lifecycl
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
     config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+    if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.EXPIRED:
+        raise ValidationError({"registration": "Expired registrations cannot be changed."})
     try:
         target_lifecycle = EventParticipation.RegistrationLifecycle(target_lifecycle)
     except ValueError as exc:
