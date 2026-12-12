@@ -389,7 +389,8 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
             participation.registration_version += 1
             participation.reconfirmation_deadline = None
             participation.registration_expires_at = None
-            participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "registration_expires_at", "updated_at"])
+            participation.registered_at = now
+            participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "registration_expires_at", "registered_at", "updated_at"])
             action = AuditEvent.Action.EVENT_REGISTRATION_REJOINED
         ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer, ticket_public_id=uuid4())
         if config.first_registration_at is None:
@@ -442,7 +443,8 @@ def register_staff_participation(*, event_id, person_id, actor, justification, c
         participation.registration_lifecycle_changed_at = now
         participation.registration_version += 1
         participation.reconfirmation_deadline = None
-        participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+        participation.registered_at = now
+        participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "registered_at", "updated_at"])
     ticket = _issue_secure_ticket(participation=participation, credential_issuer=credential_issuer, ticket_public_id=uuid4())
     if config.first_registration_at is None:
         config.first_registration_at = now

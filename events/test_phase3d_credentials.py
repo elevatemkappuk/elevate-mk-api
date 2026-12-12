@@ -11,6 +11,7 @@ from events.credentials import CredentialInfrastructureUnavailable, SecureTicket
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.registration_services import (
     register_native,
+    evaluate_ticket_validity,
     render_opaque_ticket_qr_png,
     render_ticket_qr,
     replace_ticket,
@@ -94,6 +95,7 @@ class Phase3DCredentialTests(TestCase):
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_replacement_revokes_old_ticket_and_preserves_one_current_ticket(self, _has_capability):
         participation, old_ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=SecureTicketCredentialService())
+        registered_at = participation.registered_at
         replacement = replace_ticket(
             participation_id=participation.pk,
             actor=self.user,
@@ -103,7 +105,10 @@ class Phase3DCredentialTests(TestCase):
         old_ticket.refresh_from_db()
         self.assertEqual(old_ticket.status, Ticket.Status.REPLACED)
         self.assertFalse(old_ticket.is_current)
+        self.assertFalse(evaluate_ticket_validity(ticket=old_ticket)["valid"])
         self.assertEqual(Ticket.objects.filter(participation=participation, is_current=True).count(), 1)
+        participation.refresh_from_db()
+        self.assertEqual(participation.registered_at, registered_at)
         self.assertNotEqual(old_ticket.public_id, replacement.public_id)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)

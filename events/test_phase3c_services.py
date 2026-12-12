@@ -65,6 +65,15 @@ class Phase3CLifecycleServiceTests(TestCase):
             register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_rejoin_refreshes_registered_at_without_ticket_operations_changing_it(self):
+        participation, _ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        first_registered_at = participation.registered_at
+        cancel_registration(participation_id=participation.pk, actor=self.user)
+        participation, _ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        self.assertGreaterEqual(participation.registered_at, first_registered_at)
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_incomplete_credential_material_rolls_back_registration(self):
         issuer = type("Issuer", (), {"issue": lambda self, participation: {"credential_digest": "", "credential_ciphertext": b"x", "credential_nonce": b"n", "credential_key_version": "v"}})()
         with self.assertRaises(CredentialInfrastructureUnavailable):
