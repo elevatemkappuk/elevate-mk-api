@@ -78,6 +78,15 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertEqual(register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=None)[0].pk, self.user.person.event_participations.get(event=self.event).pk)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_full_capacity_returns_user_facing_fully_booked_message(self):
+        register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        person = Person.objects.create(first_name="Second", last_name="Member", primary_email="second@example.com")
+        user = User.objects.create_user(email="second@example.com", password="password", person=person)
+        Membership.objects.create(person=person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        with self.assertRaisesMessage(ValidationError, "This event is fully booked."):
+            register_native(event_id=self.event.pk, user_id=user.pk, credential_issuer=self.issuer)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_cancellation_permanently_invalidates_current_ticket(self):
         participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
         cancel_registration(participation_id=participation.pk, actor=self.user)

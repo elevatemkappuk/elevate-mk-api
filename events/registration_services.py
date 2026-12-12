@@ -333,7 +333,7 @@ def _ensure_capacity(*, event, config, now, current_participation=None):
     }:
         occupied -= 1
     if occupied >= config.capacity:
-        raise ValidationError({"capacity": "The Event is at capacity."})
+        raise ValidationError({"capacity": "This event is fully booked."})
 
 
 def _invalidate_ticket(*, ticket, actor, participation, request=None, reason):
