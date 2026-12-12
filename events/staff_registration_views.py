@@ -11,11 +11,12 @@ from audit.models import AuditEvent
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.credentials import CredentialInfrastructureUnavailable
 from events.registration_services import (
-    cancel_registration, evaluate_ticket_validity, override_registration_lifecycle,
+    cancel_registration, cancel_staff_participation, evaluate_ticket_validity, override_registration_lifecycle,
     register_staff_participation, replace_ticket, request_reconfirmation,
     resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
     effective_registration_lifecycle,
     staff_reconfirmation_action_eligibility,
+    cancellation_action_eligibility,
     override_registration_config,
 )
 from events.staff_registration_serializers import (
@@ -120,7 +121,10 @@ def _participation_payload(participation, *, include_contact=False):
         "reconfirmation_deadline": None if participation.event.status == Event.Status.CANCELLED else participation.reconfirmation_deadline,
         "registered_at": participation.registered_at, "ticket": _ticket_payload(current),
         "ticket_history": [_ticket_payload(ticket) for ticket in tickets],
-        "action_eligibility": {"staff_reconfirmation": staff_reconfirmation_action_eligibility(participation=participation)},
+        "action_eligibility": {
+            "staff_reconfirmation": staff_reconfirmation_action_eligibility(participation=participation),
+            "cancellation": cancellation_action_eligibility(participation=participation),
+        },
     }
 
 
@@ -287,6 +291,8 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
         values = serializer.validated_data
         try:
             if action == "cancel":
+                result = cancel_staff_participation(participation_id=participation_id, actor=request.user, request=request)
+            elif action == "override-cancel":
                 result = override_registration_lifecycle(participation_id=participation_id, target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED, actor=request.user, request=request, justification=values.get("justification", ""))
             elif action == "reconfirm":
                 result = staff_reconfirm_contact(participation_id=participation_id, actor=request.user, request=request, justification=values.get("justification", ""))

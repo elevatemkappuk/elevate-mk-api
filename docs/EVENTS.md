@@ -492,7 +492,7 @@ The current API routes are:
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` for reads, `EVENTS_CREATE` for creation |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ`, and `PATCH` requires `EVENTS_EDIT` |
-| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event audit history |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; participation, ticket and registration-setting rows additionally require `EVENTS_PARTICIPATION_READ` |
 | `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event Series and Series-media history |
 
 When directory query parameters are supplied, `GET /api/v1/events/` returns
@@ -818,6 +818,34 @@ generation exited successfully and identified the activity response serializers
 without Events-specific serializer errors, but project-wide output still
 contains unrelated existing errors and custom-session authenticator warnings;
 the overall generated schema is not clean.
+
+### Event participation activity projection (2026-12-12)
+
+The Event activity endpoint now includes authorized participation, ticket-operation,
+registration-setting, and administrative-override audit rows. Existing requests
+without query parameters retain the legacy newest-first array response used by
+the CRM. Requests with query parameters use the standard `{count, next,
+previous, results}` envelope and support `category` (`EVENT_MANAGEMENT`,
+`REGISTRATION_SETTINGS`, `PARTICIPATION`, `TICKET_OPERATIONS`, or
+`ADMINISTRATIVE_OVERRIDES`), `q`, `page`, and `page_size` (maximum 100).
+
+Participation and ticket rows are scoped through the EventParticipation relation,
+and configuration rows through the EventRegistrationConfig relation. Results are
+ordered by `occurred_at` descending and then audit id descending. Search matches
+safe action, actor-name, and participant-name fields only. The projection exposes
+participant identity, operation title, safe previous/resulting values, recorded
+restriction, capacity released, ticket public reference, and (only for staff
+with `EVENTS_PARTICIPATION_OVERRIDE`) the recorded override justification. Raw
+metadata, credentials, ciphertext, digests, QR payloads, and secrets are never
+returned. Older records with incomplete metadata remain readable with null
+structured fields; values are not inferred or backfilled. Ticket issuance is
+represented by the existing registration-confirmed/rejoined audit operation
+because no separate ticket-issuance audit action exists.
+
+The endpoint excludes participation-related rows before pagination and counts
+when the caller lacks `EVENTS_PARTICIPATION_READ`; it does not introduce a new
+capability or alter existing audit records. Regression specifications were added
+but remain unexecuted under the pre-Phase-9 testing policy.
 
 ### Protected staff media access (2026-12-02)
 
@@ -1284,6 +1312,18 @@ maintained counters. Ticket validity is evaluated dynamically from Event,
 Participation, Person, and User state; account deactivation or Person archival
 suspends effective validity without releasing capacity. Ticket history is not
 deleted, and permanently invalidated credentials are never reactivated.
+
+Administrative participation lifecycle overrides write append-only
+`EVENT_REGISTRATION_OVERRIDE` metadata for new operations. The audit row's
+top-level actor, timestamp and `EventParticipation` entity identify the
+decision; metadata records the Event, operation type, justification, previous
+and resulting lifecycle/status values, the overridden restriction, the
+effective cancellation deadline, capacity reservations released, and the
+affected ticket public identifier when applicable. Configuration restriction
+overrides similarly record the Event, overridden restriction names, previous
+and resulting safe configuration values, effective cancellation deadline and
+justification. These fields are not backfilled onto older audit rows, which
+retain their historical shape.
 
 Secure ticket issuance is an injected Phase 3D boundary. Phase 3C fails closed
 when that issuer is unavailable or returns incomplete credential material, so

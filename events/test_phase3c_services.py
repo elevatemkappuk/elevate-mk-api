@@ -1,16 +1,18 @@
 from datetime import date, timedelta
 from unittest.mock import patch
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from accounts.models import User
+from audit.models import AuditEvent
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.registration_services import (
     CredentialInfrastructureUnavailable,
     TicketCredential,
     cancel_registration,
+    cancel_staff_participation,
     evaluate_ticket_validity,
     effective_registration_window,
     register_native,
@@ -22,6 +24,7 @@ from events.registration_services import (
     update_registration_config,
     validate_contact_email,
     validate_registration_config,
+    override_registration_lifecycle,
 )
 from events.services import transition_event, update_event
 from memberships.models import Membership
@@ -257,6 +260,104 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertFalse(ticket.is_current)
         self.assertEqual(ticket.status, Ticket.Status.REVOKED)
         self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_staff_cancellation_after_deadline_requires_explicit_override(self, _has_capability):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        after_deadline = self.config.cancellation_deadline + timedelta(seconds=1)
+
+        with self.assertRaisesMessage(ValidationError, "cancellation deadline has passed"):
+            cancel_staff_participation(participation_id=participation.pk, actor=self.user, now=after_deadline)
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(ticket.is_current)
+
+        override_registration_lifecycle(
+            participation_id=participation.pk,
+            target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            actor=self.user,
+            justification="Approved operational cancellation after the deadline.",
+            now=after_deadline,
+        )
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CANCELLED)
+        self.assertFalse(ticket.is_current)
+        audit = AuditEvent.objects.get(
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+        )
+        self.assertEqual(audit.actor_user_id, self.user.pk)
+        self.assertEqual(audit.metadata["operation_type"], "PARTICIPATION_LIFECYCLE_OVERRIDE")
+        self.assertEqual(audit.metadata["event_id"], self.event.pk)
+        self.assertEqual(audit.metadata["previous_lifecycle"], EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertEqual(audit.metadata["new_lifecycle"], EventParticipation.RegistrationLifecycle.CANCELLED)
+        self.assertEqual(audit.metadata["previous_registration_status"], EventParticipation.Status.REGISTERED)
+        self.assertEqual(audit.metadata["new_registration_status"], EventParticipation.Status.CANCELLED)
+        self.assertEqual(audit.metadata["overridden_restriction"], "CANCELLATION_DEADLINE")
+        self.assertEqual(audit.metadata["effective_cancellation_deadline"], self.config.cancellation_deadline.isoformat())
+        self.assertEqual(audit.metadata["capacity_reservations_released"], 1)
+        self.assertEqual(audit.metadata["ticket_public_id"], str(ticket.public_id))
+        self.assertEqual(audit.metadata["justification"], "Approved operational cancellation after the deadline.")
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE, entity_type="EventParticipation", entity_id=str(participation.pk)).count(), 1)
+        self.assertEqual(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_TICKET_INVALIDATED, entity_type="EventParticipation", entity_id=str(participation.pk)).count(), 1)
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_registration_config_override_records_restriction_values_and_effective_deadline(self, _has_capability):
+        new_opening = self.event.start_at - timedelta(days=2)
+        override_registration_config(
+            event_id=self.event.pk,
+            actor=self.user,
+            expected_revision=self.config.revision,
+            registration_open_at=new_opening,
+            is_paused=True,
+            justification="Approved temporary registration restriction.",
+        )
+        audit = AuditEvent.objects.get(
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventRegistrationConfig",
+            entity_id=str(self.config.pk),
+        )
+        self.assertEqual(audit.metadata["operation_type"], "REGISTRATION_CONFIG_OVERRIDE")
+        self.assertEqual(audit.metadata["event_id"], self.event.pk)
+        self.assertEqual(audit.metadata["overridden_restrictions"], ["is_paused", "registration_open_at"])
+        self.assertEqual(audit.metadata["previous_values"]["registration_open_at"], self.config.registration_open_at.isoformat())
+        self.assertEqual(audit.metadata["new_values"]["registration_open_at"], new_opening.isoformat())
+        self.assertEqual(audit.metadata["effective_cancellation_deadline"], self.config.cancellation_deadline.isoformat())
+        self.assertEqual(audit.metadata["justification"], "Approved temporary registration restriction.")
+
+    @patch("events.registration_services.user_has_capability", return_value=False)
+    def test_rejected_registration_override_writes_no_success_audit(self, _has_capability):
+        with self.assertRaises(PermissionDenied):
+            override_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                expected_revision=self.config.revision,
+                is_paused=True,
+                justification="Unauthorized attempt.",
+            )
+        self.assertFalse(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE).exists())
+
+    @patch("events.registration_services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_lifecycle_override_rolls_back_when_audit_persistence_fails(self, _has_capability, _record_audit):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        with self.assertRaises(RuntimeError):
+            override_registration_lifecycle(
+                participation_id=participation.pk,
+                target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+                actor=self.user,
+                justification="Approved operational cancellation.",
+                now=self.config.cancellation_deadline + timedelta(seconds=1),
+            )
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertTrue(ticket.is_current)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_reconfirmation_deadline_is_capped_at_event_start_and_stale_versions_rejected(self):

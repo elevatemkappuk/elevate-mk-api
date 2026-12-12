@@ -82,6 +82,19 @@ def _require_justification(justification):
     return value
 
 
+def _audit_value(value):
+    """Return a stable JSON-safe audit value without exposing sensitive material."""
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _capacity_reservation_units(lifecycle):
+    """Mirror the derived capacity model: one active reservation per active participation."""
+    return int(lifecycle in {
+        EventParticipation.RegistrationLifecycle.CONFIRMED,
+        EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+    })
+
+
 def _audit(*, action, actor, participation=None, event=None, metadata=None, request=None):
     subject = participation.person if participation is not None else None
     entity = participation or event
@@ -232,6 +245,26 @@ def staff_reconfirmation_action_eligibility(*, participation, now=None):
     return {"allowed": True, "message": None}
 
 
+def cancellation_action_eligibility(*, participation, now=None):
+    """Project ordinary versus explicit cancellation-override availability."""
+    now = now or timezone.now()
+    lifecycle = effective_registration_lifecycle(participation=participation, now=now)
+    if lifecycle in {None, EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED}:
+        return {"ordinary_allowed": False, "override_available": False, "message": None}
+    if participation.event.status == Event.Status.CANCELLED or participation.event.is_archived:
+        return {"ordinary_allowed": False, "override_available": False, "message": None}
+    try:
+        config = participation.event.registration_config
+    except EventRegistrationConfig.DoesNotExist:
+        config = None
+    window = effective_registration_window(event=participation.event, config=config)
+    if window is not None and now >= window.cancellation_deadline:
+        if now >= participation.event.start_at:
+            return {"ordinary_allowed": False, "override_available": False, "message": "Cancellation is unavailable after the Event has started."}
+        return {"ordinary_allowed": False, "override_available": True, "message": "The cancellation deadline has passed. An authorized administrative override is required."}
+    return {"ordinary_allowed": True, "override_available": False, "message": None}
+
+
 def validate_registration_config(*, event, config, now=None):
     now = now or timezone.now()
     if config is None:
@@ -338,17 +371,28 @@ def override_registration_config(*, event_id, actor, expected_revision=None, jus
         raise ValidationError({"configuration": "Only opening, closing, cancellation deadline and pause restrictions may be overridden."})
     if not changes:
         raise ValidationError({"configuration": "Select a registration restriction to override."})
+    previous_values = {key: _audit_value(getattr(config, key)) for key in changes}
     for key, value in changes.items():
         setattr(config, key, value)
     config.full_clean()
     config.revision += 1
     config.save()
+    effective_window = effective_registration_window(event=event, config=config)
     record_audit_event(
         action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
         actor_user=actor,
         entity_type="EventRegistrationConfig",
         entity_id=config.pk,
-        metadata={"operation": "REGISTRATION_CONFIG_OVERRIDE", "changed_fields": sorted(changes), "justification_provided": True},
+        metadata={
+            "operation_type": "REGISTRATION_CONFIG_OVERRIDE",
+            "event_id": event.pk,
+            "overridden_restrictions": sorted(changes),
+            "previous_values": previous_values,
+            "new_values": {key: _audit_value(getattr(config, key)) for key in changes},
+            "effective_cancellation_deadline": _audit_value(effective_window.cancellation_deadline),
+            "justification": justification,
+            "justification_provided": True,
+        },
         subject_person=None,
         request_id=(request.headers.get("X-Request-ID") if request else None),
         ip_address=(request.META.get("REMOTE_ADDR") if request else None),
@@ -616,6 +660,41 @@ def cancel_registration(*, participation_id, actor, request=None, now=None):
     if expired:
         raise ValidationError({"registration": "Expired registrations cannot be cancelled."})
     return participation
+
+
+def cancel_staff_participation(*, participation_id, actor, request=None, now=None):
+    """Cancel a participation through the ordinary staff-management path.
+
+    This path is deliberately separate from lifecycle overrides so a staff
+    cancellation cannot bypass the effective cancellation deadline.
+    """
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    now = now or timezone.now()
+    with transaction.atomic():
+        _lock_subject(person_id=None, user_id=actor.pk)
+        identity = EventParticipation.objects.get(pk=participation_id)
+        event = Event.objects.select_for_update().get(pk=identity.event_id)
+        _ensure_event_registration_actionable(event=event)
+        participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
+        config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+        ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        if _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now):
+            raise ValidationError({"registration": "Expired registrations cannot be cancelled."})
+        window = effective_registration_window(event=event, config=config)
+        if window is not None and now >= window.cancellation_deadline:
+            raise ValidationError({"cancellation": "The cancellation deadline has passed. Use an explicit administrative override if permitted."})
+        if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED:
+            return participation
+        _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="registration_cancelled")
+        participation.status = EventParticipation.Status.CANCELLED
+        participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+        participation.registration_lifecycle_changed_at = now
+        participation.registration_version += 1
+        participation.reconfirmation_deadline = None
+        participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+        _audit(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, actor=actor, participation=participation, metadata={"capacity_released": True, "ordinary_cancellation": True}, request=request)
+        enqueue_event_notification(participation=participation, kind="REGISTRATION_CANCELLED")
+        return participation
 
 
 def _set_reconfirmation_locked(*, participation, event, expected_registration_version, now):
@@ -986,6 +1065,8 @@ def _override_registration_lifecycle_locked(*, participation_id, target_lifecycl
     identity = EventParticipation.objects.get(pk=participation_id)
     event = Event.objects.select_for_update().get(pk=identity.event_id)
     _ensure_event_registration_actionable(event=event)
+    if target_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED and event.start_at <= now:
+        raise ValidationError({"cancellation": "Cancellation is unavailable after the Event has started."})
     participation = EventParticipation.objects.select_for_update().select_related("person").get(pk=identity.pk)
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request=request)
     config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
@@ -996,6 +1077,11 @@ def _override_registration_lifecycle_locked(*, participation_id, target_lifecycl
         target_lifecycle = EventParticipation.RegistrationLifecycle(target_lifecycle)
     except ValueError as exc:
         raise ValidationError({"target_lifecycle": "Unsupported registration lifecycle."}) from exc
+    previous_lifecycle = participation.registration_lifecycle
+    previous_status = participation.status
+    previous_reservation_units = _capacity_reservation_units(previous_lifecycle)
+    effective_window = effective_registration_window(event=event, config=config)
+    effective_cancellation_deadline = effective_window.cancellation_deadline if effective_window else event.start_at
     if target_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
         _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
         participation.status = EventParticipation.Status.REGISTERED
@@ -1010,10 +1096,30 @@ def _override_registration_lifecycle_locked(*, participation_id, target_lifecycl
         participation.reconfirmation_deadline = None
     else:
         raise ValidationError({"target_lifecycle": "Unsupported administrative lifecycle target."})
+    new_reservation_units = _capacity_reservation_units(target_lifecycle)
     participation.registration_lifecycle_changed_at = now
     participation.registration_version += 1
     participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
-    _audit(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE, actor=actor, participation=participation, metadata={"target_lifecycle": target_lifecycle, "justification_provided": bool(justification)}, request=request)
+    _audit(
+        action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+        actor=actor,
+        participation=participation,
+        metadata={
+            "operation_type": "PARTICIPATION_LIFECYCLE_OVERRIDE",
+            "event_id": event.pk,
+            "justification": justification,
+            "previous_lifecycle": previous_lifecycle,
+            "new_lifecycle": target_lifecycle,
+            "previous_registration_status": previous_status,
+            "new_registration_status": participation.status,
+            "overridden_restriction": "CANCELLATION_DEADLINE" if target_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED else "REGISTRATION_LIFECYCLE",
+            "effective_cancellation_deadline": _audit_value(effective_cancellation_deadline),
+            "capacity_reservations_released": previous_reservation_units - new_reservation_units,
+            "ticket_public_id": str(ticket.public_id) if ticket is not None and target_lifecycle in {EventParticipation.RegistrationLifecycle.CANCELLED, EventParticipation.RegistrationLifecycle.EXPIRED} else None,
+            "justification_provided": True,
+        },
+        request=request,
+    )
     if target_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
         enqueue_event_notification(participation=participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
     return participation

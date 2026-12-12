@@ -375,6 +375,17 @@ class EventActivityEntrySerializer(serializers.Serializer):
     media = EventActivityMediaSummarySerializer(allow_null=True)
     previous_media = EventActivityMediaSummarySerializer(allow_null=True)
     reason = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    category = serializers.CharField(required=False)
+    operation_title = serializers.CharField(required=False)
+    participant = serializers.DictField(allow_null=True, required=False)
+    summary = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    previous_values = serializers.DictField(allow_null=True, required=False)
+    resulting_values = serializers.DictField(allow_null=True, required=False)
+    overridden_restriction = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    effective_cancellation_deadline = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    capacity_reservations_released = serializers.IntegerField(allow_null=True, required=False)
+    ticket_public_id = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    override_justification = serializers.CharField(allow_blank=True, allow_null=True, required=False)
 
 
 class EventMediaSerializer(serializers.ModelSerializer):

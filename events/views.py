@@ -19,7 +19,8 @@ from django.utils.http import content_disposition_header
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from events.media_access import can_read_media, media_access_payload
 from events.agenda_serializers import EventDeletionAgendaReviewSerializer
-from events.models import Event, EventCategory, EventMedia, EventPublicationSchedule, EventSeries, EventTag, Venue
+from events.models import Event, EventCategory, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventTag, Venue
+from people.models import Person
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaRemovalSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
     EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesRecurrencePreviewSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
@@ -365,6 +366,23 @@ _MEDIA_ACTIVITY_FIELDS = frozenset({
 })
 _ASSIGNMENT_ACTIVITY_FIELDS = frozenset({"primary_role", "removed_at"})
 _AGENDA_ACTIVITY_FIELDS = frozenset({"start_at", "publication_status"})
+_EVENT_ACTIVITY_CATEGORIES = frozenset({"EVENT_MANAGEMENT", "REGISTRATION_SETTINGS", "PARTICIPATION", "TICKET_OPERATIONS", "ADMINISTRATIVE_OVERRIDES"})
+_PARTICIPATION_ACTIONS = frozenset({AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED, AuditEvent.Action.EVENT_REGISTRATION_REJOINED, AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED, AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED, AuditEvent.Action.EVENT_REGISTRATION_EXPIRED})
+_TICKET_ACTIONS = frozenset({AuditEvent.Action.EVENT_TICKET_INVALIDATED, AuditEvent.Action.EVENT_TICKET_REPLACED, AuditEvent.Action.EVENT_TICKET_RESENT})
+_CONFIGURATION_FIELDS = frozenset({"registration_method", "eligibility_policy", "capacity", "registration_open_at", "registration_close_at", "cancellation_deadline", "is_paused"})
+_ACTIVITY_TITLES = {
+    AuditEvent.Action.EVENT_CREATED: "Event created", AuditEvent.Action.EVENT_UPDATED: "Event updated",
+    AuditEvent.Action.EVENT_PUBLISHED: "Event published", AuditEvent.Action.EVENT_UNPUBLISHED: "Event unpublished",
+    AuditEvent.Action.EVENT_CANCELLED: "Event cancelled", AuditEvent.Action.EVENT_POSTPONED: "Event postponed",
+    AuditEvent.Action.EVENT_ARCHIVED: "Event archived", AuditEvent.Action.EVENT_RESTORED: "Event reinstated",
+    AuditEvent.Action.EVENT_DELETED: "Event deleted", AuditEvent.Action.EVENT_PUBLICATION_SCHEDULED: "Publication scheduled",
+    AuditEvent.Action.EVENT_PUBLICATION_CANCELLED: "Publication schedule cancelled",
+    AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED: "Registration confirmed", AuditEvent.Action.EVENT_REGISTRATION_REJOINED: "Registration rejoined",
+    AuditEvent.Action.EVENT_REGISTRATION_CANCELLED: "Registration cancelled", AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED: "Reconfirmation requested",
+    AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMED: "Participation reconfirmed", AuditEvent.Action.EVENT_REGISTRATION_EXPIRED: "Registration expired",
+    AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE: "Administrative override", AuditEvent.Action.EVENT_TICKET_INVALIDATED: "Ticket invalidated",
+    AuditEvent.Action.EVENT_TICKET_REPLACED: "Ticket replaced", AuditEvent.Action.EVENT_TICKET_RESENT: "Ticket resent",
+}
 
 
 def _activity_text(value):
@@ -435,19 +453,106 @@ def _media_owner_ids(*, owner_field, owner_id):
     )
 
 
-def _activity_response(*, owner_type, owner_id):
+def _activity_category(item):
+    if item.action in _TICKET_ACTIONS:
+        return "TICKET_OPERATIONS"
+    if item.action in _PARTICIPATION_ACTIONS:
+        return "PARTICIPATION"
+    if item.action == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE:
+        return "ADMINISTRATIVE_OVERRIDES"
+    if item.entity_type == "EventRegistrationConfig":
+        return "REGISTRATION_SETTINGS"
+    return "EVENT_MANAGEMENT"
+
+
+def _safe_activity_values(values):
+    if not isinstance(values, dict):
+        return {}
+    return {
+        key: _activity_text(value)
+        for key, value in values.items()
+        if key in _CONFIGURATION_FIELDS and (isinstance(value, (str, int, float, bool)) or value is None)
+    }
+
+
+def _activity_structured_fields(item, *, participant, can_view_override_reason):
+    metadata = item.metadata if isinstance(item.metadata, dict) else {}
+    category = _activity_category(item)
+    previous_values = _safe_activity_values(metadata.get("previous_values"))
+    resulting_values = _safe_activity_values(metadata.get("new_values"))
+    if item.action == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE:
+        previous_values.update({key: metadata[key] for key in ("previous_lifecycle", "previous_registration_status") if metadata.get(key) is not None})
+        resulting_values.update({key: metadata[key] for key in ("new_lifecycle", "new_registration_status") if metadata.get(key) is not None})
+    title = _ACTIVITY_TITLES.get(item.action, item.action.replace("_", " ").title())
+    if item.entity_type == "EventRegistrationConfig" and metadata.get("operation", metadata.get("operation_type")) == "REGISTRATION_CONFIG_UPDATED":
+        title = "Registration settings updated"
+        category = "REGISTRATION_SETTINGS"
+    return {
+        "category": category,
+        "operation_title": title,
+        "participant": participant,
+        "summary": title,
+        "previous_values": previous_values or None,
+        "resulting_values": resulting_values or None,
+        "overridden_restriction": metadata.get("overridden_restriction") if isinstance(metadata.get("overridden_restriction"), str) else None,
+        "effective_cancellation_deadline": metadata.get("effective_cancellation_deadline") if isinstance(metadata.get("effective_cancellation_deadline"), str) else None,
+        "capacity_reservations_released": metadata.get("capacity_reservations_released") if isinstance(metadata.get("capacity_reservations_released"), int) else None,
+        "ticket_public_id": metadata.get("ticket_public_id") if isinstance(metadata.get("ticket_public_id"), str) else None,
+        "override_justification": metadata.get("justification") if can_view_override_reason and isinstance(metadata.get("justification"), str) else None,
+    }
+
+
+def _activity_response(*, owner_type, owner_id, request=None, include_participation=False, can_view_override_reason=False):
     owner_field = "event_id" if owner_type == "event" else "series_id"
     entity_type = "Event" if owner_type == "event" else "EventSeries"
     assignment_entity_type = "EventSpeaker" if owner_type == "event" else "EventSeriesSpeaker"
     assignment_metadata_key = "event_id" if owner_type == "event" else "series_id"
-    query = AuditEvent.objects.filter(audit_domain=AuditEvent.Domain.OPERATIONAL).filter(
+    scope = (
         Q(entity_type=entity_type, entity_id=str(owner_id))
         | Q(entity_type="EventMedia", entity_id__in=_media_owner_ids(owner_field=owner_field, owner_id=owner_id))
         | Q(entity_type=assignment_entity_type, **{f"metadata__{assignment_metadata_key}": owner_id})
         | Q(entity_type="EventAgenda", metadata__event_id=owner_id)
         | Q(entity_type="EventAgendaItem", metadata__event_id=owner_id)
-    ).select_related("actor_user").order_by("-occurred_at", "-id")[:100]
-    records = list(query)
+    )
+    if owner_type == "event" and include_participation:
+        participation_ids = EventParticipation.objects.filter(event_id=owner_id).annotate(audit_entity_id=Cast("pk", output_field=CharField())).values("audit_entity_id")
+        config_ids = EventRegistrationConfig.objects.filter(event_id=owner_id).annotate(audit_entity_id=Cast("pk", output_field=CharField())).values("audit_entity_id")
+        scope |= Q(entity_type="EventParticipation", entity_id__in=Subquery(participation_ids))
+        scope |= Q(entity_type="EventRegistrationConfig", entity_id__in=Subquery(config_ids))
+    query = AuditEvent.objects.filter(audit_domain=AuditEvent.Domain.OPERATIONAL).filter(scope)
+    if request is not None and owner_type == "event":
+        category = request.query_params.get("category")
+        category_queries = {
+            "EVENT_MANAGEMENT": Q(entity_type__in={"Event", "EventMedia", "EventSpeaker", "EventAgenda", "EventAgendaItem"}),
+            "REGISTRATION_SETTINGS": Q(entity_type="EventRegistrationConfig", action=AuditEvent.Action.EVENT_UPDATED),
+            "PARTICIPATION": Q(entity_type="EventParticipation", action__in=_PARTICIPATION_ACTIONS),
+            "TICKET_OPERATIONS": Q(entity_type="EventParticipation", action__in=_TICKET_ACTIONS),
+            "ADMINISTRATIVE_OVERRIDES": Q(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE),
+        }
+        if category in _EVENT_ACTIVITY_CATEGORIES:
+            query = query.filter(category_queries[category])
+        search = request.query_params.get("q", "").strip()
+        if search:
+            matching_person_ids = Person.objects.filter(
+                Q(first_name__icontains=search) | Q(last_name__icontains=search) | Q(primary_email__icontains=search)
+            ).values("pk")
+            participant_search = EventParticipation.objects.filter(
+                event_id=owner_id, person_id__in=Subquery(matching_person_ids)
+            ).annotate(audit_entity_id=Cast("pk", output_field=CharField())).values("audit_entity_id")
+            query = query.filter(Q(action__icontains=search) | Q(actor_user__person__first_name__icontains=search) | Q(actor_user__person__last_name__icontains=search) | Q(entity_id__in=Subquery(participant_search)))
+    query = query.select_related("actor_user").order_by("-occurred_at", "-id")
+    paginator = None
+    if request is not None and request.query_params:
+        paginator = PageNumberPagination()
+        paginator.page_size = 25
+        paginator.page_size_query_param = "page_size"
+        paginator.max_page_size = 100
+        records = list(paginator.paginate_queryset(query, request))
+    else:
+        records = list(query[:100])
+    participation_map = {}
+    if owner_type == "event" and include_participation:
+        participation_map = {str(row.pk): {"id": row.person_id, "name": str(row.person)} for row in EventParticipation.objects.filter(event_id=owner_id).select_related("person")}
     result = []
     for item in records:
         is_media = item.entity_type == "EventMedia"
@@ -461,7 +566,7 @@ def _activity_response(*, owner_type, owner_id):
             operation = "added" if is_media else "series_created"
         elif operation == "updated":
             operation = "details_updated" if is_media else "series_updated"
-        result.append({
+        row = {
             "id": item.id,
             "action": item.action,
             "entity_type": item.entity_type,
@@ -471,9 +576,15 @@ def _activity_response(*, owner_type, owner_id):
             "operation": operation or None,
             "media": snapshot,
             "previous_media": previous,
-            "reason": metadata.get("reason") if item.entity_type == "Event" and isinstance(metadata.get("reason"), str) else None,
-        })
-    return result
+            "reason": metadata.get("reason") if (
+                (item.entity_type == "Event" or item.action in _TICKET_ACTIONS)
+                and isinstance(metadata.get("reason"), str)
+            ) else None,
+        }
+        if owner_type == "event":
+            row.update(_activity_structured_fields(item, participant=participation_map.get(str(item.entity_id)) if item.entity_type == "EventParticipation" else None, can_view_override_reason=can_view_override_reason))
+        result.append(row)
+    return (result, paginator) if paginator is not None else result
 
 
 class ActivityDenialLoggingMixin:
@@ -497,7 +608,18 @@ class EventActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIView):
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_READ, request):
             self.permission_denied(request, message="You do not have the required capability.")
-        return Response(_activity_response(owner_type="event", owner_id=pk))
+        can_read_participation = permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request)
+        data = _activity_response(
+            owner_type="event",
+            owner_id=pk,
+            request=request,
+            include_participation=can_read_participation,
+            can_view_override_reason=permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE, request),
+        )
+        if request.query_params:
+            rows, paginator = data
+            return paginator.get_paginated_response(EventActivityEntrySerializer(rows, many=True).data)
+        return Response(EventActivityEntrySerializer(data, many=True).data)
 
 
 class EventSeriesActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIView):

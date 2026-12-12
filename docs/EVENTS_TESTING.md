@@ -383,6 +383,15 @@ denials are not persisted while authenticated admission and capability denials
 are audited without request metadata leakage.
 Tests remain **Implemented / Unexecuted**.
 
+## Event participation activity API coverage
+
+The Event activity endpoint now has regression specifications for participation
+and ticket-operation projection, administrative override metadata, stable
+participant scoping, opt-in category pagination, legacy list compatibility,
+and redaction of override justification without the override capability. The
+specifications do not execute during intermediate phases; Django checks and
+the full API suite remain deferred to final hardening.
+
 ## Speaker Management V1 Phase 3 assignment coverage
 
 Phase 3 adds 12 targeted assignment tests in `events/test_speaker_assignments.py`
@@ -721,8 +730,13 @@ registration and derived capacity, cancellation and permanent ticket
 invalidation, reconfirmation deadline/version handling, method locking, and
 Contact email validation. Additional final-hardening coverage remains required
 for PostgreSQL concurrency races, account-deactivation ordering, capability
-scope/escalation, administrative override invariants, audit rollback, and
-dynamic ticket validity across authoritative identity state. Automated tests
+scope/escalation, and dynamic ticket validity across authoritative identity
+state. The Phase 3C service tests also cover the additive self-contained audit
+metadata for participation cancellation overrides, registration-configuration
+restriction overrides, accurate capacity reservation release, rejected
+authorization, duplicate prevention within one operation, and rollback when
+audit persistence fails. These tests are **Implemented / Unexecuted**; they do
+not modify historical audit rows. Automated tests
 remain deferred and must not be reported as passed.
 
 ## Phase 3D secure credential and notification coverage

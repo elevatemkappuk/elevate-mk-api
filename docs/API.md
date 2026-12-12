@@ -313,7 +313,7 @@ baseline and working-tree review limitations.
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
-| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ`; participation/ticket/configuration activity additionally requires `EVENTS_PARTICIPATION_READ` |
 | `POST` | `/api/v1/events/{id}/{transition}/` | CRM session; mapped transition capability (`publish`, `unpublish`, `cancel`, `postpone`, `archive`, or `restore`) |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |

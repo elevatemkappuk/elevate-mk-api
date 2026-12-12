@@ -1574,6 +1574,73 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertIn("owner_type=event", denied.output[0])
         self.assertIn(f"owner_id={self.event.pk}", denied.output[0])
 
+    def test_event_activity_projects_participation_and_ticket_operations_without_metadata_leakage(self):
+        person = Person.objects.create(first_name="Activity", last_name="Participant", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(
+            event=self.event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            status=EventParticipation.Status.CANCELLED,
+            registered_at=timezone.now(),
+        )
+        AuditEvent.objects.create(
+            actor_user=self.admin,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={
+                "operation_type": "PARTICIPATION_LIFECYCLE_OVERRIDE",
+                "previous_lifecycle": "PENDING_RECONFIRMATION",
+                "new_lifecycle": "CANCELLED",
+                "previous_registration_status": "REGISTERED",
+                "new_registration_status": "CANCELLED",
+                "overridden_restriction": "CANCELLATION_DEADLINE",
+                "effective_cancellation_deadline": "2026-12-12T12:00:00+00:00",
+                "capacity_reservations_released": 1,
+                "justification": "Approved operational correction",
+                "credential_digest": "must-not-leak",
+            },
+        )
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_TICKET_INVALIDATED,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"reason": "registration_cancelled", "ticket_public_id": "ticket-reference"},
+        )
+        response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES&page_size=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        row = response.data["results"][0]
+        self.assertEqual(row["participant"], {"id": person.pk, "name": str(person)})
+        self.assertEqual(row["previous_values"]["previous_lifecycle"], "PENDING_RECONFIRMATION")
+        self.assertEqual(row["resulting_values"]["new_lifecycle"], "CANCELLED")
+        self.assertEqual(row["capacity_reservations_released"], 1)
+        self.assertEqual(row["override_justification"], "Approved operational correction")
+        self.assertNotIn("credential_digest", str(response.data))
+        ticket_response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?category=TICKET_OPERATIONS&page_size=25")
+        self.assertEqual(ticket_response.status_code, 200)
+        self.assertEqual(ticket_response.data["results"][0]["reason"], "registration_cancelled")
+        self.assertEqual(ticket_response.data["results"][0]["ticket_public_id"], "ticket-reference")
+        search_response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?page=1&page_size=25&q=Activity")
+        self.assertEqual(search_response.status_code, 200)
+
+    def test_event_activity_keeps_legacy_list_shape_and_redacts_override_justification_without_override_capability(self):
+        person = Person.objects.create(first_name="Read", last_name="Only", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(event=self.event, person=person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"justification": "private reason", "overridden_restriction": "CANCELLATION_DEADLINE"},
+        )
+        response = self._client(self.viewer).get(f"/api/v1/events/{self.event.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.data, list)
+        row = next(row for row in response.data if row["action"] == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE)
+        self.assertIsNone(row["override_justification"])
+
     def test_precreation_recurrence_preview_returns_occurrences_without_persisting_series(self):
         client = self._client(self.manager)
         before = EventSeries.objects.count()
