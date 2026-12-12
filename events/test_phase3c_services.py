@@ -205,6 +205,22 @@ class Phase3CLifecycleServiceTests(TestCase):
             )
 
     @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_cancelled_event_rejects_ordinary_registration_config_update(self, _has_capability):
+        self.event.status = Event.Status.CANCELLED
+        self.event.save(update_fields=["status"])
+        revision = self.config.revision
+        with self.assertRaisesMessage(ValidationError, "Cancelled Events do not allow registration changes"):
+            update_registration_config(
+                event_id=self.event.pk,
+                actor=self.user,
+                expected_revision=revision,
+                is_paused=True,
+            )
+        self.config.refresh_from_db()
+        self.assertFalse(self.config.is_paused)
+        self.assertEqual(self.config.revision, revision)
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
     def test_configuration_method_locks_after_established_registration(self, _has_capability):
         self.config.registration_method = EventRegistrationConfig.RegistrationMethod.EXTERNAL
         self.config.save(update_fields=["registration_method"])
