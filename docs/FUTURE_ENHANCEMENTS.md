@@ -6,6 +6,108 @@ This document tracks approved future enhancements that are intentionally exclude
 
 An enhancement recorded here does not constitute authorization to implement it. Each enhancement requires separate requirements review, architectural assessment and explicit implementation approval.
 
+## Community mockup functional gap assessment
+
+Assessment status: **Completed read-only assessment; not an implementation
+authorization.** This checkpoint records the comparison of the supplied
+Community landing mockup with the current API, Community and CRM capabilities.
+It uses the following classifications: **Implemented**, **Partial**,
+**Backend/domain only**, **Not implemented**, and **Deferred/proposed**.
+
+### Current implemented domains
+
+- **Identity and member access:** Join, membership eligibility, account setup,
+  authenticated sessions, guarded Community routes, password recovery and
+  account management are available.
+- **Member profile:** My Profile, Edit Profile, Account & Preferences, profile
+  completion, private profile photos and the shared Community design system
+  improvements are retained as completed application work.
+- **Directory and connections:** Privacy-aware member discovery, profiles,
+  connection requests and accepted-connection contact access are available.
+- **Community Feed:** Purpose-led asks, offers, opportunities and updates,
+  audience visibility, replies, reporting and bounded moderation are available.
+- **Event content and discovery:** Authorized Event discovery, detail content,
+  related Speakers, Sponsors and Series, media, calendar download, sharing and
+  the request-time Next Event selection are implemented/source-inspected.
+  Next Event is based on the earliest eligible published upcoming Event and
+  excludes cancelled and postponed Events; it is not staff-selected promotion.
+
+### Partial or domain-only functionality
+
+- **Community landing integration:** A limited member dashboard/feed preview is
+  available, while full feed filtering and pagination remain in the dedicated
+  Community workspace. The unified landing redesign and its runtime acceptance
+  are temporarily paused.
+- **Event promotion:** Event governance, promotional fields and approved media
+  exist in backend/CRM work. Community authenticated members receive full
+  authorized Event content; the future guest/Mobile/Public-site promotional
+  preview experience is not a general Community member-offers or advertising
+  system.
+- **Search:** Directory member search and Event-specific search are available;
+  cross-domain global search is not.
+- **Business management:** CRM staff People, business, Sponsor and sponsorship
+  workflows exist, but no member-facing Community business-management or
+  ownership experience is integrated.
+- **EventParticipation:** Backend records support existing domain/import needs,
+  but no consumer registration, Going, participation or attendee API/UI is
+  available.
+
+### Missing mockup functionality
+
+The following capabilities shown or implied by the mockup are not currently
+implemented for Community: member Event Participation/Going, Saved Events,
+attendee visibility, ticketing, payments/refunds, waiting lists, attendance or
+QR check-in, Event networking, direct messaging, unread/push notifications,
+Event reminders/change notices, personalized People-to-meet recommendations,
+member-facing business management, cross-domain global search, and partner or
+member advertising placements. These gaps must not be represented by empty or
+fabricated cards.
+
+Event promotional previews are a separate, sanitized audience-authorized
+representation of an Event for future guest/Mobile/Public-site use. They are
+not Featured Event designation, future member offers, or partner advertising.
+Member offers require separate business, moderation, privacy and attribution
+requirements. Partner advertising requires separate commercial, CRM,
+disclosure and campaign-governance requirements. None is authorized by this
+assessment.
+
+### Cross-domain dependencies and proposed sequence
+
+The following is a proposed planning sequence only and does not approve any
+work:
+
+1. Complete Phase 2 implementation and Phase 2.12 hardening: runtime Event
+   detail and related-resource verification, authentication/authorization
+   failure states, protected media, canonical URL/origin behavior, migration
+   parity, browser acceptance and documentation consistency.
+2. Define a shared Participation contract across API, Community and Mobile,
+   including privacy, capacity, cancellation and revocation rules.
+3. Add ticketing, payments/refunds and waiting lists only after Participation,
+   finance, reconciliation and audit contracts are approved.
+4. Add attendance/QR check-in, notifications and Event reminders with explicit
+   retention, consent and operational controls.
+5. Add Event networking using the existing Connections foundation, followed by
+   member-facing business workflows with CRM/API ownership boundaries.
+6. Add privacy-aware global search and separately review promotional previews,
+   member offers and partner advertising.
+7. Resume Mobile Event development only after shared Participation, notification
+   and media contracts are stable and explicitly authorized.
+
+The unified Community homepage redesign and Mobile implementation are
+temporarily deferred for stakeholder review. Existing Profile, Edit Profile,
+Account & Preferences and shared design-system work is preserved and is not
+reclassified as deferred.
+
+### Outstanding Phase 2 implementation and verification
+
+The assessment does not close the remaining Phase 2 acceptance work. The
+outstanding record includes runtime/authenticated verification of Event detail,
+related-resource authorization and failure handling; protected media behavior;
+canonical sharing/origin integration; migration and deployment parity; and
+final cross-repository documentation consistency. Automated tests, browser UAT
+and final hardening remain subject to the project testing policy and must not be
+reported as passed without execution evidence.
+
 ## H7 deferral reconciliation
 
 These entries remain open deferrals, not resolved findings or permanent risk

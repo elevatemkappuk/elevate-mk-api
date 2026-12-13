@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 import warnings
+import logging
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from html import escape
@@ -26,7 +27,8 @@ from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
-from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.registration_services import apply_significant_event_change_reconfirmation
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
     LOCATION_AUDIT_REDACTED_FIELDS,
@@ -37,6 +39,10 @@ from events.location_contract import (
 from events.location_contract import LocationSource, RESTRICTED_LOCATION_FIELDS, SNAPSHOT_SCHEMA_VERSION, STRUCTURED_LOCATION_FIELDS
 from staff_access.models import CapabilityDefinition
 from staff_access.permissions import user_has_capability
+from notifications.event_notifications import enqueue_event_notification
+
+
+logger = logging.getLogger(__name__)
 
 
 ALLOWED_RICH_TEXT_TAGS = {"p", "br", "strong", "em", "ul", "ol", "li", "a", "h2", "h3", "blockquote"}
@@ -107,6 +113,50 @@ def _audit(*, action, event, actor, changes=None, metadata=None):
         changes=redact_location_audit_payload(changes or {}),
         metadata=metadata or {},
     )
+
+
+def _require_consumer_content_capability(actor, request=None, event=None):
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_CONSUMER_CONTENT_MANAGE, request=request):
+        try:
+            record_audit_event(
+                action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+                actor_user=actor if getattr(actor, "is_authenticated", False) else None,
+                entity_type="EventAuthorization",
+                entity_id=hashlib.sha256(f"event:{getattr(event, 'pk', None) or 'new'}".encode()).hexdigest()[:24],
+                metadata={"operation": "CONSUMER_CONTENT_MANAGE", "outcome": "DENIED"},
+                request_id=getattr(request, "request_id", None),
+            )
+        except Exception:
+            logger.exception("Unable to persist Event consumer-content authorization denial audit event.")
+        raise PermissionDenied("You do not have the required consumer content capability.")
+
+
+def _validate_promotional_values(*, event, values):
+    if "promotional_summary" in values:
+        values["promotional_summary"] = sanitize_description_html(values["promotional_summary"]).strip()
+        if len(values["promotional_summary"]) > 500:
+            raise ValidationError({"promotional_summary": "A promotional summary must be 500 characters or fewer."})
+    if values.get("public_promotion_enabled"):
+        visibility = values.get("visibility", event.visibility)
+        if visibility != Event.Visibility.MEMBERS_ONLY:
+            raise ValidationError({"public_promotion_enabled": "Promotion is only available for members-only Events."})
+        summary = values.get("promotional_summary", event.promotional_summary)
+        if not str(summary or "").strip():
+            raise ValidationError({"promotional_summary": "A promotional summary is required when promotion is enabled."})
+        if values.get("promotional_cover_media", event.promotional_cover_media) is None:
+            raise ValidationError({"promotional_cover_media": "An approved promotional cover is required when promotion is enabled."})
+    cover = values.get("promotional_cover_media", event.promotional_cover_media)
+    if cover is not None:
+        if cover.event_id != event.pk:
+            raise ValidationError({"promotional_cover_media": "The promotional cover must belong to this Event."})
+        if (
+            not cover.is_active
+            or cover.purpose != EventMedia.Purpose.COVER
+            or cover.media_kind != EventMedia.Kind.IMAGE
+            or cover.access_mode not in {EventMedia.AccessMode.PUBLIC, EventMedia.AccessMode.MEMBERS_ONLY}
+        ):
+            raise ValidationError({"promotional_cover_media": "The promotional cover must be an active eligible Event cover image."})
+    return values
 
 
 def _location_source(values, current=None):
@@ -343,8 +393,21 @@ def _resolve_event_taxonomy(*, category=None, tags=None):
     return category, [tags_by_id[tag_id] for tag_id in tag_ids]
 
 
+def _ensure_native_registration_config(event):
+    """Give newly created first-party occurrences the current native default."""
+    EventRegistrationConfig.objects.get_or_create(
+        event=event,
+        defaults={"registration_method": EventRegistrationConfig.RegistrationMethod.NATIVE},
+    )
+
+
 @transaction.atomic
 def create_event(*, actor, request=None, **values):
+    values.pop("expected_updated_at", None)
+    governance_fields = {"public_promotion_enabled", "promotional_summary", "promotional_cover_media"}
+    if governance_fields.intersection(values):
+        _require_consumer_content_capability(actor, request=request)
+        values = _validate_promotional_values(event=Event(), values=values)
     tags = values.pop("tags", None)
     values["category"], tags = _resolve_event_taxonomy(category=values.get("category"), tags=tags)
     values["description_html"] = sanitize_description_html(values.get("description_html", ""))
@@ -364,6 +427,7 @@ def create_event(*, actor, request=None, **values):
     event = Event(**values)
     event.full_clean()
     event.save()
+    _ensure_native_registration_config(event)
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
@@ -373,6 +437,21 @@ def create_event(*, actor, request=None, **values):
 @transaction.atomic
 def update_event(*, event, actor, request=None, **values):
     event = Event.objects.select_for_update().get(pk=event.pk)
+    expected_updated_at = values.pop("expected_updated_at", None)
+    governance_fields = {"public_promotion_enabled", "promotional_summary", "promotional_cover_media"}
+    if "visibility" in values and values["visibility"] != Event.Visibility.MEMBERS_ONLY and event.public_promotion_enabled:
+        governance_fields = governance_fields | {"visibility"}
+    if governance_fields.intersection(values):
+        _require_consumer_content_capability(actor, request=request, event=event)
+        if expected_updated_at is None:
+            raise ValidationError({"expected_updated_at": "The current Event timestamp is required for governance changes."})
+        if expected_updated_at != event.updated_at:
+            raise ValidationError({"expected_updated_at": "The Event changed; refresh and retry."})
+        values = _validate_promotional_values(event=event, values=values)
+    if "visibility" in values and values["visibility"] != Event.Visibility.MEMBERS_ONLY:
+        if event.public_promotion_enabled and "public_promotion_enabled" not in values:
+            values["public_promotion_enabled"] = False
+            values["promotional_cover_media"] = None
     if {"start_at", "end_at", "timezone"}.intersection(values):
         require_event_agenda_writable(event)
         validate_event_schedule_for_agenda(
@@ -399,18 +478,41 @@ def update_event(*, event, actor, request=None, **values):
     values["updated_by"] = actor
     venue_changed = "venue" in values and (event.venue_id != getattr(values["venue"], "pk", None))
     changed = {}
+    previous_governance = {
+        field: getattr(event, field)
+        for field in ("public_promotion_enabled", "promotional_summary", "promotional_cover_media_id")
+    }
     for key, value in values.items():
         if key == "updated_by":
             continue
         if hasattr(event, key) and getattr(event, key) != value:
             if key not in LOCATION_AUDIT_REDACTED_FIELDS:
-                changed[key] = {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
+                changed[key] = {"updated": True} if key == "promotional_summary" else {"from": _audit_value(getattr(event, key)), "to": _audit_value(value)}
             setattr(event, key, value)
     event.full_clean()
     event.save()
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, changes=changed)
+    significant_event_fields = {"start_at", "timezone", "venue", "venue_space", "format"}
+    if significant_event_fields.intersection(changed):
+        apply_significant_event_change_reconfirmation(event=event, actor=actor, request=request, changed_fields=changed.keys())
+    if "public_promotion_enabled" in values and previous_governance["public_promotion_enabled"] != event.public_promotion_enabled:
+        _audit(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            event=event,
+            actor=actor,
+            metadata={"operation": "consumer_promotion_enabled" if event.public_promotion_enabled else "consumer_promotion_disabled", "outcome": "SUCCEEDED"},
+        )
+    if "promotional_summary" in values and previous_governance["promotional_summary"] != event.promotional_summary:
+        _audit(action=AuditEvent.Action.EVENT_UPDATED, event=event, actor=actor, metadata={"operation": "promotional_summary_updated", "outcome": "SUCCEEDED"})
+    if "promotional_cover_media" in values and previous_governance["promotional_cover_media_id"] != event.promotional_cover_media_id:
+        _audit(
+            action=AuditEvent.Action.EVENT_UPDATED,
+            event=event,
+            actor=actor,
+            metadata={"operation": "promotional_cover_approved" if event.promotional_cover_media_id else "promotional_cover_withdrawn", "outcome": "SUCCEEDED"},
+        )
     return event
 
 
@@ -961,6 +1063,12 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     event.updated_by = actor
     event.full_clean()
     event.save()
+    if transition == "cancel":
+        for participation in EventParticipation.objects.select_related("person").filter(
+            event_id=event.pk,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+        ).order_by("pk"):
+            enqueue_event_notification(participation=participation, kind="EVENT_CANCELLED")
     changes = {"transition": transition}
     if administrative_override:
         changes.update({
@@ -1262,6 +1370,7 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
             },
         )
         if was_created:
+            _ensure_native_registration_config(event)
             event.tags.set(series.tags.all())
             _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
             created.append(event)
@@ -1323,6 +1432,7 @@ def series_recovery_apply(*, series, actor, reason, confirm, expected_revision, 
             "category": locked.category, "created_by": actor, "updated_by": actor,
         })
         if was_created:
+            _ensure_native_registration_config(event)
             event.tags.set(locked.tags.all())
             created.append(event)
     recovery.status = EventSeriesRecovery.Status.RESOLVED
@@ -1642,6 +1752,10 @@ def create_media(*, actor, uploaded_file=None, event=None, series=None, purpose,
         previous_cover.is_active = False
         previous_cover.revision += 1
         previous_cover.save(update_fields=["is_active", "revision", "updated_at"])
+        if event and event.promotional_cover_media_id == previous_cover.pk:
+            event.promotional_cover_media = None
+            event.public_promotion_enabled = False
+            event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     last_order = owner_media.filter(purpose=purpose, is_active=True).order_by("-display_order", "-id").values_list("display_order", flat=True).first()
     media = EventMedia(event=event, series=series, purpose=purpose, media_kind=media_kind, source_type=source_type, storage_object_key=key, external_provider=external_provider, external_video_id=external_video_id, original_filename=getattr(uploaded_file, "name", ""), mime_type=mime_type, file_size=getattr(uploaded_file, "size", None), title=title, caption=caption, alt_text=alt_text, access_mode=access_mode, uploaded_by=actor, display_order=(last_order + 1 if last_order is not None else 0))
     try:
@@ -1697,6 +1811,20 @@ def update_media(*, media, actor, expected_revision, **values):
         changes["alternative_text"] = {"updated": True}
     if previous_cover is not None:
         changes["cover"] = {"from": _media_audit_snapshot(previous_cover), "to": _media_audit_snapshot(media)}
+        if media.event_id:
+            event = media.event
+            if event.promotional_cover_media_id == previous_cover.pk:
+                event.promotional_cover_media = None
+                event.public_promotion_enabled = False
+                event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
+    if media.event_id and media.event.promotional_cover_media_id == media.pk and (
+        ("is_active" in values and not values["is_active"])
+        or ("access_mode" in values and values["access_mode"] not in {EventMedia.AccessMode.PUBLIC, EventMedia.AccessMode.MEMBERS_ONLY})
+    ):
+        event = media.event
+        event.promotional_cover_media = None
+        event.public_promotion_enabled = False
+        event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     if changes:
         media.full_clean()
         media.revision += 1
@@ -1783,6 +1911,11 @@ def remove_media(*, media, actor, expected_revision):
     media.is_active = False
     media.revision += 1
     media.save(update_fields=["is_active", "revision", "updated_at"])
+    if media.event_id and media.event.promotional_cover_media_id == media.pk:
+        event = media.event
+        event.promotional_cover_media = None
+        event.public_promotion_enabled = False
+        event.save(update_fields=["promotional_cover_media", "public_promotion_enabled", "updated_at"])
     _record_media_audit(media=media, actor=actor, operation="removed", changes={"is_active": {"from": True, "to": False}})
     if storage_key and not EventMedia.objects.filter(storage_object_key=storage_key, is_active=True).exclude(pk=media.pk).exists():
         transaction.on_commit(lambda key=storage_key: default_storage.delete(key))

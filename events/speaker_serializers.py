@@ -31,7 +31,7 @@ class SpeakerRepresentationSerializer(serializers.ModelSerializer):
         fields = [
             "id", "first_name", "last_name", "professional_headline", "job_title",
             "company_or_organisation", "industry", "areas_of_expertise", "biography",
-            "linkedin_url", "website_url", "is_archived", "privacy_restricted",
+            "linkedin_url", "website_url", "is_archived", "privacy_restricted", "consumer_visibility_enabled",
             "revision", "created_at", "updated_at", "event_assignment_count",
             "event_series_assignment_count",
             "photograph",
@@ -128,6 +128,11 @@ class SpeakerPrivacySerializer(serializers.Serializer):
         if not value.strip():
             raise serializers.ValidationError("A justification is required.")
         return value
+
+
+class SpeakerConsumerVisibilitySerializer(serializers.Serializer):
+    enabled = serializers.BooleanField()
+    expected_revision = serializers.IntegerField(min_value=1)
 
 
 class SpeakerDirectoryQuerySerializer(serializers.Serializer):

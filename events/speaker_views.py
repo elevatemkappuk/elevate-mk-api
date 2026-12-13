@@ -17,12 +17,12 @@ from audit.policies import get_speaker_privacy_audit_queryset_for_user
 from events.models import Speaker
 from events.speaker_serializers import (
     SpeakerActivitySerializer, SpeakerCreateSerializer, SpeakerDirectoryQuerySerializer,
-    SpeakerLifecycleSerializer, SpeakerPrivacyAuditSerializer, SpeakerPrivacySerializer,
+    SpeakerConsumerVisibilitySerializer, SpeakerLifecycleSerializer, SpeakerPrivacyAuditSerializer, SpeakerPrivacySerializer,
     SpeakerRepresentationSerializer, SpeakerUpdateSerializer,
 )
 from events.speaker_services import (
     archive_speaker, create_speaker, duplicate_candidate_summary, find_duplicate_candidates,
-    remove_speaker_privacy_restriction, restrict_speaker, restore_speaker, update_speaker,
+    remove_speaker_privacy_restriction, restrict_speaker, restore_speaker, set_speaker_consumer_visibility, update_speaker,
 )
 from events.assignment_services import upcoming_speaker_assignment_warnings
 from staff_access.models import CapabilityDefinition
@@ -254,6 +254,31 @@ class SpeakerPrivacyView(SpeakerBaseView):
                 speaker = restrict_speaker(speaker=speaker, actor=request.user, request=request, **values)
             else:
                 speaker = remove_speaker_privacy_restriction(speaker=speaker, actor=request.user, request=request, **values)
+        except PermissionDenied:
+            return self.deny()
+        except DjangoValidationError as exc:
+            return self.validation_error(exc)
+        return Response(SpeakerRepresentationSerializer(speaker).data)
+
+
+class SpeakerConsumerVisibilityView(SpeakerBaseView):
+    @extend_schema(request=SpeakerConsumerVisibilitySerializer, responses=SpeakerRepresentationSerializer)
+    def post(self, request, pk):
+        if not self.allowed(request, CapabilityDefinition.EVENTS_CONSUMER_CONTENT_MANAGE):
+            return self.deny()
+        serializer = SpeakerConsumerVisibilitySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            speaker = Speaker.objects.get(pk=pk)
+            speaker = set_speaker_consumer_visibility(
+                speaker=speaker,
+                actor=request.user,
+                enabled=serializer.validated_data["enabled"],
+                expected_revision=serializer.validated_data["expected_revision"],
+                request=request,
+            )
+        except Speaker.DoesNotExist:
+            raise Http404
         except PermissionDenied:
             return self.deny()
         except DjangoValidationError as exc:

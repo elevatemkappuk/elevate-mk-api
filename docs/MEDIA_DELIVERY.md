@@ -98,3 +98,13 @@ documents. Responses use `Cache-Control: no-store` to avoid intermediary
 retention after withdrawal or replacement. Bytes already delivered to a browser
 cannot be recalled. Production routing, CDN/CORS and public exposure remain
 deployment review items.
+
+## Phase 2.5 consumer delivery
+
+Consumer Event media uses separate backend authorization and API-streamed
+preview routes. Each request rechecks publication, parent ownership, active
+state, media kind, upload source and public/current-member audience. Consumer
+routes never return storage keys or signed URLs. Promotional covers require an
+approved public asset for anonymous preview. Event/Series media, Speaker photo,
+Sponsor logo and `.ics` calendar routes are implemented; Agenda media,
+participation, subscriptions and deep-link clients remain deferred.

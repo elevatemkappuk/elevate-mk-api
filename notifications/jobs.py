@@ -8,6 +8,8 @@ from threading import Event
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
 
@@ -25,6 +27,7 @@ from notifications.models import TransactionalEmailJob
 from notifications.services import send_transactional_email
 from people.models import Person
 from memberships.models import Membership
+from events.models import EventParticipation, Ticket
 
 
 logger = logging.getLogger(__name__)
@@ -102,6 +105,7 @@ def process_next_transactional_email_job():
             recipient_name=prepared["recipient_name"],
             template_id=prepared["template_id"],
             template_params=prepared["template_params"],
+            attachments=prepared.get("attachments"),
         )
     except TransactionalEmailConfigurationError:
         return _record_definitive_failure(job.id, "TRANSACTIONAL_EMAIL_CONFIGURATION")
@@ -167,6 +171,11 @@ def _prepare_send(job_id):
         return _prepare_staff_email_change_security_send(job)
     if job.job_type == TransactionalEmailJob.JobType.ADMIN_PASSWORD_RESET:
         return _prepare_administrative_password_reset_send(job)
+    if job.job_type in {
+        TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+        TransactionalEmailJob.JobType.EVENT_TICKET,
+    }:
+        return _prepare_event_send(job)
     invitation_id = job.invitation_id
     invitation = CommunityAccountInvitation.objects.select_for_update().get(pk=invitation_id)
     job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
@@ -193,6 +202,70 @@ def _prepare_send(job_id):
             "activation_url": build_community_activation_url(invitation=invitation, token=raw_token),
             "expires_in_hours": job.expires_in_hours,
         },
+    }
+
+
+def _prepare_event_send(job):
+    """Prepare an Event job while locked; provider calls happen after commit."""
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        return None
+    if job.participation_id is None:
+        locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
+        return None
+    participation = EventParticipation.objects.select_for_update().select_related("event", "person").get(pk=job.participation_id)
+    ticket = None
+    if job.ticket_id is not None:
+        ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id)
+    locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
+    if locked_job.resource_version != participation.registration_version:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_OBSOLETE")
+        return None
+    if not participation.person.primary_email:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
+        return None
+    try:
+        validate_email(participation.person.primary_email)
+    except ValidationError:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
+        return None
+    if ticket is not None:
+        from events.registration_services import evaluate_ticket_validity, render_opaque_ticket_qr_png
+        if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket)["valid"]:
+            _cancel_job(locked_job, "EVENT_NOTIFICATION_TICKET_NOT_CURRENT")
+            return None
+    locked_job.recipient_email = participation.person.primary_email.strip().lower()
+    locked_job.recipient_name = " ".join(filter(None, [participation.person.first_name, participation.person.last_name]))
+    locked_job.first_name = participation.person.first_name
+    if not locked_job.template_id:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_CONFIGURATION")
+        return None
+    attachments = None
+    if ticket is not None and locked_job.notification_kind in {
+        "REGISTRATION_CONFIRMED", "REGISTRATION_REJOINED", "REGISTRATION_STAFF_CREATED",
+        "RECONFIRMED", "TICKET_REPLACED", "TICKET_RESEND", "EVENT_REINSTATED",
+    }:
+        try:
+            from events.credentials import SecureTicketCredentialService
+            credential = SecureTicketCredentialService().decrypt(ticket=ticket)
+            attachments = [{"name": "elevate-mk-ticket.png", "content": render_opaque_ticket_qr_png(f"EMK-TICKET-1.{ticket.public_id}.{credential}")}]
+        except Exception:
+            _cancel_job(locked_job, "EVENT_NOTIFICATION_QR_RENDER_FAILED")
+            return None
+    locked_job.save(update_fields=["recipient_email", "recipient_name", "first_name", "updated_at"])
+    return {
+        "recipient_email": locked_job.recipient_email,
+        "recipient_name": locked_job.recipient_name,
+        "template_id": locked_job.template_id,
+        "template_params": {
+            "first_name": locked_job.first_name,
+            "event_name": participation.event.name,
+            "event_start_at": participation.event.start_at.isoformat(),
+            "notification_kind": locked_job.notification_kind,
+        },
+        "attachments": attachments,
     }
 
 

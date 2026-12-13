@@ -1,5 +1,6 @@
 import logging
 import json
+import base64
 from dataclasses import dataclass
 
 from brevo import Brevo
@@ -54,6 +55,7 @@ class BrevoTransactionalEmailProvider:
         template_params=None,
         subject=None,
         html_content=None,
+        attachments=None,
     ):
         self._validate_configuration()
         template_id = self._normalize_template_id(template_id)
@@ -81,6 +83,11 @@ class BrevoTransactionalEmailProvider:
             request["subject"] = subject
         if html_content is not None:
             request["html_content"] = html_content
+        if attachments:
+            request["attachment"] = [
+                {"name": item["name"], "content": base64.b64encode(item["content"]).decode("ascii")}
+                for item in attachments
+            ]
         if self.reply_to_email:
             request["reply_to"] = SendTransacEmailRequestReplyTo(
                 email=self.reply_to_email,

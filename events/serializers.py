@@ -164,6 +164,7 @@ class SeriesRecoverySerializer(serializers.Serializer):
 
 
 class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializer):
+    expected_updated_at = serializers.DateTimeField(required=False, write_only=True)
     series_title = serializers.CharField(source="series.title", read_only=True, allow_null=True)
     category_name = serializers.CharField(source="category.name", read_only=True, allow_null=True)
     venue_name = serializers.CharField(source="venue.name", read_only=True, allow_null=True)
@@ -182,6 +183,8 @@ class EventSerializer(StrictEventInputSerializerMixin, serializers.ModelSerializ
             "series", "series_title", "series_occurrence_key", "is_customized_occurrence", "start_at", "end_at",
             "timezone", "location_name", "format", "venue", "venue_space", "venue_space_name", "location_source", "location_details", "venue_snapshot", "online_platform",
             "online_join_url", "online_access_instructions", "visibility", "status",
+            "public_promotion_enabled", "promotional_summary", "promotional_cover_media",
+            "expected_updated_at",
             "publication_status", "first_published_at", "publication_at", "is_archived", "completed_at", "completed_by",
             "cancelled_at", "cancellation_reason", "category", "category_name", "venue_name", "tags", "tag_names", "deletion_eligible", "agenda_deletion_consequences", "created_at", "updated_at",
         ]
@@ -372,6 +375,17 @@ class EventActivityEntrySerializer(serializers.Serializer):
     media = EventActivityMediaSummarySerializer(allow_null=True)
     previous_media = EventActivityMediaSummarySerializer(allow_null=True)
     reason = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    category = serializers.CharField(required=False)
+    operation_title = serializers.CharField(required=False)
+    participant = serializers.DictField(allow_null=True, required=False)
+    summary = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    previous_values = serializers.DictField(allow_null=True, required=False)
+    resulting_values = serializers.DictField(allow_null=True, required=False)
+    overridden_restriction = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    effective_cancellation_deadline = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    capacity_reservations_released = serializers.IntegerField(allow_null=True, required=False)
+    ticket_public_id = serializers.CharField(allow_blank=True, allow_null=True, required=False)
+    override_justification = serializers.CharField(allow_blank=True, allow_null=True, required=False)
 
 
 class EventMediaSerializer(serializers.ModelSerializer):

@@ -207,6 +207,7 @@ class CapabilityDefinition(models.Model):
     EVENTS_EDIT = "EVENTS_EDIT"
     EVENTS_SERIES_MANAGE = "EVENTS_SERIES_MANAGE"
     EVENTS_MEDIA_MANAGE = "EVENTS_MEDIA_MANAGE"
+    EVENTS_CONSUMER_CONTENT_MANAGE = "EVENTS_CONSUMER_CONTENT_MANAGE"
     EVENTS_VENUE_MANAGE = "EVENTS_VENUE_MANAGE"
     EVENTS_VENUE_OPERATIONS_READ = "EVENTS_VENUE_OPERATIONS_READ"
     EVENTS_VENUE_OPERATIONS_MANAGE = "EVENTS_VENUE_OPERATIONS_MANAGE"
@@ -228,6 +229,11 @@ class CapabilityDefinition(models.Model):
     EVENTS_DELETE = "EVENTS_DELETE"
     EVENTS_FACILITY_CATALOGUE_MANAGE = "EVENTS_FACILITY_CATALOGUE_MANAGE"
     EVENTS_LAYOUT_CATALOGUE_MANAGE = "EVENTS_LAYOUT_CATALOGUE_MANAGE"
+    EVENTS_PARTICIPATION_READ = "EVENTS_PARTICIPATION_READ"
+    EVENTS_PARTICIPATION_MANAGE = "EVENTS_PARTICIPATION_MANAGE"
+    EVENTS_TICKET_RESEND = "EVENTS_TICKET_RESEND"
+    EVENTS_TICKET_REPLACE = "EVENTS_TICKET_REPLACE"
+    EVENTS_PARTICIPATION_OVERRIDE = "EVENTS_PARTICIPATION_OVERRIDE"
 
     CANONICAL_CAPABILITIES = (
         (PERSON_CONTACT_READ, "Person contact read", "Read permitted Person contact details."),
@@ -243,6 +249,7 @@ class CapabilityDefinition(models.Model):
         (EVENTS_EDIT, "Events edit", "Edit event content and schedule details."),
         (EVENTS_SERIES_MANAGE, "Events series management", "Create and manage recurring event series."),
         (EVENTS_MEDIA_MANAGE, "Events media management", "Manage event and series media."),
+        (EVENTS_CONSUMER_CONTENT_MANAGE, "Events consumer content management", "Approve Event content for controlled consumer visibility."),
         (EVENTS_VENUE_MANAGE, "Events venue management", "Manage reusable venues and snapshots."),
         (EVENTS_VENUE_OPERATIONS_READ, "Events venue operations read", "Read permitted venue and space operational information."),
         (EVENTS_VENUE_OPERATIONS_MANAGE, "Events venue operations management", "Manage permitted venue and space operational information."),
@@ -264,6 +271,11 @@ class CapabilityDefinition(models.Model):
         (EVENTS_DELETE, "Events delete", "Permanently delete eligible event records."),
         (EVENTS_FACILITY_CATALOGUE_MANAGE, "Events facility catalogue management", "Manage centralized facility categories and facility definitions."),
         (EVENTS_LAYOUT_CATALOGUE_MANAGE, "Events layout catalogue management", "Manage centralized layout types."),
+        (EVENTS_PARTICIPATION_READ, "Events participation read", "Read permitted event participation and ticket status."),
+        (EVENTS_PARTICIPATION_MANAGE, "Events participation management", "Manage permitted event participation records."),
+        (EVENTS_TICKET_RESEND, "Events ticket resend", "Resend permitted event ticket notifications."),
+        (EVENTS_TICKET_REPLACE, "Events ticket replacement", "Replace permitted event tickets through an audited workflow."),
+        (EVENTS_PARTICIPATION_OVERRIDE, "Events participation override", "Apply governed participation overrides with justification and audit."),
     )
 
     code = models.CharField(max_length=64, unique=True)

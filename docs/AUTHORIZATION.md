@@ -1,6 +1,15 @@
 # Elevate MK Authorization
 Status: Living Documentation
 
+## Phase 2.4 consumer related-content authorization
+
+Consumer content reuses the existing authentication and Event eligibility
+selectors. Series occurrences, Speaker engagements, Sponsor recognitions,
+Agenda items and location sections are independently rechecked. Projections
+omit private Person data, financial/agreement data, restricted location data,
+online credentials, internal IDs and media storage references. Runtime
+verification remains outstanding.
+
 ## H7 Speaker creation and assignment matrix
 
 The current backend is authoritative for these capability combinations; the CRM
@@ -50,6 +59,44 @@ Current backend rule:
   `STAFF`; Person classification alone never grants CRM authority
 - the separately approved eligible Django superuser exception remains narrow
   and does not convert the technical identity into a Staff identity
+
+### Phase 2.1 consumer Event audience policy
+
+The consumer Event selector is backend-authoritative and separate from CRM
+capabilities. It requires `publication_status=PUBLISHED` and
+`is_archived=False`, excludes invitation-only Events, and exposes public Events
+to anonymous callers. Members-only Events require a non-archived Community
+Person with an `ACTIVE` Membership; staff role, `is_staff`, and `is_superuser`
+do not bypass this check. The consumer selector does not consume the Phase 2.2
+governance fields, so anonymous members-only previews remain denied. Detail
+lookup uses the same filtered queryset to avoid disclosing hidden Event
+existence.
+
+### Phase 2.2 consumer content governance
+
+Consumer promotion and related-content approval are separate from Event
+audience and publication. Mutations require the narrowly scoped
+`EVENTS_CONSUMER_CONTENT_MANAGE` capability; CRM manager/viewer defaults do
+not receive it, while the existing CRM administrator default does. Promotion
+requires a members-only Event and an explicit sanitized promotional summary.
+The approved cover is a same-Event active cover image and is stored by asset
+identity, so cover replacement or removal cannot silently inherit approval.
+Archived or privacy-restricted Speakers cannot receive positive consumer
+visibility approval. No governance field grants anonymous access by itself;
+the Phase 2.1 consumer selector remains the effective public-access boundary.
+
+### Phase 2.3 discovery and Next Event boundary
+
+CRM Event discovery is a separate authenticated, capability-controlled query
+surface. It supports backend filtering and pagination over existing Event
+records; it does not grant consumer visibility or change the Community/Mobile
+audience selector. The Phase 2.3 consumer list now applies validated discovery
+filters after the backend audience selector, and
+`/api/v1/community/events/?next_event=true` returns a normal one-item result
+for the earliest eligible future scheduled Event; an empty result means none
+exists. Next Event is derived at request time; it is not a persisted designation.
+The worktree implementation is source-inspected
+but runtime and test verification remain unverified.
 
 ## Canonical V1 Roles
 Currently implemented canonical roles:
@@ -314,8 +361,8 @@ The historical capability-and-audit foundation contains those six baseline capab
 definitions introduced by `staff_access.0013_events_capabilities`,
 `staff_access.0014_events_venue_location_capabilities`, and
 `staff_access.0016_event_taxonomy_capabilities`. The current source therefore defines
-33 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
-32 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
+40 capability codes in `CapabilityDefinition`; the ordinary CRM disclosure allowlist contains
+39 codes because `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is not
 disclosed through `GET /api/v1/staff/access/me/`.
 
 Migration `staff_access.0008_legal_hold_admin` advances the
@@ -352,8 +399,8 @@ role-based permission class; capability endpoint enforcement remains deferred.
 
 ### Current catalogue status
 
-**Implemented in source:** the 33 current `CapabilityDefinition` codes and the
-32-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
+**Implemented in source:** the 40 current `CapabilityDefinition` codes and the
+39-code CRM disclosure allowlist described above. `EVENTS_CATEGORY_MANAGE` and
 `EVENTS_TAG_MANAGE` are independent Event taxonomy management capabilities;
 `EVENTS_TAXONOMY_MANAGE` remains a compatibility grant. `EVENTS_FACILITY_CATALOGUE_MANAGE`
 and `EVENTS_LAYOUT_CATALOGUE_MANAGE` are independent capabilities, defaulted to
@@ -916,3 +963,52 @@ provenance or storage-key data.
 Historical descriptions and websites are current public-safe Sponsor fields by
 approved contract; historical display names, branding and ordering remain
 snapshot-derived and are never reconstructed from current Sponsor data.
+
+## Phase 3B participation and ticket capabilities
+
+Migration `staff_access.0019_event_participation_capabilities` registers the
+additive capabilities `EVENTS_PARTICIPATION_READ`,
+`EVENTS_PARTICIPATION_MANAGE`, `EVENTS_TICKET_RESEND`,
+`EVENTS_TICKET_REPLACE` and `EVENTS_PARTICIPATION_OVERRIDE`. CRM Viewer
+defaults to read-only participation access and receives none of the mutation,
+replacement or override capabilities. Manager defaults include participation
+read/manage and ticket resend; replacement and override remain separately
+grantable through existing governed capability assignment and audit workflows.
+CRM Admin receives all five defaults. No endpoint is introduced or activated
+in Phase 3B, so backend enforcement and runtime revocation remain unverified.
+The evaluator also fails closed for individual participation/ticket mutation
+grants when the active CRM role is Viewer-only; a Viewer cannot be elevated by
+an explicit grant. Manager/Admin governed grants remain evaluated normally.
+
+## Phase 3C lifecycle service authorization
+
+Lifecycle mutation is backend-authoritative and remains behind the existing
+capability framework. Owner registration/cancellation/reconfirmation paths are
+identity-scoped; staff Contact reconfirmation requires
+`EVENTS_PARTICIPATION_MANAGE`; administrative lifecycle overrides require
+`EVENTS_PARTICIPATION_OVERRIDE` and a bounded justification. CRM Viewer remains
+strictly read-only. Every privileged lifecycle mutation records an audit event.
+
+The mandatory access-control checklist is implemented at the service boundary
+for deny-by-default capability checks, owner/resource scope, stale account
+revalidation, and privileged-operation auditing. Endpoint-level 401/403,
+horizontal/vertical escalation, response exposure, and executed functional
+regression evidence remain **Unverified** because Phase 3C adds no routes and
+tests are intentionally not executed. Exact stakeholder 124-criterion numbered
+traceability remains outstanding; no numbered coverage is claimed.
+
+## Phase 3D credential and notification authorization
+
+Ticket retrieval and credential verification require an authenticated owner or
+the existing `EVENTS_PARTICIPATION_READ` capability. Replacement requires
+`EVENTS_TICKET_REPLACE` plus a bounded justification; resend requires
+`EVENTS_TICKET_RESEND` and is rate limited. Resource scope is checked after
+locking the Event and Participation, and effective validity is re-evaluated at
+use time. CRM Viewer receives no replacement, resend or override mutation
+capabilities. No public ticket-sharing endpoint is introduced.
+
+Credential and provider failures fail closed without logging secrets. Event
+notification jobs revalidate recipient and resource state after claim, detect
+obsolete versions, and never perform provider network calls while holding
+database locks. Runtime endpoint verification and executed security tests remain
+**Unverified** because no endpoints are activated and tests are deferred.

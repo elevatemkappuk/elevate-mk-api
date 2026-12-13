@@ -134,11 +134,14 @@ class CapabilityFoundationTests(TestCase):
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
                 CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+                CapabilityDefinition.EVENTS_TICKET_RESEND,
             },
         )
         self.assertEqual(
             set(RoleCapabilityDefault.objects.filter(role__code=StaffRole.CRM_VIEWER).values_list("capability__code", flat=True)),
-            {CapabilityDefinition.EVENTS_READ},
+            {CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_PARTICIPATION_READ},
         )
         self.assertFalse(
             RoleCapabilityDefault.objects.filter(
@@ -150,7 +153,7 @@ class CapabilityFoundationTests(TestCase):
         )
 
     def test_role_defaults_are_evaluated_by_backend(self):
-        self.assertEqual(get_effective_capability_codes_for_user(self.viewer), {CapabilityDefinition.EVENTS_READ})
+        self.assertEqual(get_effective_capability_codes_for_user(self.viewer), {CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_PARTICIPATION_READ})
         self.assertEqual(
             get_effective_capability_codes_for_user(self.manager),
             {
@@ -168,6 +171,9 @@ class CapabilityFoundationTests(TestCase):
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
                 CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
                 CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+                CapabilityDefinition.EVENTS_TICKET_RESEND,
             },
         )
         self.assertEqual(
@@ -211,6 +217,11 @@ class CapabilityFoundationTests(TestCase):
         self.assertEqual(StaffCapabilityAssignment.objects.active().get(pk=active.pk), active)
         self.assertEqual(suspended.state, StaffCapabilityAssignment.State.SUSPENDED)
         self.assertEqual(revoked.state, StaffCapabilityAssignment.State.REVOKED)
+
+    def test_viewer_individual_mutation_grants_remain_ineffective(self):
+        capability = CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_TICKET_REPLACE)
+        StaffCapabilityAssignment.objects.create(user=self.viewer, capability=capability, state=StaffCapabilityAssignment.State.ACTIVE)
+        self.assertNotIn(CapabilityDefinition.EVENTS_TICKET_REPLACE, get_effective_capability_codes_for_user(self.viewer))
 
     def test_individual_grant_does_not_bypass_staff_role_eligibility(self):
         non_staff = self.create_user("cap-no-role@example.com")

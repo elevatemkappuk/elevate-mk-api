@@ -19,9 +19,10 @@ from PIL import Image
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Ticket, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, event_deletion_eligibility, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
+from events.registration_services import request_reconfirmation
 from events.serializers import EventSerializer, EventSeriesSerializer, VenueSerializer
 from events.admin import EventMediaAdmin, EventMediaAdminForm, VenueAdmin
 from django.contrib import admin as django_admin
@@ -33,6 +34,7 @@ from events.location_contract import LocationSource, VENUE_GENERAL_RESPONSE_FIEL
 from events.venue_services import VenueDependencyValidationError, location_dependencies, normalized_duplicate_candidates, transition_space, transition_venue
 from events.venue_serializers import VenueManagementSerializer
 from sponsors.models import ArrangementScope, ContributionType, Sponsor, SponsorType, SponsorshipArrangement
+from notifications.models import TransactionalEmailJob
 
 
 def valid_png_bytes():
@@ -367,6 +369,205 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(projected.status_code, 200, projected.data)
         self.assertEqual(projected.data["location_details"]["display_name"], "Room One")
         self.assertNotIn("restricted_arrival_instructions", projected.data["location_details"])
+
+    def test_event_patch_reconfirms_staff_participation_through_crm_endpoint(self):
+        event = Event.objects.create(
+            name="CRM reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+        )
+        person = Person.objects.create(first_name="CRM", last_name="Participant", primary_email="crm-participant@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now(),
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        registered_at = participation.registered_at
+        client = self._client(self.manager)
+
+        response = client.patch(
+            f"/api/v1/events/{event.pk}/",
+            {"start_at": (event.start_at + timedelta(hours=1)).isoformat()},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, notification_kind="EVENT_CHANGED").exists())
+
+    def test_staff_reconfirmation_endpoint_restores_current_ticket_validity(self):
+        event = Event.objects.create(
+            name="Staff reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+        )
+        person = Person.objects.create(first_name="Contact", last_name="Reconfirmation", primary_email="reconfirm@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now() - timedelta(days=1),
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+        ticket = Ticket.objects.create(participation=participation)
+        registered_at = participation.registered_at
+
+        response = self._client(self.manager).post(
+            f"/api/v1/participations/{participation.pk}/reconfirm/",
+            {"justification": "Confirmed the revised Event schedule with the participant."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertIsNone(participation.reconfirmation_deadline)
+        self.assertEqual(participation.registered_at, registered_at)
+        self.assertEqual(response.data["ticket"]["public_id"], str(ticket.public_id))
+        self.assertTrue(response.data["ticket"]["effective_valid"])
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, ticket=ticket, notification_kind="RECONFIRMED").exists())
+
+    def test_cancelled_event_metrics_retain_capacity_without_actionable_going(self):
+        event = Event.objects.create(
+            name="Cancelled metrics event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+        )
+        confirmed = Person.objects.create(first_name="Confirmed", last_name="Cancelled")
+        pending = Person.objects.create(first_name="Pending", last_name="Cancelled")
+        EventParticipation.objects.create(
+            event=event,
+            person=confirmed,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        EventParticipation.objects.create(
+            event=event,
+            person=pending,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+
+        response = self._client(self.manager).get(f"/api/v1/events/{event.pk}/participants/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["summary"]["total_going"], 0)
+        self.assertEqual(response.data["summary"]["pending_reconfirmations"], 0)
+        self.assertEqual(response.data["summary"]["occupied_capacity"], 2)
+
+    def test_reinstate_endpoint_reopens_active_participation_for_reconfirmation(self):
+        event = Event.objects.create(
+            name="Reinstatement event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+            cancellation_reason="Venue availability changed",
+        )
+        active_person = Person.objects.create(first_name="Active", last_name="Participant", primary_email="active@example.invalid")
+        native_person = Person.objects.create(first_name="Native", last_name="Participant", primary_email="native@example.invalid")
+        cancelled_person = Person.objects.create(first_name="Cancelled", last_name="Participant")
+        expired_person = Person.objects.create(first_name="Expired", last_name="Participant")
+        active = EventParticipation.objects.create(
+            event=event,
+            person=active_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registered_at=timezone.now() - timedelta(days=2),
+        )
+        ticket = Ticket.objects.create(participation=active)
+        native = EventParticipation.objects.create(
+            event=event,
+            person=native_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registered_at=timezone.now() - timedelta(days=1),
+        )
+        native_ticket = Ticket.objects.create(participation=native)
+        cancelled = EventParticipation.objects.create(
+            event=event,
+            person=cancelled_person,
+            status=EventParticipation.Status.CANCELLED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        expired = EventParticipation.objects.create(
+            event=event,
+            person=expired_person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.EXPIRED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        registered_at = active.registered_at
+
+        client = self._client(self.manager)
+        response = client.post(
+            f"/api/v1/events/{event.pk}/reinstate/",
+            {"reason": "The venue is available again and participants need to reconfirm."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        event.refresh_from_db()
+        active.refresh_from_db()
+        native.refresh_from_db()
+        cancelled.refresh_from_db()
+        expired.refresh_from_db()
+        ticket.refresh_from_db()
+        native_ticket.refresh_from_db()
+        self.assertEqual(event.status, Event.Status.SCHEDULED)
+        self.assertEqual(active.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertEqual(native.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertGreater(active.reconfirmation_deadline, timezone.now())
+        self.assertLessEqual(active.reconfirmation_deadline, event.start_at)
+        self.assertEqual(active.registered_at, registered_at)
+        self.assertTrue(ticket.is_current)
+        self.assertTrue(native_ticket.is_current)
+        self.assertEqual(cancelled.registration_lifecycle, EventParticipation.RegistrationLifecycle.CANCELLED)
+        self.assertEqual(expired.registration_lifecycle, EventParticipation.RegistrationLifecycle.EXPIRED)
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=active, notification_kind="EVENT_REINSTATED").exists())
+        self.assertTrue(TransactionalEmailJob.objects.filter(participation=native, notification_kind="EVENT_REINSTATED").exists())
+        metrics = client.get(f"/api/v1/events/{event.pk}/participants/")
+        self.assertEqual(metrics.status_code, 200, metrics.data)
+        self.assertEqual(metrics.data["summary"]["total_going"], 0)
+        self.assertEqual(metrics.data["summary"]["occupied_capacity"], 2)
+        self.assertEqual(metrics.data["summary"]["pending_reconfirmations"], 2)
+
+    def test_cancelled_event_rejects_reconfirmation(self):
+        event = Event.objects.create(
+            name="Cancelled reconfirmation event",
+            start_at=timezone.now() + timedelta(days=3),
+            timezone="Europe/London",
+            status=Event.Status.CANCELLED,
+        )
+        person = Person.objects.create(first_name="Pending", last_name="Cancelled", primary_email="pending-cancelled@example.invalid")
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            status=EventParticipation.Status.REGISTERED,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+        )
+
+        with self.assertRaises(ValidationError):
+            request_reconfirmation(participation_id=participation.pk, actor=self.manager)
 
     def test_event_and_series_location_audits_redact_restricted_details(self):
         manager = self._client(self.manager)
@@ -1372,6 +1573,199 @@ class EventAuthorizationEndpointTests(TestCase):
         self.assertEqual(denied_response.status_code, 403)
         self.assertIn("owner_type=event", denied.output[0])
         self.assertIn(f"owner_id={self.event.pk}", denied.output[0])
+
+    def test_event_activity_projects_participation_and_ticket_operations_without_metadata_leakage(self):
+        person = Person.objects.create(first_name="Activity", last_name="Participant", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(
+            event=self.event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            status=EventParticipation.Status.CANCELLED,
+            registered_at=timezone.now(),
+        )
+        AuditEvent.objects.create(
+            actor_user=self.admin,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={
+                "operation_type": "PARTICIPATION_LIFECYCLE_OVERRIDE",
+                "previous_lifecycle": "PENDING_RECONFIRMATION",
+                "new_lifecycle": "CANCELLED",
+                "previous_registration_status": "REGISTERED",
+                "new_registration_status": "CANCELLED",
+                "overridden_restriction": "CANCELLATION_DEADLINE",
+                "effective_cancellation_deadline": "2026-12-12T12:00:00+00:00",
+                "capacity_reservations_released": 1,
+                "justification": "Approved operational correction",
+                "credential_digest": "must-not-leak",
+            },
+        )
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_TICKET_INVALIDATED,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"reason": "registration_cancelled", "ticket_public_id": "ticket-reference"},
+        )
+        response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES&page_size=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        row = response.data["results"][0]
+        self.assertEqual(row["participant"], {"id": person.pk, "name": str(person)})
+        self.assertEqual(row["previous_values"]["previous_lifecycle"], "PENDING_RECONFIRMATION")
+        self.assertEqual(row["resulting_values"]["new_lifecycle"], "CANCELLED")
+        self.assertEqual(row["capacity_reservations_released"], 1)
+        self.assertEqual(row["effective_cancellation_deadline"], "2026-12-12T12:00:00+00:00")
+        self.assertEqual(row["override_justification"], "Approved operational correction")
+        self.assertNotIn("credential_digest", str(response.data))
+        ticket_response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?category=TICKET_OPERATIONS&page_size=25")
+        self.assertEqual(ticket_response.status_code, 200)
+        self.assertEqual(ticket_response.data["results"][0]["reason"], "registration_cancelled")
+        self.assertEqual(ticket_response.data["results"][0]["ticket_public_id"], "ticket-reference")
+        search_response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/?page=1&page_size=25&q=Activity")
+        self.assertEqual(search_response.status_code, 200)
+
+    def test_event_activity_keeps_legacy_list_shape_and_redacts_override_justification_without_override_capability(self):
+        person = Person.objects.create(first_name="Read", last_name="Only", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(event=self.event, person=person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"justification": "private reason", "overridden_restriction": "CANCELLATION_DEADLINE"},
+        )
+        response = self._client(self.viewer).get(f"/api/v1/events/{self.event.pk}/activity/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.data, list)
+        row = next(row for row in response.data if row["action"] == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE)
+        self.assertIsNone(row["override_justification"])
+
+    def test_event_activity_projects_legacy_override_reason_for_authorized_staff(self):
+        person = Person.objects.create(first_name="Legacy", last_name="Reason", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(event=self.event, person=person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"reason": "Legacy approved correction", "target_lifecycle": "CANCELLED"},
+        )
+
+        response = self._client(self.admin).get(
+            f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES"
+        )
+
+        row = next(row for row in response.data["results"] if row["action"] == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE)
+        self.assertEqual(row["override_justification"], "Legacy approved correction")
+
+    def test_event_activity_override_justification_uses_newest_non_blank_metadata_key(self):
+        person = Person.objects.create(first_name="Precedence", last_name="Check", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(event=self.event, person=person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={
+                "justification": "  ",
+                "override_justification": "Preferred compatibility value",
+                "reason": "Legacy fallback value",
+            },
+        )
+        second_person = Person.objects.create(first_name="Fallback", last_name="Check", record_type=Person.RecordType.COMMUNITY)
+        second_participation = EventParticipation.objects.create(event=self.event, person=second_person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(second_participation.pk),
+            metadata={"justification": "Current value", "override_justification": "Compatibility value", "reason": "Legacy value"},
+        )
+        third_person = Person.objects.create(first_name="Blank", last_name="Check", record_type=Person.RecordType.COMMUNITY)
+        third_participation = EventParticipation.objects.create(event=self.event, person=third_person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(third_participation.pk),
+            metadata={"justification": " ", "override_justification": "", "reason": None},
+        )
+
+        response = self._client(self.admin).get(
+            f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES"
+        )
+        rows = {
+            row["participant"]["id"]: row["override_justification"]
+            for row in response.data["results"]
+            if row["action"] == AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE
+        }
+        self.assertEqual(rows[person.pk], "Preferred compatibility value")
+        self.assertEqual(rows[second_person.pk], "Current value")
+        self.assertIsNone(rows[third_person.pk])
+
+    def test_event_activity_uses_operation_specific_configuration_override_titles(self):
+        config = EventRegistrationConfig.objects.create(event=self.event, registration_method="NATIVE")
+        for restriction in ("REGISTRATION_OPEN_AT", "REGISTRATION_CLOSE_AT", "IS_PAUSED", "CANCELLATION_DEADLINE"):
+            AuditEvent.objects.create(
+                actor_user=self.manager,
+                action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+                entity_type="EventRegistrationConfig",
+                entity_id=str(config.pk),
+                metadata={"overridden_restrictions": [restriction]},
+            )
+
+        response = self._client(self.admin).get(
+            f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES"
+        )
+        titles = {row["operation_title"] for row in response.data["results"]}
+        self.assertEqual(
+            titles,
+            {
+                "Registration opening date overridden",
+                "Registration closing date overridden",
+                "Registration pause overridden",
+                "Cancellation deadline overridden",
+            },
+        )
+
+    def test_event_activity_redacts_legacy_override_reason_for_restricted_staff_and_search(self):
+        person = Person.objects.create(first_name="Restricted", last_name="Reason", record_type=Person.RecordType.COMMUNITY)
+        participation = EventParticipation.objects.create(event=self.event, person=person)
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE,
+            entity_type="EventParticipation",
+            entity_id=str(participation.pk),
+            metadata={"reason": "Confidential legacy correction"},
+        )
+        StaffCapabilityRestriction.objects.create(
+            user=self.admin,
+            capability=CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE),
+            restricted_by=self.manager,
+        )
+
+        response = self._client(self.admin).get(
+            f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES&q=Restricted"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["results"])
+        self.assertTrue(all(row["override_justification"] is None for row in response.data["results"]))
+        self.assertNotIn("Confidential legacy correction", str(response.data))
+
+    def test_event_activity_does_not_project_reason_for_unrelated_operations(self):
+        AuditEvent.objects.create(
+            actor_user=self.manager,
+            action=AuditEvent.Action.EVENT_UPDATED,
+            entity_type="Event",
+            entity_id=str(self.event.pk),
+            metadata={"reason": "Event update reason"},
+        )
+
+        response = self._client(self.admin).get(f"/api/v1/events/{self.event.pk}/activity/")
+        row = next(row for row in response.data if row["action"] == AuditEvent.Action.EVENT_UPDATED)
+        self.assertIsNone(row["override_justification"])
 
     def test_precreation_recurrence_preview_returns_occurrences_without_persisting_series(self):
         client = self._client(self.manager)

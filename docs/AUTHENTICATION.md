@@ -32,6 +32,17 @@ Current identity rules:
   `Person`/`User` identities; the application does not automatically link or
   merge those identities.
 
+### Phase 2.1 consumer Event authentication
+
+The read-only `/api/v1/community/events/` boundary uses a local composition of
+the existing Community session and Mobile JWT authenticators. No credential is
+required for public Event access. A malformed or invalid presented bearer
+credential returns an authentication failure and cannot silently become an
+anonymous request. A recognized Community or CRM session combined with a
+bearer credential is rejected as a conflicting identity; unrelated cookies do
+not create a recognized session. CRM authentication is never treated as
+consumer membership authorization.
+
 ## Authentication Identifier
 Current behavior:
 
@@ -88,6 +99,13 @@ Password recovery uses Django's standard stateless password-reset token generato
 The backend uses the Brevo Transactional Email API for server-to-server transactional delivery. It does not use SMTP.
 
 - `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `BREVO_SENDER_NAME` are required only when an application feature sends email
+
+Phase 3D ticket credentials use deployment-only `EVENTS_TICKET_ACTIVE_KEY_VERSION`
+and base64-encoded 256-bit `EVENTS_TICKET_ACTIVE_KEY` settings, with optional
+JSON `EVENTS_TICKET_PREVIOUS_KEYS` for read-old/write-new rotation. These values
+must never be committed, logged, returned by diagnostics, or generated from
+application runtime code. `EVENTS_NATIVE_REGISTRATION_ENABLED` and
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED` default to false.
 - `BREVO_REPLY_TO_EMAIL` and `BREVO_REPLY_TO_NAME` are optional sender-reply settings
 - `BREVO_PASSWORD_RESET_TEMPLATE_ID` selects the existing CRM/general password-reset template
 - `BREVO_COMMUNITY_PASSWORD_RESET_TEMPLATE_ID` selects the dedicated Community password-reset template; it expects only the `reset_url` parameter

@@ -228,7 +228,14 @@ class IdentityOverrideCreateSerializerMixin(serializers.Serializer):
 
 
 class PersonCreateSerializer(IdentityOverrideCreateSerializerMixin, StrictPersonWriteSerializer):
-    pass
+    """Contact creation contract for standard CRM workflows.
+
+    Existing Person rows and import paths may still contain no email.  This
+    stricter field applies only to newly created CRM Contacts; Member creation
+    retains its separate serializer contract.
+    """
+
+    primary_email = serializers.EmailField(required=True, allow_blank=False, allow_null=False)
 
 
 class PersonUpdateSerializer(StrictPersonWriteSerializer):
