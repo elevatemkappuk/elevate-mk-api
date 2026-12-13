@@ -1,0 +1,4 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Registration confirmed{% endblock %}
+{% block heading %}Your Event registration is confirmed{% endblock %}
+{% block content %}{% if notification_kind == "RECONFIRMED" %}<p style="margin:0 0 16px;">Your registration for <strong>{{ event.name|escape }}</strong> has been successfully reconfirmed.</p>{% else %}<p style="margin:0 0 16px;">Your registration for <strong>{{ event.name|escape }}</strong> is confirmed.</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/ticket_summary.html" %}{% endblock %}

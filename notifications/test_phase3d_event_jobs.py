@@ -35,8 +35,56 @@ class Phase3DEventNotificationTests(TestCase):
         self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
         send.assert_not_called()
 
-    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True, EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID="42")
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False)
+    @patch("notifications.jobs.send_transactional_html_email")
     @patch("notifications.jobs.send_transactional_email")
+    def test_disabled_event_delivery_blocks_both_delivery_methods(self, legacy_send, html_send):
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        process_next_transactional_email_job()
+        job.refresh_from_db()
+        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
+        legacy_send.assert_not_called()
+        html_send.assert_not_called()
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    @patch("notifications.jobs.send_transactional_html_email")
+    def test_explicit_event_html_path_uses_rendered_subject_and_content(self, send_html):
+        send_html.return_value = type("Result", (), {"provider_message_id": "html-provider-id"})()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        process_next_transactional_email_job()
+        kwargs = send_html.call_args.kwargs
+        self.assertEqual(job.refresh_from_db(), None)
+        self.assertIn("Notification Event", kwargs["subject"])
+        self.assertIn("Notification Event", kwargs["html_content"])
+        self.assertNotIn("template_id", kwargs)
+
+    @override_settings(
+        EVENTS_NOTIFICATION_DELIVERY_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("notifications.jobs.send_transactional_html_email")
+    def test_explicit_event_html_path_builds_qr_in_memory_for_eligible_ticket(self, send_html):
+        send_html.return_value = type("Result", (), {"provider_message_id": "html-provider-id"})()
+        ticket_id = uuid4()
+        material = SecureTicketCredentialService().issue(participation=self.participation, ticket_public_id=ticket_id)
+        ticket = Ticket.objects.create(
+            participation=self.participation,
+            public_id=ticket_id,
+            credential_digest=material.credential_digest,
+            credential_ciphertext=material.credential_ciphertext,
+            credential_nonce=material.credential_nonce,
+            credential_key_version=material.credential_key_version,
+        )
+        enqueue_event_notification(participation=self.participation, kind="TICKET_RESEND", ticket=ticket)
+        process_next_transactional_email_job()
+        attachment = send_html.call_args.kwargs["attachments"][0]
+        self.assertEqual(attachment["name"], "elevate-mk-ticket.png")
+        self.assertTrue(attachment["content"].startswith(b"\x89PNG\r\n\x1a\n"))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True, EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID="42")
+    @patch("notifications.jobs.send_transactional_html_email")
     def test_obsolete_version_is_cancelled_before_provider_call(self, send):
         job = enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED")
         self.participation.registration_version += 1
@@ -53,7 +101,7 @@ class Phase3DEventNotificationTests(TestCase):
         EVENTS_TICKET_ACTIVE_KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
         EVENTS_TICKET_PREVIOUS_KEYS="{}",
     )
-    @patch("notifications.jobs.send_transactional_email")
+    @patch("notifications.jobs.send_transactional_html_email")
     def test_event_delivery_prepares_an_in_memory_qr_attachment(self, send):
         ticket_id = uuid4()
         material = SecureTicketCredentialService().issue(participation=self.participation, ticket_public_id=ticket_id)

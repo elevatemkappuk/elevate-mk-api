@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Elevate MK Event notification{% endblock %}</title>
+  </head>
+  <body style="margin:0;background:#f5f7f9;color:#17324d;font-family:Arial,Helvetica,sans-serif;line-height:1.5;">
+    <div style="width:100%;background:#f5f7f9;padding:24px 12px;">
+      <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #d5e0e8;border-radius:10px;overflow:hidden;">
+        <header style="background:#173653;padding:24px 28px;color:#ffffff;">
+          <div style="font-size:18px;letter-spacing:4px;font-weight:700;">ELEVATE MK</div>
+          <div style="margin-top:5px;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#dbe8f1;">Staff CRM Events</div>
+        </header>
+        <main style="padding:28px;">
+          <h1 style="margin:0 0 18px;font-size:24px;line-height:1.25;color:#17324d;">{% block heading %}{% endblock %}</h1>
+          {% if recipient.first_name %}<p style="margin:0 0 20px;">Hello {{ recipient.first_name|escape }},</p>{% endif %}
+          {% block content %}{% endblock %}
+          {% include "notifications/events/partials/action.html" %}
+        </main>
+        <footer style="border-top:1px solid #e3e9ee;padding:18px 28px;color:#607589;font-size:12px;">
+          {% block footer %}This is an automated Elevate MK Event notification.{% endblock %}
+        </footer>
+      </div>
+    </div>
+  </body>
+</html>

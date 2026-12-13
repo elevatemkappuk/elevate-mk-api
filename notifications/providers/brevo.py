@@ -57,6 +57,52 @@ class BrevoTransactionalEmailProvider:
         html_content=None,
         attachments=None,
     ):
+        """Preserve the existing template/parameter delivery contract."""
+        return self._send(
+            recipient_email=recipient_email,
+            recipient_name=recipient_name,
+            template_id=template_id,
+            template_params=template_params,
+            subject=subject,
+            html_content=html_content,
+            attachments=attachments,
+        )
+
+    def send_html(
+        self,
+        *,
+        recipient_email,
+        recipient_name=None,
+        subject,
+        html_content,
+        attachments=None,
+    ):
+        """Deliver repository-rendered HTML without a Brevo template ID."""
+        if not subject or not html_content:
+            raise TransactionalEmailConfigurationError(
+                "A subject and HTML content are required for direct HTML delivery."
+            )
+        return self._send(
+            recipient_email=recipient_email,
+            recipient_name=recipient_name,
+            template_id=None,
+            template_params=None,
+            subject=subject,
+            html_content=html_content,
+            attachments=attachments,
+        )
+
+    def _send(
+        self,
+        *,
+        recipient_email,
+        recipient_name=None,
+        template_id=None,
+        template_params=None,
+        subject=None,
+        html_content=None,
+        attachments=None,
+    ):
         self._validate_configuration()
         template_id = self._normalize_template_id(template_id)
         if template_id is None and not (subject and html_content):

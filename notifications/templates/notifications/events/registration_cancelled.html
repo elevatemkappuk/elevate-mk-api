@@ -1,0 +1,4 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Event registration cancelled{% endblock %}
+{% block heading %}Your Event registration was cancelled{% endblock %}
+{% block content %}<p style="margin:0 0 16px;">Your registration for <strong>{{ event.name|escape }}</strong> has been cancelled.</p>{% if cancellation.reason %}<p style="margin:0 0 16px;">{{ cancellation.reason|escape }}</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% endblock %}

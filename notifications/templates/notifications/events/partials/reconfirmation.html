@@ -1,0 +1,12 @@
+{% if reconfirmation.deadline %}
+  <section aria-labelledby="reconfirmation-heading" style="margin:20px 0;padding:16px;background:#fff8e8;border-left:4px solid #d39b2a;border-radius:6px;">
+    <h2 id="reconfirmation-heading" style="margin:0 0 8px;font-size:16px;color:#17324d;">Reconfirmation deadline</h2>
+    <p style="margin:0;">Please reconfirm by <strong>{{ reconfirmation.deadline|escape }}</strong>.</p>
+  </section>
+{% endif %}
+{% if changes %}
+  <section aria-labelledby="changes-heading" style="margin:20px 0;">
+    <h2 id="changes-heading" style="margin:0 0 8px;font-size:16px;color:#17324d;">Event updates</h2>
+    {% for change in changes %}<p style="margin:4px 0;">{{ change.label|escape }}: {{ change.old_value|escape }} → {{ change.new_value|escape }}</p>{% endfor %}
+  </section>
+{% endif %}

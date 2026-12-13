@@ -1,0 +1,1 @@
+{% if action.url and action.label %}<p style="margin:24px 0 0;"><a href="{{ action.url|escape }}" style="display:inline-block;background:#1d6d84;color:#ffffff;text-decoration:none;border-radius:6px;padding:11px 18px;font-weight:700;">{{ action.label|escape }}</a></p>{% elif action.instructions %}<p style="margin:24px 0 0;">{{ action.instructions|escape }}</p>{% endif %}

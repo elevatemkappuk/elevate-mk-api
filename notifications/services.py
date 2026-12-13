@@ -27,3 +27,23 @@ def send_transactional_email(
     return provider.send(
         **kwargs,
     )
+
+
+def send_transactional_html_email(
+    *,
+    recipient_email,
+    recipient_name=None,
+    subject,
+    html_content,
+    attachments=None,
+    provider=None,
+):
+    """Explicitly send repository-rendered HTML without template fallback."""
+    provider = provider or BrevoTransactionalEmailProvider.from_settings()
+    return provider.send_html(
+        recipient_email=recipient_email,
+        recipient_name=recipient_name,
+        subject=subject,
+        html_content=html_content,
+        attachments=attachments,
+    )

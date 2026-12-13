@@ -1,0 +1,4 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Your replacement Event ticket{% endblock %}
+{% block heading %}Your replacement Event ticket{% endblock %}
+{% block content %}<p style="margin:0 0 16px;">A replacement ticket has been issued for <strong>{{ event.name|escape }}</strong>. The previous ticket is no longer valid.</p>{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/ticket_summary.html" %}{% endblock %}

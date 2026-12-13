@@ -1,0 +1,4 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Reconfirmation required{% endblock %}
+{% block heading %}Please reconfirm your Event registration{% endblock %}
+{% block content %}{% if notification_kind == "EVENT_REINSTATED" %}<p style="margin:0 0 16px;">The Event <strong>{{ event.name|escape }}</strong> has been reinstated. Please reconfirm your registration to retain your reserved place.</p>{% else %}<p style="margin:0 0 16px;">Your registration for <strong>{{ event.name|escape }}</strong> needs to be reconfirmed.</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/reconfirmation.html" %}{% endblock %}

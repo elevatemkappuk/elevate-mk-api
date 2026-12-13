@@ -1357,6 +1357,37 @@ Brevo without locks. Delivery is disabled by default; obsolete, invalid,
 rate-limited or unconfigured jobs are cancelled without reversing the business
 mutation. Provider uncertainty retains the existing delivery-uncertain state.
 
+The approved repository-owned Event email foundation is documented in
+[`docs/EVENT_EMAIL_TEMPLATES.md`](EVENT_EMAIL_TEMPLATES.md). Django-owned
+templates and their inactive notification-kind mapping now exist under
+`notifications/templates/notifications/events/`; Event preparation now selects
+the direct HTML path while the existing master delivery safeguard remains
+enabled only by explicit operational configuration. Existing Brevo-hosted
+Event template settings remain preserved for compatibility. The foundation
+does not process or rewrite historical jobs, and it does not change non-Event
+Brevo integrations.
+
+The Step 27A.3 context builder now constructs an explicit, presentation-safe
+allowlist and injection-safe subject in memory. It formats Event times in the
+configured IANA timezone, preserves only explicitly supplied authoritative
+historical details and participant-facing cancellation reasons, and reuses
+ticket effective-validity evaluation without generating QR bytes. Online access
+and action URLs remain fail-closed and require explicit authorization inputs;
+Community access is not inferred from User or Membership existence. This is
+context construction only: active worker delivery, Brevo integration and
+historical job processing remain unchanged and disabled.
+
+The Step 27A.4 delivery amendment is additive: the existing Brevo template-ID
+provider method and Event configuration remain authoritative for current jobs.
+An explicit direct-HTML provider/service method now supports future Django
+rendering without requiring a template ID, while reusing sender, reply-to,
+attachment and provider-error infrastructure. No existing caller is switched,
+no automatic fallback exists. Event preparation explicitly selects the
+Django-rendered path when `EVENTS_NOTIFICATION_DELIVERY_ENABLED` permits
+processing. That existing setting remains the sole master safeguard and
+defaults to false; no separate HTML-selection setting is used. Operational
+Event direct-HTML activation remains deferred by that safeguard.
+
 ## Phase 3E staff CRM integration
 
 Staff CRM participation endpoints are capability-gated and call the shared

@@ -1,0 +1,4 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Your Event ticket{% endblock %}
+{% block heading %}Your Event ticket{% endblock %}
+{% block content %}<p style="margin:0 0 16px;">Here is your ticket for <strong>{{ event.name|escape }}</strong> again.</p>{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/ticket_summary.html" %}{% endblock %}

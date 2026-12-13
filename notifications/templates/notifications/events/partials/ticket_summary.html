@@ -1,0 +1,7 @@
+{% if ticket.reference %}
+  <section aria-labelledby="ticket-heading" style="margin:20px 0;padding:16px;border:1px solid #d5e0e8;border-radius:8px;">
+    <h2 id="ticket-heading" style="margin:0 0 8px;font-size:16px;color:#17324d;">Ticket</h2>
+    <p style="margin:0;">Reference: <strong>{{ ticket.reference|escape }}</strong></p>
+    {% if ticket.qr_available %}<p style="margin:8px 0 0;color:#607589;">Your ticket QR code is attached to this email.</p>{% endif %}
+  </section>
+{% endif %}

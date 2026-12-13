@@ -1,0 +1,8 @@
+<section aria-labelledby="event-details-heading" style="margin:20px 0;padding:16px;background:#f5f8fa;border-radius:8px;">
+  <h2 id="event-details-heading" style="margin:0 0 10px;font-size:16px;color:#17324d;">{{ event.name|escape }}</h2>
+  <p style="margin:4px 0;">{{ event.start_at|escape }}{% if event.end_at %} – {{ event.end_at|escape }}{% endif %}{% if event.timezone %} ({{ event.timezone|escape }}){% endif %}</p>
+  {% if event.format_label %}<p style="margin:4px 0;">{{ event.format_label|escape }}</p>{% endif %}
+  {% if event.venue_name %}<p style="margin:4px 0;">{{ event.venue_name|escape }}{% if event.venue_space_name %}, {{ event.venue_space_name|escape }}{% endif %}</p>{% endif %}
+  {% if event.venue_address %}<p style="margin:4px 0;">{{ event.venue_address|escape }}</p>{% endif %}
+  {% if event.online_platform %}<p style="margin:4px 0;">Online: {{ event.online_platform|escape }}{% if event.online_join_url %} — <a href="{{ event.online_join_url|escape }}">Join Event</a>{% endif %}</p>{% endif %}
+</section>
