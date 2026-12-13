@@ -8,6 +8,7 @@ from notifications.exceptions import (
 )
 from notifications.providers.brevo import BrevoTransactionalEmailProvider
 from notifications.services import send_transactional_email
+from notifications.services import send_transactional_html_email
 
 
 @override_settings(
@@ -111,10 +112,38 @@ class BrevoTransactionalEmailProviderTests(SimpleTestCase):
         output = "\n".join(logs.output)
         self.assertIn("status=400", output)
         self.assertIn("code=invalid_parameter", output)
-        self.assertIn("message=Template ID is invalid.", output)
+        self.assertIn("exception_type=BadRequestError", output)
+        self.assertIn("failure_category=provider_rejection", output)
         self.assertIn("template_id=10", output)
         self.assertNotIn("secret-token", output)
         self.assertNotIn("test-api-key", output)
+        self.assertNotIn("Template ID is invalid", output)
+
+    @patch("notifications.providers.brevo.Brevo")
+    def test_transport_failure_logs_safe_exception_class_and_category(self, brevo_client):
+        class ConnectionTimeoutError(Exception):
+            pass
+
+        client = self.build_client()
+        client.transactional_emails.send_transac_email.side_effect = ConnectionTimeoutError(
+            "recipient@example.com secret-api-key"
+        )
+        brevo_client.return_value = client
+
+        with self.assertLogs("notifications.providers.brevo", level="ERROR") as logs:
+            with self.assertRaises(TransactionalEmailError):
+                send_transactional_html_email(
+                    recipient_email="recipient@example.com",
+                    subject="Event reinstated — reconfirmation required",
+                    html_content="<p>private participant content</p>",
+                )
+
+        output = "\n".join(logs.output)
+        self.assertIn("exception_type=ConnectionTimeoutError", output)
+        self.assertIn("failure_category=network_timeout", output)
+        self.assertNotIn("recipient@example.com", output)
+        self.assertNotIn("secret-api-key", output)
+        self.assertNotIn("private participant content", output)
 
     def test_invalid_template_id_fails_as_safe_configuration_error(self):
         with self.assertRaises(TransactionalEmailConfigurationError):
@@ -142,6 +171,42 @@ class BrevoTransactionalEmailProviderTests(SimpleTestCase):
 
         brevo_client.assert_not_called()
 
+    @patch("notifications.providers.brevo.Brevo")
+    def test_direct_html_delivery_is_explicit_and_preserves_sender_reply_to_and_attachment(self, brevo_client):
+        client = self.build_client()
+        brevo_client.return_value = client
+
+        result = send_transactional_html_email(
+            recipient_email="recipient@example.com",
+            recipient_name="Recipient Name",
+            subject="Event update",
+            html_content="<p>Rendered by Django</p>",
+            attachments=[{"name": "ticket.png", "content": b"png-bytes"}],
+        )
+
+        kwargs = client.transactional_emails.send_transac_email.call_args.kwargs
+        self.assertNotIn("template_id", kwargs)
+        self.assertNotIn("params", kwargs)
+        self.assertEqual(kwargs["subject"], "Event update")
+        self.assertEqual(kwargs["html_content"], "<p>Rendered by Django</p>")
+        self.assertEqual(kwargs["sender"].email, "no-reply@example.com")
+        self.assertEqual(kwargs["reply_to"].email, "support@example.com")
+        self.assertEqual(kwargs["attachment"][0]["name"], "ticket.png")
+        self.assertEqual(result.provider_message_id, "brevo-message-id")
+
+    def test_direct_html_delivery_requires_subject_and_content_without_fallback(self):
+        provider = BrevoTransactionalEmailProvider(
+            api_key="key", sender_email="sender@example.com", sender_name="Sender"
+        )
+        with self.assertRaises(TransactionalEmailConfigurationError):
+            provider.send_html(
+                recipient_email="recipient@example.com", subject="", html_content="<p>content</p>"
+            )
+        with self.assertRaises(TransactionalEmailConfigurationError):
+            provider.send_html(
+                recipient_email="recipient@example.com", subject="Subject", html_content=""
+            )
+
 
 class TransactionalEmailServiceTests(SimpleTestCase):
     def test_service_can_use_a_provider_boundary_without_network_access(self):
@@ -165,3 +230,24 @@ class TransactionalEmailServiceTests(SimpleTestCase):
             subject=None,
             html_content=None,
         )
+
+    def test_html_service_uses_only_the_explicit_html_provider_method(self):
+        provider = Mock()
+        provider.send_html.return_value = "html-result"
+
+        result = send_transactional_html_email(
+            recipient_email="recipient@example.com",
+            subject="Subject",
+            html_content="<p>HTML</p>",
+            provider=provider,
+        )
+
+        self.assertEqual(result, "html-result")
+        provider.send_html.assert_called_once_with(
+            recipient_email="recipient@example.com",
+            recipient_name=None,
+            subject="Subject",
+            html_content="<p>HTML</p>",
+            attachments=None,
+        )
+        provider.send.assert_not_called()

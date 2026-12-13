@@ -1,5 +1,6 @@
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone as datetime_timezone
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, override_settings
@@ -36,7 +37,7 @@ class FakeCredentialIssuer:
     def issue(self, *, participation, ticket_public_id=None):
         return TicketCredential(
             credential="fake-credential",
-            credential_digest=("a" * 64),
+            credential_digest=uuid4().hex.ljust(64, "0"),
             credential_ciphertext=b"encrypted",
             credential_nonce=b"0123456789ab",
             credential_key_version="test-v1",
@@ -85,7 +86,7 @@ class Phase3CLifecycleServiceTests(TestCase):
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_incomplete_credential_material_rolls_back_registration(self):
-        issuer = type("Issuer", (), {"issue": lambda self, participation: {"credential_digest": "", "credential_ciphertext": b"x", "credential_nonce": b"n", "credential_key_version": "v"}})()
+        issuer = type("Issuer", (), {"issue": lambda self, participation, ticket_public_id=None: {"credential_digest": "", "credential_ciphertext": b"x", "credential_nonce": b"n", "credential_key_version": "v"}})()
         with self.assertRaises(CredentialInfrastructureUnavailable):
             register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=issuer)
         self.assertFalse(EventParticipation.objects.exists())
@@ -157,7 +158,8 @@ class Phase3CLifecycleServiceTests(TestCase):
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_publication_preserves_confirmed_and_pending_registrations(self):
         self.event.format = Event.Format.ONLINE
-        self.event.save(update_fields=["format"])
+        self.event.online_join_url = "https://meet.example.invalid/event"
+        self.event.save(update_fields=["format", "online_join_url"])
         confirmed, confirmed_ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
         request_reconfirmation(participation_id=confirmed.pk, actor=self.user)
         confirmed.refresh_from_db()
@@ -395,7 +397,7 @@ class Phase3CLifecycleServiceTests(TestCase):
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_registration_config_override_rejects_normalized_no_op_without_audit(self, _has_capability):
-        equivalent_opening = self.config.registration_open_at.astimezone(timezone.utc)
+        equivalent_opening = self.config.registration_open_at.astimezone(datetime_timezone.utc)
         with self.assertRaisesMessage(ValidationError, "does not change"):
             override_registration_config(
                 event_id=self.event.pk,
@@ -432,18 +434,29 @@ class Phase3CLifecycleServiceTests(TestCase):
             )
         self.assertFalse(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_OVERRIDE).exists())
 
-    @patch("events.registration_services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    @patch("events.registration_services.record_authorization_denial")
+    @patch("events.registration_services.user_has_capability", return_value=False)
+    def test_direct_staff_denial_uses_centralized_privacy_safe_audit_boundary(self, _has_capability, record_denial):
+        with self.assertRaises(PermissionDenied):
+            cancel_staff_participation(participation_id=999999, actor=self.user)
+
+        record_denial.assert_called_once()
+        self.assertEqual(record_denial.call_args.kwargs["entity_type"], "EventParticipation")
+        self.assertEqual(record_denial.call_args.kwargs["entity_id"], 999999)
+        self.assertEqual(record_denial.call_args.kwargs["operation"], "cancel_staff_participation")
+
     @patch("events.registration_services.user_has_capability", return_value=True)
-    def test_lifecycle_override_rolls_back_when_audit_persistence_fails(self, _has_capability, _record_audit):
+    def test_lifecycle_override_rolls_back_when_audit_persistence_fails(self, _has_capability):
         participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
-        with self.assertRaises(RuntimeError):
-            override_registration_lifecycle(
-                participation_id=participation.pk,
-                target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
-                actor=self.user,
-                justification="Approved operational cancellation.",
-                now=self.config.cancellation_deadline + timedelta(seconds=1),
-            )
+        with patch("events.registration_services.record_audit_event", side_effect=RuntimeError("audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                override_registration_lifecycle(
+                    participation_id=participation.pk,
+                    target_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+                    actor=self.user,
+                    justification="Approved operational cancellation.",
+                    now=self.config.cancellation_deadline + timedelta(seconds=1),
+                )
         participation.refresh_from_db()
         ticket.refresh_from_db()
         self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)

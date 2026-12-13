@@ -1,0 +1,6 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Event registration cancelled{% endblock %}
+{% block status %}REGISTRATION CANCELLED{% endblock %}
+{% block heading %}Your registration has been cancelled{% endblock %}
+{% block content %}<p style="margin:0 0 18px;">Your registration for <strong>{{ event.name|escape }}</strong> has been cancelled. Your reservation has been released and your ticket is permanently invalidated.</p>{% if cancellation.reason %}<p style="margin:0 0 18px;padding:14px;background:#f8fafc;border-left:3px solid #64748b;"><strong>Reason:</strong> {{ cancellation.reason|escape }}</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% endblock %}
+{% block footer %}This is an automated registration update from Elevate MK.{% endblock %}

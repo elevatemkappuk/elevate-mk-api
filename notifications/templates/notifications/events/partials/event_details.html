@@ -1,0 +1,11 @@
+<section aria-labelledby="event-details-heading" style="margin:22px 0;padding:18px;background:#f5f7fa;border:1px solid #dce3e9;">
+  <div style="margin-bottom:8px;color:#64748b;font-size:11px;letter-spacing:1.4px;font-weight:700;">EVENT DETAILS</div>
+  <h2 id="event-details-heading" style="margin:0 0 14px;font-size:18px;line-height:1.35;color:#17324d;">{{ event.name|escape }}</h2>
+  {% if event.start_date %}<p style="margin:6px 0;"><strong style="color:#17324d;">Date:</strong> {{ event.start_date|escape }}{% if event.end_date and event.end_date != event.start_date %} – {{ event.end_date|escape }}{% endif %}</p>{% endif %}
+  {% if event.start_time %}<p style="margin:6px 0;"><strong style="color:#17324d;">Time:</strong> {{ event.start_time|escape }}{% if event.end_time %} – {{ event.end_time|escape }}{% endif %}</p>{% endif %}
+  {% if event.timezone %}<p style="margin:6px 0;"><strong style="color:#17324d;">Timezone:</strong> {{ event.timezone|escape }}</p>{% endif %}
+  {% if event.format_label %}<p style="margin:6px 0;"><strong style="color:#17324d;">Format:</strong> {{ event.format_label|escape }}</p>{% endif %}
+  {% if event.venue_name %}<p style="margin:6px 0;"><strong style="color:#17324d;">Venue:</strong> {{ event.venue_name|escape }}{% if event.venue_space_name %}, {{ event.venue_space_name|escape }}{% endif %}</p>{% endif %}
+  {% if event.venue_address %}<p style="margin:6px 0;"><strong style="color:#17324d;">Address:</strong> {{ event.venue_address|escape }}</p>{% endif %}
+  {% if event.online_platform %}<p style="margin:6px 0;"><strong style="color:#17324d;">Online:</strong> {{ event.online_platform|escape }}{% if event.online_join_url %} – <a href="{{ event.online_join_url|escape }}" style="color:#173653;">Join Event</a>{% endif %}</p>{% endif %}
+</section>

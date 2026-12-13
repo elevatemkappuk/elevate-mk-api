@@ -105,7 +105,8 @@ and base64-encoded 256-bit `EVENTS_TICKET_ACTIVE_KEY` settings, with optional
 JSON `EVENTS_TICKET_PREVIOUS_KEYS` for read-old/write-new rotation. These values
 must never be committed, logged, returned by diagnostics, or generated from
 application runtime code. `EVENTS_NATIVE_REGISTRATION_ENABLED` and
-`EVENTS_NOTIFICATION_DELIVERY_ENABLED` default to false.
+Event notification delivery remains guarded by `EVENTS_NOTIFICATION_DELIVERY_ENABLED`,
+which defaults to false.
 - `BREVO_REPLY_TO_EMAIL` and `BREVO_REPLY_TO_NAME` are optional sender-reply settings
 - `BREVO_PASSWORD_RESET_TEMPLATE_ID` selects the existing CRM/general password-reset template
 - `BREVO_COMMUNITY_PASSWORD_RESET_TEMPLATE_ID` selects the dedicated Community password-reset template; it expects only the `reset_url` parameter

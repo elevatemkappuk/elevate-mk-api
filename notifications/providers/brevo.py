@@ -57,6 +57,52 @@ class BrevoTransactionalEmailProvider:
         html_content=None,
         attachments=None,
     ):
+        """Preserve the existing template/parameter delivery contract."""
+        return self._send(
+            recipient_email=recipient_email,
+            recipient_name=recipient_name,
+            template_id=template_id,
+            template_params=template_params,
+            subject=subject,
+            html_content=html_content,
+            attachments=attachments,
+        )
+
+    def send_html(
+        self,
+        *,
+        recipient_email,
+        recipient_name=None,
+        subject,
+        html_content,
+        attachments=None,
+    ):
+        """Deliver repository-rendered HTML without a Brevo template ID."""
+        if not subject or not html_content:
+            raise TransactionalEmailConfigurationError(
+                "A subject and HTML content are required for direct HTML delivery."
+            )
+        return self._send(
+            recipient_email=recipient_email,
+            recipient_name=recipient_name,
+            template_id=None,
+            template_params=None,
+            subject=subject,
+            html_content=html_content,
+            attachments=attachments,
+        )
+
+    def _send(
+        self,
+        *,
+        recipient_email,
+        recipient_name=None,
+        template_id=None,
+        template_params=None,
+        subject=None,
+        html_content=None,
+        attachments=None,
+    ):
         self._validate_configuration()
         template_id = self._normalize_template_id(template_id)
         if template_id is None and not (subject and html_content):
@@ -97,12 +143,13 @@ class BrevoTransactionalEmailProvider:
         try:
             result = Brevo(api_key=self.api_key).transactional_emails.send_transac_email(**request)
         except Exception as error:
-            error_code, error_message = self._safe_error_details(error)
+            error_code = self._safe_error_code(error)
             logger.error(
-                "Brevo transactional email delivery failed. status=%s code=%s message=%s template_id=%s payload_fields=%s",
+                "Brevo transactional email delivery failed. status=%s code=%s exception_type=%s failure_category=%s template_id=%s payload_fields=%s",
                 getattr(error, "status_code", None),
                 error_code,
-                error_message,
+                type(error).__name__,
+                self._safe_failure_category(error),
                 template_id,
                 ",".join(sorted(request.keys())),
             )
@@ -151,7 +198,7 @@ class BrevoTransactionalEmailProvider:
         return template_id
 
     @staticmethod
-    def _safe_error_details(error):
+    def _safe_error_code(error):
         body = getattr(error, "body", None)
         if isinstance(body, str):
             try:
@@ -159,5 +206,29 @@ class BrevoTransactionalEmailProvider:
             except json.JSONDecodeError:
                 body = None
         if not isinstance(body, dict):
-            return None, None
-        return body.get("code"), body.get("message")
+            return None
+        return body.get("code")
+
+    @staticmethod
+    def _safe_failure_category(error):
+        """Classify provider failures without recording exception text or payload data."""
+        status_code = getattr(error, "status_code", None)
+        try:
+            status_code = int(status_code)
+        except (TypeError, ValueError):
+            status_code = None
+        if status_code == 429:
+            return "provider_rate_limit"
+        if status_code is not None and 400 <= status_code < 500:
+            return "provider_rejection"
+        if status_code is not None and status_code >= 500:
+            return "provider_server_error"
+
+        exception_name = type(error).__name__.lower()
+        if any(token in exception_name for token in ("timeout", "timedout")):
+            return "network_timeout"
+        if any(token in exception_name for token in ("connection", "connect", "transport", "protocol")):
+            return "network_connection"
+        if any(token in exception_name for token in ("parse", "json", "decode", "validation", "serialization")):
+            return "response_processing"
+        return "unknown_provider_failure"

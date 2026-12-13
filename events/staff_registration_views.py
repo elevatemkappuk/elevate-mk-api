@@ -1,5 +1,6 @@
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Count, Exists, F, OuterRef, Q, Window
+from django.db.models.functions import RowNumber
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -7,6 +8,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from audit.models import AuditEvent
+from audit.services import record_authorization_denial
 
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.credentials import CredentialInfrastructureUnavailable
@@ -30,6 +32,92 @@ from people.models import Person
 from people.querying import person_search_condition
 from people.serializers import PersonDirectoryListSerializer
 from staff_access.models import CapabilityDefinition
+from notifications.models import TransactionalEmailJob
+
+
+EVENT_NOTIFICATION_JOB_TYPES = (
+    TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+    TransactionalEmailJob.JobType.EVENT_TICKET,
+)
+SAFE_NOTIFICATION_ERROR_CATEGORIES = {
+    "EVENT_NOTIFICATION_NOT_ACTIVE": "event_delivery_disabled",
+    "EVENT_NOTIFICATION_OBSOLETE": "obsolete_notification",
+    "EVENT_NOTIFICATION_PARTICIPATION_MISSING": "participation_unavailable",
+    "EVENT_NOTIFICATION_TICKET_NOT_CURRENT": "ticket_not_current",
+    "EVENT_NOTIFICATION_VERSION_MISMATCH": "notification_version_obsolete",
+    "EVENT_NOTIFICATION_RECIPIENT_MISSING": "recipient_unavailable",
+    "EVENT_NOTIFICATION_RENDER_FAILED": "render_failed",
+    "TRANSACTIONAL_EMAIL_CONFIGURATION": "provider_configuration",
+    "TRANSACTIONAL_EMAIL_OUTCOME_UNCERTAIN": "delivery_uncertain",
+    "STALE_PROCESSING": "delivery_uncertain",
+}
+
+
+def _notification_jobs_queryset():
+    return TransactionalEmailJob.objects.filter(
+        job_type__in=EVENT_NOTIFICATION_JOB_TYPES,
+    ).select_related("ticket").order_by("created_at", "pk")
+
+
+NOTIFICATION_HISTORY_DEFAULT_LIMIT = 100
+
+
+def _notification_history_payload(participation, *, limit=NOTIFICATION_HISTORY_DEFAULT_LIMIT, offset=0):
+    jobs = getattr(participation, "event_notification_jobs", None)
+    if jobs is None:
+        queryset = _notification_jobs_queryset().filter(participation=participation)
+        total = queryset.count()
+        jobs = list(queryset.order_by("-created_at", "-pk")[offset:offset + limit])
+    else:
+        total = getattr(participation, "event_notification_jobs_total", len(jobs))
+        jobs = list(jobs)[offset:offset + limit]
+    return [{
+        "notification_id": job.pk,
+        "notification_kind": job.notification_kind,
+        "status": job.status,
+        "resource_version": job.resource_version,
+        "ticket_reference": str(job.ticket.public_id) if job.ticket_id and job.ticket is not None else None,
+        "created_at": job.created_at,
+        "processing_started_at": job.processing_started_at,
+        "provider_accepted_at": job.sent_at,
+        "completed_at": job.completed_at,
+        "available_at": job.available_at if job.status == TransactionalEmailJob.Status.PENDING else None,
+        "attempts": job.attempts,
+        "max_attempts": job.max_attempts,
+        "failure_category": SAFE_NOTIFICATION_ERROR_CATEGORIES.get(
+            job.last_error_code,
+            "delivery_failed" if job.last_error_code else None,
+        ),
+    } for job in jobs], total
+
+
+def _attach_bounded_notification_history(participations, *, limit=NOTIFICATION_HISTORY_DEFAULT_LIMIT):
+    """Batch-load bounded history for a page without materializing all jobs."""
+    participations = list(participations)
+    participation_ids = [item.pk for item in participations]
+    if not participation_ids:
+        return participations
+    jobs = TransactionalEmailJob.objects.filter(
+        participation_id__in=participation_ids,
+        job_type__in=EVENT_NOTIFICATION_JOB_TYPES,
+    ).select_related("ticket").annotate(
+        history_row=Window(
+            expression=RowNumber(),
+            partition_by=[F("participation_id")],
+            order_by=[F("created_at").desc(), F("pk").desc()],
+        )
+    ).filter(history_row__lte=limit).order_by("participation_id", "-created_at", "-pk")
+    totals = dict(TransactionalEmailJob.objects.filter(
+        participation_id__in=participation_ids,
+        job_type__in=EVENT_NOTIFICATION_JOB_TYPES,
+    ).values("participation_id").annotate(total=Count("pk")).values_list("participation_id", "total"))
+    grouped = {}
+    for job in jobs:
+        grouped.setdefault(job.participation_id, []).append(job)
+    for item in participations:
+        item.event_notification_jobs = grouped.get(item.pk, [])
+        item.event_notification_jobs_total = totals.get(item.pk, 0)
+    return participations
 
 
 def _validation(exc):
@@ -47,6 +135,17 @@ def _credential_service_unavailable():
         },
         status=status.HTTP_503_SERVICE_UNAVAILABLE,
     )
+
+
+def _participation_denial(request, *, operation, entity_id=None):
+    record_authorization_denial(
+        request=request,
+        actor=getattr(request, "user", None),
+        entity_type="EventParticipation",
+        entity_id=entity_id,
+        operation=operation,
+    )
+    return Response({"detail": "You do not have the required capability."}, status=403)
 
 
 def _config_payload(config):
@@ -75,6 +174,9 @@ def _ticket_payload(ticket):
     else:
         effective_valid = False
         invalidity_reasons = []
+    effective_status = ticket.status
+    if ticket.is_current and not effective_valid and ticket.status == Ticket.Status.ISSUED:
+        effective_status = Ticket.Status.REVOKED
 
     recorded_reason = None
     if ticket.status == Ticket.Status.REPLACED:
@@ -99,7 +201,7 @@ def _ticket_payload(ticket):
                     break
     return {
         "public_id": str(ticket.public_id), "status": ticket.status,
-        "effective_status": ticket.status,
+        "effective_status": effective_status,
         "is_current": ticket.is_current, "effective_valid": effective_valid,
         "invalidity_reasons": invalidity_reasons,
         "recorded_reason": recorded_reason,
@@ -112,6 +214,7 @@ def _participation_payload(participation, *, include_contact=False):
     person = participation.person
     tickets = list(participation.tickets.all())
     current = next((ticket for ticket in tickets if ticket.is_current), None)
+    history, history_total = _notification_history_payload(participation)
     return {
         "id": participation.pk, "event_id": participation.event_id,
         "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at, "status": participation.event.status},
@@ -123,6 +226,9 @@ def _participation_payload(participation, *, include_contact=False):
         "reconfirmation_deadline": None if participation.event.status == Event.Status.CANCELLED else participation.reconfirmation_deadline,
         "registered_at": participation.registered_at, "ticket": _ticket_payload(current),
         "ticket_history": [_ticket_payload(ticket) for ticket in tickets],
+        "notification_history": history,
+        "notification_history_total": history_total,
+        "notification_history_truncated": history_total > len(history),
         "action_eligibility": {
             "staff_reconfirmation": staff_reconfirmation_action_eligibility(participation=participation),
             "cancellation": cancellation_action_eligibility(participation=participation),
@@ -134,7 +240,7 @@ def _participation_payload(participation, *, include_contact=False):
 class StaffRegistrationConfigView(EventsBaseView, APIView):
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
+            return _participation_denial(request, operation="registration_config_read", entity_id=pk)
         event = get_object_or_404(Event, pk=pk)
         config = EventRegistrationConfig.objects.filter(event=event).first()
         return Response({"event_id": event.pk, "config": _config_payload(config)})
@@ -145,6 +251,7 @@ class StaffRegistrationConfigView(EventsBaseView, APIView):
         try:
             config = update_registration_config(event_id=pk, actor=request.user, request=request, **serializer.validated_data)
         except DjangoPermissionDenied as exc:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=pk, operation="registration_config_update")
             return Response({"detail": str(exc)}, status=403)
         except DjangoValidationError as exc:
             return _validation(exc)
@@ -161,7 +268,9 @@ class StaffRegistrationPersonSearchView(EventsBaseView, APIView):
 
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
+            return _participation_denial(request, operation="registration_person_search", entity_id=pk)
+        if not hasattr(request, "query_params"):
+            request.query_params = request.GET
         get_object_or_404(Event, pk=pk)
         query = request.query_params.get("q", "").strip()
         queryset = Person.objects.select_related("membership", "professional_profile", "user").filter(
@@ -199,6 +308,7 @@ class StaffRegistrationConfigOverrideView(EventsBaseView, APIView):
         try:
             config = override_registration_config(event_id=pk, actor=request.user, request=request, justification=justification, **values)
         except DjangoPermissionDenied as exc:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=pk, operation="registration_config_override")
             return Response({"detail": str(exc)}, status=403)
         except (DjangoValidationError, ValueError) as exc:
             return _validation(exc)
@@ -213,14 +323,19 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
 
     def get(self, request, pk):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
+            return _participation_denial(request, operation="participants_read", entity_id=pk)
+        if not hasattr(request, "query_params"):
+            request.query_params = request.GET
         event = get_object_or_404(Event, pk=pk)
-        base_queryset = EventParticipation.objects.select_related("person__user").prefetch_related("tickets").filter(event=event)
+        base_queryset = EventParticipation.objects.select_related("person__user").prefetch_related(
+            "tickets",
+        ).filter(event=event)
         queryset = base_queryset
-        query = request.query_params.get("q", "").strip()
-        lifecycle = request.query_params.get("lifecycle")
-        registration_method = request.query_params.get("registration_method")
-        ticket_status = request.query_params.get("ticket_status")
+        query_params = getattr(request, "query_params", request.GET)
+        query = query_params.get("q", "").strip()
+        lifecycle = query_params.get("lifecycle")
+        registration_method = query_params.get("registration_method")
+        ticket_status = query_params.get("ticket_status")
         if query:
             queryset = queryset.filter(person_search_condition(
                 query,
@@ -271,7 +386,7 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         paginator = self.Pagination()
         page = paginator.paginate_queryset(queryset.order_by("person__last_name", "person__first_name", "pk"), request, view=self)
         include_contact = permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)
-        rows = [_participation_payload(item, include_contact=include_contact) for item in page]
+        rows = [_participation_payload(item, include_contact=include_contact) for item in _attach_bounded_notification_history(page)]
         metrics = registration_metrics(event_id=event.pk)
         config = EventRegistrationConfig.objects.filter(event=event).first()
         occupied = metrics["occupied_capacity"]
@@ -286,19 +401,22 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         try:
             participation, ticket = register_staff_participation(event_id=pk, actor=request.user, request=request, **serializer.validated_data)
         except DjangoPermissionDenied as exc:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=pk, operation="participants_create")
             return Response({"detail": str(exc)}, status=403)
         except DjangoValidationError as exc:
             return _validation(exc)
         except CredentialInfrastructureUnavailable:
             return _credential_service_unavailable()
-        participation = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation.pk)
+        participation = EventParticipation.objects.select_related("person").prefetch_related(
+            "tickets",
+        ).get(pk=participation.pk)
         return Response(_participation_payload(participation, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)), status=201)
 
 
 class StaffParticipationCommandView(EventsBaseView, APIView):
     def get(self, request, participation_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
+            return _participation_denial(request, operation="participation_read", entity_id=participation_id)
         item = get_object_or_404(EventParticipation.objects.select_related("person__user").prefetch_related("tickets"), pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 
@@ -324,20 +442,25 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
             else:
                 return Response({"detail": "Unsupported participation action."}, status=404)
         except DjangoPermissionDenied as exc:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=participation_id, operation=f"participation_{action}")
             return Response({"detail": str(exc)}, status=403)
         except DjangoValidationError as exc:
             return _validation(exc)
         except CredentialInfrastructureUnavailable:
             return _credential_service_unavailable()
-        item = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation_id)
+        item = EventParticipation.objects.select_related("person").prefetch_related(
+            "tickets",
+        ).get(pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 
 
 class StaffPersonEventParticipationView(EventsBaseView, APIView):
     def get(self, request, person_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
-            return Response({"detail": "You do not have the required capability."}, status=403)
+            return _participation_denial(request, operation="person_participations_read", entity_id=person_id)
         get_object_or_404(Person, pk=person_id)
         rows = EventParticipation.objects.select_related("event", "person__user").prefetch_related("tickets").filter(person_id=person_id).order_by("-event__start_at", "-pk")
-        return Response({"results": [_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)) for item in rows]})
+        rows = _attach_bounded_notification_history(rows)
+        include_contact = permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)
+        return Response({"results": [_participation_payload(item, include_contact=include_contact) for item in rows]})
 

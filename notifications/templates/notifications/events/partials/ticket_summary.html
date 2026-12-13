@@ -1,0 +1,11 @@
+{% if ticket.reference %}
+  <section aria-labelledby="ticket-heading" style="margin:22px 0;padding:18px;border:1px solid #dce3e9;">
+    <h2 id="ticket-heading" style="margin:0 0 10px;font-size:18px;color:#17324d;">Your ticket</h2>
+    <p style="margin:0;overflow-wrap:anywhere;word-break:break-word;"><strong style="color:#17324d;">Reference:</strong> {{ ticket.reference|escape }}</p>
+    {% if ticket.qr_available %}
+      {% if event.format_label == "In person" %}<p style="margin:10px 0 0;color:#243447;">Your QR ticket is attached to this email. Please have it ready when you arrive for check-in.</p>
+      {% elif event.format_label == "Hybrid" %}<p style="margin:10px 0 0;color:#243447;">Your QR ticket is attached to this email. Please keep it available if in-person check-in is required.</p>
+      {% else %}<p style="margin:10px 0 0;color:#243447;">Your ticket QR code is attached to this email.</p>{% endif %}
+    {% endif %}
+  </section>
+{% endif %}

@@ -2019,3 +2019,9 @@ payloads. Existing resource, version and deduplication constraints remain in
 force. Ticket ciphertext, nonce, key version and digest remain protected model
 fields; no schema stores plaintext credentials. Migration application and
 database execution remain deferred.
+
+The additive `notifications.0010_processing_started_at` migration adds a
+nullable durable processing-start timestamp. It is populated when a job is
+claimed and is distinct from the transient `locked_at` lease. Existing rows are
+not backfilled; application of the migration remains subject to the normal
+operational migration approval gate.

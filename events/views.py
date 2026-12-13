@@ -691,7 +691,7 @@ class EventRescheduleView(EventsBaseView, APIView):
         serializer = EventRescheduleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, **serializer.validated_data)
+            event = reschedule_event(event=get_object_or_404(Event, pk=pk), actor=request.user, request=request, **serializer.validated_data)
         except DjangoValidationError as exc:
             detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
             if isinstance(detail, dict) and any(key in detail for key in ("expected_agenda_revision", "conflict", "agenda_items")):
