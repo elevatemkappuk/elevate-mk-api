@@ -116,7 +116,10 @@ def _process_claimed_transactional_email_job(job):
         return _get_result(job.id)
 
     try:
-        if prepared.get("delivery_method") == "django_html" and not _revalidate_event_before_provider(job.id):
+        if prepared.get("delivery_method") == "django_html" and not _revalidate_event_before_provider(
+            job.id,
+            prepared_recipient_email=prepared.get("recipient_email"),
+        ):
             return _get_result(job.id)
         if prepared.get("delivery_method") == "django_html":
             result = send_transactional_html_email(
@@ -290,7 +293,7 @@ def _prepare_event_send(job):
     if error_code:
         _cancel_job(locked_job, error_code)
         return None
-    locked_job.recipient_email = participation.person.primary_email.strip().lower()
+    locked_job.recipient_email = _normalize_event_recipient(participation.person.primary_email)
     locked_job.recipient_name = " ".join(filter(None, [participation.person.first_name, participation.person.last_name]))
     locked_job.first_name = participation.person.first_name
     return _prepare_event_html_send(locked_job=locked_job, participation=participation, ticket=ticket)
@@ -380,8 +383,12 @@ def _event_notification_eligibility_error(*, job, participation, ticket, now=Non
     return None
 
 
+def _normalize_event_recipient(value):
+    return (value or "").strip().lower()
+
+
 @transaction.atomic
-def _revalidate_event_before_provider(job_id):
+def _revalidate_event_before_provider(job_id, *, prepared_recipient_email=None):
     """Recheck Event eligibility after preparation and before provider submission.
 
     The transaction is intentionally committed before the provider call. This
@@ -408,6 +415,11 @@ def _revalidate_event_before_provider(job_id):
     error_code = _event_notification_eligibility_error(job=job, participation=participation, ticket=ticket)
     if error_code:
         _cancel_job(job, error_code)
+        return False
+    if prepared_recipient_email is None:
+        prepared_recipient_email = job.recipient_email
+    if _normalize_event_recipient(prepared_recipient_email) != _normalize_event_recipient(participation.person.primary_email):
+        _cancel_job(job, "EVENT_NOTIFICATION_OBSOLETE")
         return False
     return True
 

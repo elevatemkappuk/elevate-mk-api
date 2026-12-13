@@ -8,7 +8,13 @@ from django.utils import timezone
 from events.credentials import SecureTicketCredentialService
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from notifications.event_notifications import enqueue_event_notification
-from notifications.jobs import _claim_next_job, _prepare_send, _revalidate_event_before_provider, process_next_transactional_email_job
+from notifications.jobs import (
+    _claim_next_job,
+    _prepare_send,
+    _process_claimed_transactional_email_job,
+    _revalidate_event_before_provider,
+    process_next_transactional_email_job,
+)
 from notifications.models import TransactionalEmailJob
 from django.core.exceptions import ValidationError
 from people.models import Person
@@ -115,6 +121,29 @@ class Phase3DEventNotificationTests(TestCase):
         self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
         send.assert_not_called()
 
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    @patch("notifications.jobs.send_transactional_html_email")
+    def test_final_event_revalidation_suppresses_changed_recipient_without_substitution(self, send_html):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        claimed = _claim_next_job()
+        original_prepare = _prepare_send
+
+        def prepare_then_change_recipient(job_id):
+            prepared = original_prepare(job_id)
+            self.person.primary_email = "changed@example.com"
+            self.person.save(update_fields=["primary_email", "updated_at"])
+            return prepared
+
+        with patch("notifications.jobs._prepare_send", side_effect=prepare_then_change_recipient):
+            result = _process_claimed_transactional_email_job(claimed)
+
+        job.refresh_from_db()
+        self.assertEqual(result.status, TransactionalEmailJob.Status.CANCELLED)
+        self.assertEqual(job.last_error_code, "EVENT_NOTIFICATION_OBSOLETE")
+        self.assertEqual(job.recipient_email, "notify@example.com")
+        send_html.assert_not_called()
+
     @override_settings(
         EVENTS_NOTIFICATION_DELIVERY_ENABLED=True,
         EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID="42",
@@ -207,8 +236,8 @@ class Phase3DEventNotificationTests(TestCase):
         self._make_pending_reconfirmation()
         job = enqueue_event_notification(participation=self.participation, kind="RECONFIRMATION_REQUESTED")
         _claim_next_job()
-        _prepare_send(job.id)
-        self.assertTrue(_revalidate_event_before_provider(job.id))
+        prepared = _prepare_send(job.id)
+        self.assertTrue(_revalidate_event_before_provider(job.id, prepared_recipient_email=prepared["recipient_email"]))
 
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
     def test_obsolete_reinstatement_notification_is_suppressed_after_lifecycle_change(self):

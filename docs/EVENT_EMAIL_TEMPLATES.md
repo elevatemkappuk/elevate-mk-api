@@ -144,12 +144,16 @@ The worker now explicitly selects the repository-rendered Event path when the
 existing master safeguard `EVENTS_NOTIFICATION_DELIVERY_ENABLED` permits Event
 processing. That safeguard defaults to `False`; there is no separate Event
 HTML-selection flag. The HTML path reuses the existing locked job
-preparation, recipient/version/ticket validation, final in-memory rendering,
+preparation, recipient/version/ticket validation, normalized prepared-recipient
+equality revalidation, final in-memory rendering,
 QR construction and post-commit provider call; it does not provide a fallback
 to template delivery. Existing Brevo template IDs remain preserved for
 historical compatibility and the legacy provider method remains available to
-non-Event callers. Operational Event activation remains separately controlled
-by the master safeguard.
+non-Event callers. A recipient mismatch cancels the job as obsolete rather
+than substituting the new address. Operational Event activation remains
+separately controlled by the master safeguard; the final database check still
+cannot eliminate the residual race after validation and before provider
+submission.
 
 ## Subsequent implementation steps
 

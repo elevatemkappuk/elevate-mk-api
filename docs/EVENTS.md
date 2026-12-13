@@ -1388,11 +1388,13 @@ processing. That existing setting remains the sole master safeguard and
 defaults to false; no separate HTML-selection setting is used. Operational
 Event direct-HTML activation remains deferred by that safeguard. A final
 Event-specific revalidation now runs after preparation and before the provider
-call, including the master safeguard, participation version, recipient and
+call, including the master safeguard, participation version, normalized equality
+between the prepared recipient and the current authoritative recipient, and
 ticket validity checks. Notification-specific lifecycle checks additionally
 require pending, unexpired reconfirmation for change/reconfirmation/reinstatement
 notifications, a cancelled registration for registration-cancellation
 notifications, and a cancelled Event for Event-cancellation notifications.
+The recipient is never silently substituted into an already-prepared message.
 This narrows the database-to-provider race window but cannot provide
 exactly-once external delivery; an interruption after provider acceptance can
 still leave the durable job outcome uncertain.
