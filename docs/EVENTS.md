@@ -1402,6 +1402,34 @@ either delivery method. A job is only transitioned to `CANCELLED` if a worker
 actually claims and evaluates it; disabling delivery does not itself rewrite,
 process or change the 31 existing pending historical Event jobs.
 
+For controlled development acceptance, the transactional email command supports
+an explicit exact-job invocation:
+
+```text
+python manage.py process_transactional_email_jobs --job-id JOB_ID
+```
+
+The targeted path accepts only an Event-owned, pending, available job and
+claims only that primary key. Missing, locked, non-Event, unavailable or
+already-processed jobs are refused without queue fallback. It cannot be
+combined with `--watch`, `--limit`, `--poll-seconds` or `--batch-size`; the
+general queue and combined background worker retain their existing behavior.
+The master safeguard remains required and is not enabled by the command.
+
+Before any controlled submission, stop and verify all background workers, take
+a read-only snapshot of the 31 historical pending Event job identities, verify
+the target belongs to the approved synthetic Event and participant, and confirm
+the authoritative recipient through the existing participation association.
+The target command does not print recipient addresses, rendered HTML, QR
+credentials or provider responses. A process-scoped override of the existing
+master setting may be used only for the one authorized invocation; the normal
+development configuration remains false.
+
+Targeted processing reuses the existing claim, lifecycle eligibility,
+rendering, QR, provider-acceptance and uncertainty pipeline. Provider calls
+remain outside database transactions, so the acknowledged race between final
+validation and external submission remains.
+
 ### Read-only notification history projection
 
 The capability-gated participation responses now include additive

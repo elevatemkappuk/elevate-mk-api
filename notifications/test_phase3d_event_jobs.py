@@ -61,6 +61,24 @@ class Phase3DEventNotificationTests(TestCase):
         self.assertIn("Notification Event", kwargs["html_content"])
         self.assertNotIn("template_id", kwargs)
 
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    @patch("notifications.jobs.send_transactional_html_email")
+    def test_event_reinstated_html_path_uses_no_qr_attachment(self, send_html):
+        send_html.return_value = type("Result", (), {"provider_message_id": "html-provider-id"})()
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+        self.participation.reconfirmation_deadline = timezone.now() + timedelta(hours=2)
+        self.participation.save(update_fields=["registration_lifecycle", "reconfirmation_deadline", "updated_at"])
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_REINSTATED")
+
+        process_next_transactional_email_job()
+
+        kwargs = send_html.call_args.kwargs
+        job.refresh_from_db()
+        self.assertEqual(job.status, TransactionalEmailJob.Status.SENT)
+        self.assertIn("Event reinstated", kwargs["subject"])
+        self.assertIn("EVENT REINSTATED", kwargs["html_content"])
+        self.assertIsNone(kwargs["attachments"])
+
     @override_settings(
         EVENTS_NOTIFICATION_DELIVERY_ENABLED=True,
         EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",

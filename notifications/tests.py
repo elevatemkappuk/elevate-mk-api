@@ -112,10 +112,38 @@ class BrevoTransactionalEmailProviderTests(SimpleTestCase):
         output = "\n".join(logs.output)
         self.assertIn("status=400", output)
         self.assertIn("code=invalid_parameter", output)
-        self.assertIn("message=Template ID is invalid.", output)
+        self.assertIn("exception_type=BadRequestError", output)
+        self.assertIn("failure_category=provider_rejection", output)
         self.assertIn("template_id=10", output)
         self.assertNotIn("secret-token", output)
         self.assertNotIn("test-api-key", output)
+        self.assertNotIn("Template ID is invalid", output)
+
+    @patch("notifications.providers.brevo.Brevo")
+    def test_transport_failure_logs_safe_exception_class_and_category(self, brevo_client):
+        class ConnectionTimeoutError(Exception):
+            pass
+
+        client = self.build_client()
+        client.transactional_emails.send_transac_email.side_effect = ConnectionTimeoutError(
+            "recipient@example.com secret-api-key"
+        )
+        brevo_client.return_value = client
+
+        with self.assertLogs("notifications.providers.brevo", level="ERROR") as logs:
+            with self.assertRaises(TransactionalEmailError):
+                send_transactional_html_email(
+                    recipient_email="recipient@example.com",
+                    subject="Event reinstated — reconfirmation required",
+                    html_content="<p>private participant content</p>",
+                )
+
+        output = "\n".join(logs.output)
+        self.assertIn("exception_type=ConnectionTimeoutError", output)
+        self.assertIn("failure_category=network_timeout", output)
+        self.assertNotIn("recipient@example.com", output)
+        self.assertNotIn("secret-api-key", output)
+        self.assertNotIn("private participant content", output)
 
     def test_invalid_template_id_fails_as_safe_configuration_error(self):
         with self.assertRaises(TransactionalEmailConfigurationError):

@@ -55,6 +55,17 @@ def process_transactional_email_jobs(*, limit=10):
     return results
 
 
+def process_targeted_transactional_email_job(*, job_id):
+    """Process exactly one available Event job without queue fallback."""
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        return TransactionalEmailJobResult(job_id, "REFUSED", error_code="EVENT_NOTIFICATION_NOT_ACTIVE")
+
+    job, refusal = _claim_targeted_job(job_id)
+    if refusal:
+        return TransactionalEmailJobResult(job_id, "REFUSED", error_code=refusal)
+    return _process_claimed_transactional_email_job(job)
+
+
 def run_transactional_email_worker(*, poll_seconds=None, batch_size=None, stop_event=None, sleep_fn=None, on_result=None):
     poll_seconds = _validated_poll_seconds(poll_seconds)
     batch_size = _validated_batch_size(batch_size)
@@ -89,6 +100,11 @@ def process_next_transactional_email_job():
     job = _claim_next_job()
     if job is None:
         return None
+
+    return _process_claimed_transactional_email_job(job)
+
+
+def _process_claimed_transactional_email_job(job):
 
     try:
         prepared = _prepare_send(job.id)
@@ -129,6 +145,45 @@ def process_next_transactional_email_job():
         return _mark_delivery_uncertain(job.id, "TRANSACTIONAL_EMAIL_OUTCOME_UNCERTAIN")
 
     return _mark_sent(job.id, getattr(result, "provider_message_id", None))
+
+
+@transaction.atomic
+def _claim_targeted_job(job_id):
+    """Claim one exact Event job, without stale recovery or queue fallback."""
+    try:
+        job_id = int(job_id)
+    except (TypeError, ValueError):
+        return None, "INVALID_JOB_ID"
+    if job_id <= 0:
+        return None, "INVALID_JOB_ID"
+
+    job = (
+        TransactionalEmailJob.objects.select_for_update(skip_locked=True)
+        .filter(pk=job_id)
+        .first()
+    )
+    if job is None:
+        if TransactionalEmailJob.objects.filter(pk=job_id).exists():
+            return None, "JOB_LOCKED_OR_UNAVAILABLE"
+        return None, "JOB_NOT_FOUND"
+    if job.job_type not in {
+        TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+        TransactionalEmailJob.JobType.EVENT_TICKET,
+    }:
+        return None, "JOB_NOT_EVENT_OWNED"
+    if job.status != TransactionalEmailJob.Status.PENDING:
+        return None, "JOB_NOT_PENDING"
+    if job.available_at > timezone.now():
+        return None, "JOB_NOT_AVAILABLE"
+
+    now = timezone.now()
+    job.status = TransactionalEmailJob.Status.PROCESSING
+    job.attempts += 1
+    job.locked_at = now
+    job.last_error_code = ""
+    job.last_error_message = ""
+    job.save(update_fields=["status", "attempts", "locked_at", "last_error_code", "last_error_message", "updated_at"])
+    return job, None
 
 
 @transaction.atomic
