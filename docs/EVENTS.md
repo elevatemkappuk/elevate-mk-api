@@ -1386,7 +1386,41 @@ no automatic fallback exists. Event preparation explicitly selects the
 Django-rendered path when `EVENTS_NOTIFICATION_DELIVERY_ENABLED` permits
 processing. That existing setting remains the sole master safeguard and
 defaults to false; no separate HTML-selection setting is used. Operational
-Event direct-HTML activation remains deferred by that safeguard.
+Event direct-HTML activation remains deferred by that safeguard. A final
+Event-specific revalidation now runs after preparation and before the provider
+call, including the master safeguard, participation version, recipient and
+ticket validity checks. Notification-specific lifecycle checks additionally
+require pending, unexpired reconfirmation for change/reconfirmation/reinstatement
+notifications, a cancelled registration for registration-cancellation
+notifications, and a cancelled Event for Event-cancellation notifications.
+This narrows the database-to-provider race window but cannot provide
+exactly-once external delivery; an interruption after provider acceptance can
+still leave the durable job outcome uncertain.
+
+When the master safeguard is false, the worker does not call Brevo through
+either delivery method. A job is only transitioned to `CANCELLED` if a worker
+actually claims and evaluates it; disabling delivery does not itself rewrite,
+process or change the 31 existing pending historical Event jobs.
+
+### Read-only notification history projection
+
+The capability-gated participation responses now include additive
+`notification_history` rows sourced from `TransactionalEmailJob.participation`.
+Each row exposes only `notification_id`, `notification_kind`, the persisted
+`status`, `resource_version`, an optional authorized public `ticket_reference`,
+creation/completion timestamps, provider-acceptance timestamp (`sent_at`),
+retry counters and `available_at` for pending work, plus an allowlisted
+`failure_category`. Recipient addresses, payloads, template parameters,
+provider responses, provider identifiers, credentials and raw error messages
+are excluded. Historical jobs remain associated with their original
+participation and optional ticket; they are not replaced by the current ticket
+or registration version.
+
+The existing `EVENTS_PARTICIPATION_READ` authorization continues to guard the
+projection. `SENT` is represented in the CRM as **Provider accepted**, never
+Delivered or Read: Brevo acceptance does not establish inbox delivery or
+participant reading. The projection is read-only and does not add resend,
+retry, cancellation or administration operations.
 
 ## Phase 3E staff CRM integration
 

@@ -100,6 +100,8 @@ def process_next_transactional_email_job():
         return _get_result(job.id)
 
     try:
+        if prepared.get("delivery_method") == "django_html" and not _revalidate_event_before_provider(job.id):
+            return _get_result(job.id)
         if prepared.get("delivery_method") == "django_html":
             result = send_transactional_html_email(
                 recipient_email=prepared["recipient_email"],
@@ -229,22 +231,10 @@ def _prepare_event_send(job):
     if job.ticket_id is not None:
         ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id)
     locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
-    if locked_job.resource_version != participation.registration_version:
-        _cancel_job(locked_job, "EVENT_NOTIFICATION_OBSOLETE")
+    error_code = _event_notification_eligibility_error(job=locked_job, participation=participation, ticket=ticket)
+    if error_code:
+        _cancel_job(locked_job, error_code)
         return None
-    if not participation.person.primary_email:
-        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
-        return None
-    try:
-        validate_email(participation.person.primary_email)
-    except ValidationError:
-        _cancel_job(locked_job, "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE")
-        return None
-    if ticket is not None:
-        from events.registration_services import evaluate_ticket_validity
-        if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket)["valid"]:
-            _cancel_job(locked_job, "EVENT_NOTIFICATION_TICKET_NOT_CURRENT")
-            return None
     locked_job.recipient_email = participation.person.primary_email.strip().lower()
     locked_job.recipient_name = " ".join(filter(None, [participation.person.first_name, participation.person.last_name]))
     locked_job.first_name = participation.person.first_name
@@ -283,13 +273,88 @@ def _prepare_event_html_send(*, locked_job, participation, ticket):
         return None
     locked_job.save(update_fields=["recipient_email", "recipient_name", "first_name", "updated_at"])
     return {
+        "job_id": locked_job.id,
         "delivery_method": "django_html",
+        "resource_version": locked_job.resource_version,
+        "ticket_id": locked_job.ticket_id,
         "recipient_email": locked_job.recipient_email,
         "recipient_name": locked_job.recipient_name,
         "subject": rendered["subject"],
         "html_content": rendered["html"],
         "attachments": attachments,
     }
+
+
+def _event_notification_eligibility_error(*, job, participation, ticket, now=None):
+    """Return a safe cancellation code for the current notification state."""
+    now = now or timezone.now()
+    if job.resource_version != participation.registration_version:
+        return "EVENT_NOTIFICATION_OBSOLETE"
+    if not participation.person.primary_email:
+        return "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE"
+    try:
+        validate_email(participation.person.primary_email)
+    except ValidationError:
+        return "EVENT_NOTIFICATION_RECIPIENT_UNAVAILABLE"
+
+    kind = job.notification_kind
+    if kind in {"EVENT_CHANGED", "RECONFIRMATION_REQUESTED", "EVENT_REINSTATED"}:
+        if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+            return "EVENT_NOTIFICATION_OBSOLETE"
+        if participation.reconfirmation_deadline is None or now >= participation.reconfirmation_deadline:
+            return "EVENT_NOTIFICATION_OBSOLETE"
+        if participation.event.status in {participation.event.Status.CANCELLED, participation.event.Status.COMPLETED} or participation.event.is_archived:
+            return "EVENT_NOTIFICATION_OBSOLETE"
+    elif kind == "REGISTRATION_CANCELLED":
+        if participation.registration_lifecycle != EventParticipation.RegistrationLifecycle.CANCELLED:
+            return "EVENT_NOTIFICATION_OBSOLETE"
+    elif kind == "EVENT_CANCELLED":
+        if participation.event.status != participation.event.Status.CANCELLED:
+            return "EVENT_NOTIFICATION_OBSOLETE"
+
+    ticket_kinds = {
+        "REGISTRATION_CONFIRMED", "REGISTRATION_STAFF_CREATED", "REGISTRATION_REJOINED",
+        "RECONFIRMED", "TICKET_RESEND", "TICKET_REPLACED",
+    }
+    if kind in ticket_kinds:
+        if ticket is None or ticket.participation_id != participation.pk:
+            return "EVENT_NOTIFICATION_TICKET_NOT_CURRENT"
+        from events.registration_services import evaluate_ticket_validity
+        if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
+            return "EVENT_NOTIFICATION_TICKET_NOT_CURRENT"
+    return None
+
+
+@transaction.atomic
+def _revalidate_event_before_provider(job_id):
+    """Recheck Event eligibility after preparation and before provider submission.
+
+    The transaction is intentionally committed before the provider call. This
+    final check narrows, but cannot eliminate, the race between database state
+    validation and an external request.
+    """
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
+        _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        return False
+
+    job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
+    if job.job_type not in {
+        TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+        TransactionalEmailJob.JobType.EVENT_TICKET,
+    } or job.status != TransactionalEmailJob.Status.PROCESSING:
+        return False
+    if job.participation_id is None:
+        _cancel_job(job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
+        return False
+
+    participation = EventParticipation.objects.select_for_update().select_related("event", "person").get(pk=job.participation_id)
+    ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id) if job.ticket_id is not None else None
+    error_code = _event_notification_eligibility_error(job=job, participation=participation, ticket=ticket)
+    if error_code:
+        _cancel_job(job, error_code)
+        return False
+    return True
 
 
 def _prepare_email_change_send(job):

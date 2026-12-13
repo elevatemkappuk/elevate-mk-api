@@ -6,6 +6,17 @@ This document tracks approved future enhancements that are intentionally exclude
 
 An enhancement recorded here does not constitute authorization to implement it. Each enhancement requires separate requirements review, architectural assessment and explicit implementation approval.
 
+## Official Elevate MK email branding redesign
+
+Status: **Deferred.** The Event notification templates currently use an
+approved interim participant-facing design: text-only ELEVATE MK branding,
+inline email-safe styling, and a constrained palette. A future official
+branding and email identity redesign may replace this interim treatment after
+brand assets, typography, accessibility, responsive email-client behavior,
+support identity and cross-channel consistency are separately approved.
+The interim Step 27A.6 design must remain functional and must not be treated as
+the final official brand system.
+
 ## Community mockup functional gap assessment
 
 Assessment status: **Completed read-only assessment; not an implementation

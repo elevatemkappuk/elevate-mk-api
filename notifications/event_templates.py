@@ -110,6 +110,16 @@ def _display_datetime(value, timezone_name):
     return f"{local:%A %d %B %Y, %H:%M}"
 
 
+def _localized_datetime_parts(value, timezone_name):
+    if value is None:
+        return {"date": "", "time": ""}
+    try:
+        local = value.astimezone(ZoneInfo(timezone_name))
+    except (AttributeError, TypeError, ValueError, ZoneInfoNotFoundError):
+        local = value
+    return {"date": f"{local:%A %d %B %Y}", "time": f"{local:%H:%M}"}
+
+
 def _event_details(event):
     timezone_name = str(getattr(event, "timezone", "") or "UTC")
     snapshot = getattr(event, "venue_snapshot", None) or {}
@@ -123,10 +133,16 @@ def _event_details(event):
     space = getattr(getattr(event, "venue_space", None), "name", "")
     format_value = getattr(event, "format", "")
     format_label = {"IN_PERSON": "In person", "ONLINE": "Online", "HYBRID": "Hybrid"}.get(format_value, format_value or "")
+    start_parts = _localized_datetime_parts(getattr(event, "start_at", None), timezone_name)
+    end_parts = _localized_datetime_parts(getattr(event, "end_at", None), timezone_name)
     return {
         "name": str(getattr(event, "name", "") or ""),
         "start_at": _display_datetime(getattr(event, "start_at", None), timezone_name),
         "end_at": _display_datetime(getattr(event, "end_at", None), timezone_name),
+        "start_date": start_parts["date"],
+        "start_time": start_parts["time"],
+        "end_date": end_parts["date"],
+        "end_time": end_parts["time"],
         "timezone": timezone_name,
         "format_label": format_label,
         "venue_name": str(venue_name or ""),

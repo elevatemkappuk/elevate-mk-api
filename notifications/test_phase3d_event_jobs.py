@@ -8,7 +8,7 @@ from django.utils import timezone
 from events.credentials import SecureTicketCredentialService
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from notifications.event_notifications import enqueue_event_notification
-from notifications.jobs import process_next_transactional_email_job
+from notifications.jobs import _claim_next_job, _prepare_send, _revalidate_event_before_provider, process_next_transactional_email_job
 from notifications.models import TransactionalEmailJob
 from django.core.exceptions import ValidationError
 from people.models import Person
@@ -50,6 +50,9 @@ class Phase3DEventNotificationTests(TestCase):
     @patch("notifications.jobs.send_transactional_html_email")
     def test_explicit_event_html_path_uses_rendered_subject_and_content(self, send_html):
         send_html.return_value = type("Result", (), {"provider_message_id": "html-provider-id"})()
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+        self.participation.reconfirmation_deadline = timezone.now() + timedelta(hours=2)
+        self.participation.save(update_fields=["registration_lifecycle", "reconfirmation_deadline", "updated_at"])
         job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
         process_next_transactional_email_job()
         kwargs = send_html.call_args.kwargs
@@ -129,3 +132,99 @@ class Phase3DEventNotificationTests(TestCase):
         ticket = Ticket.objects.create(participation=other)
         with self.assertRaises(ValidationError):
             enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_final_event_revalidation_cancels_when_delivery_is_disabled(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        with override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False):
+            self.assertFalse(_revalidate_event_before_provider(job.id))
+        job.refresh_from_db()
+        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
+        self.assertEqual(job.last_error_code, "EVENT_NOTIFICATION_NOT_ACTIVE")
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_final_event_revalidation_suppresses_a_superseded_version(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.participation.registration_version += 1
+        self.participation.save(update_fields=["registration_version", "updated_at"])
+        self.assertFalse(_revalidate_event_before_provider(job.id))
+        job.refresh_from_db()
+        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
+        self.assertEqual(job.last_error_code, "EVENT_NOTIFICATION_OBSOLETE")
+
+    def _make_pending_reconfirmation(self):
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+        self.participation.reconfirmation_deadline = timezone.now() + timedelta(hours=2)
+        self.participation.save(update_fields=["registration_lifecycle", "reconfirmation_deadline", "updated_at"])
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_final_revalidation_rejects_expired_reconfirmation(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="RECONFIRMATION_REQUESTED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.participation.reconfirmation_deadline = timezone.now() - timedelta(seconds=1)
+        self.participation.save(update_fields=["reconfirmation_deadline", "updated_at"])
+        self.assertFalse(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_final_revalidation_rejects_reconfirmed_notification(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+        self.participation.registration_version += 1
+        self.participation.save(update_fields=["registration_lifecycle", "registration_version", "updated_at"])
+        self.assertFalse(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_legitimate_reconfirmation_remains_eligible_at_final_revalidation(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="RECONFIRMATION_REQUESTED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.assertTrue(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_obsolete_reinstatement_notification_is_suppressed_after_lifecycle_change(self):
+        self._make_pending_reconfirmation()
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_REINSTATED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+        self.participation.registration_version += 1
+        self.participation.save(update_fields=["registration_lifecycle", "registration_version", "updated_at"])
+        self.assertFalse(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_final_revalidation_rejects_event_cancellation_after_reinstatement(self):
+        self.event.status = Event.Status.CANCELLED
+        self.event.cancellation_reason = "Synthetic cancellation"
+        self.event.cancelled_at = timezone.now()
+        self.event.save(update_fields=["status", "cancellation_reason", "cancelled_at", "updated_at"])
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CANCELLED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.event.status = Event.Status.SCHEDULED
+        self.event.cancellation_reason = ""
+        self.event.cancelled_at = None
+        self.event.save(update_fields=["status", "cancellation_reason", "cancelled_at", "updated_at"])
+        self.assertFalse(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_legitimate_event_cancellation_remains_eligible(self):
+        self.event.status = Event.Status.CANCELLED
+        self.event.cancellation_reason = "Synthetic cancellation"
+        self.event.cancelled_at = timezone.now()
+        self.event.save(update_fields=["status", "cancellation_reason", "cancelled_at", "updated_at"])
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CANCELLED")
+        _claim_next_job()
+        _prepare_send(job.id)
+        self.assertTrue(_revalidate_event_before_provider(job.id))

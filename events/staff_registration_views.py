@@ -1,5 +1,5 @@
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -30,6 +30,55 @@ from people.models import Person
 from people.querying import person_search_condition
 from people.serializers import PersonDirectoryListSerializer
 from staff_access.models import CapabilityDefinition
+from notifications.models import TransactionalEmailJob
+
+
+EVENT_NOTIFICATION_JOB_TYPES = (
+    TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+    TransactionalEmailJob.JobType.EVENT_TICKET,
+)
+SAFE_NOTIFICATION_ERROR_CATEGORIES = {
+    "EVENT_NOTIFICATION_NOT_ACTIVE": "event_delivery_disabled",
+    "EVENT_NOTIFICATION_OBSOLETE": "obsolete_notification",
+    "EVENT_NOTIFICATION_PARTICIPATION_MISSING": "participation_unavailable",
+    "EVENT_NOTIFICATION_TICKET_NOT_CURRENT": "ticket_not_current",
+    "EVENT_NOTIFICATION_VERSION_MISMATCH": "notification_version_obsolete",
+    "EVENT_NOTIFICATION_RECIPIENT_MISSING": "recipient_unavailable",
+    "EVENT_NOTIFICATION_RENDER_FAILED": "render_failed",
+    "TRANSACTIONAL_EMAIL_CONFIGURATION": "provider_configuration",
+    "TRANSACTIONAL_EMAIL_OUTCOME_UNCERTAIN": "delivery_uncertain",
+    "STALE_PROCESSING": "delivery_uncertain",
+}
+
+
+def _notification_jobs_queryset():
+    return TransactionalEmailJob.objects.filter(
+        job_type__in=EVENT_NOTIFICATION_JOB_TYPES,
+    ).select_related("ticket").order_by("created_at", "pk")
+
+
+def _notification_history_payload(participation):
+    jobs = getattr(participation, "event_notification_jobs", None)
+    if jobs is None:
+        jobs = _notification_jobs_queryset().filter(participation=participation)
+    return [{
+        "notification_id": job.pk,
+        "notification_kind": job.notification_kind,
+        "status": job.status,
+        "resource_version": job.resource_version,
+        "ticket_reference": str(job.ticket.public_id) if job.ticket_id and job.ticket is not None else None,
+        "created_at": job.created_at,
+        "processing_started_at": job.locked_at,
+        "provider_accepted_at": job.sent_at,
+        "completed_at": job.completed_at,
+        "available_at": job.available_at if job.status == TransactionalEmailJob.Status.PENDING else None,
+        "attempts": job.attempts,
+        "max_attempts": job.max_attempts,
+        "failure_category": SAFE_NOTIFICATION_ERROR_CATEGORIES.get(
+            job.last_error_code,
+            "delivery_failed" if job.last_error_code else None,
+        ),
+    } for job in jobs]
 
 
 def _validation(exc):
@@ -123,6 +172,7 @@ def _participation_payload(participation, *, include_contact=False):
         "reconfirmation_deadline": None if participation.event.status == Event.Status.CANCELLED else participation.reconfirmation_deadline,
         "registered_at": participation.registered_at, "ticket": _ticket_payload(current),
         "ticket_history": [_ticket_payload(ticket) for ticket in tickets],
+        "notification_history": _notification_history_payload(participation),
         "action_eligibility": {
             "staff_reconfirmation": staff_reconfirmation_action_eligibility(participation=participation),
             "cancellation": cancellation_action_eligibility(participation=participation),
@@ -215,7 +265,10 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
         event = get_object_or_404(Event, pk=pk)
-        base_queryset = EventParticipation.objects.select_related("person__user").prefetch_related("tickets").filter(event=event)
+        base_queryset = EventParticipation.objects.select_related("person__user").prefetch_related(
+            "tickets",
+            Prefetch("transactional_email_jobs", queryset=_notification_jobs_queryset(), to_attr="event_notification_jobs"),
+        ).filter(event=event)
         queryset = base_queryset
         query = request.query_params.get("q", "").strip()
         lifecycle = request.query_params.get("lifecycle")
@@ -291,7 +344,10 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
             return _validation(exc)
         except CredentialInfrastructureUnavailable:
             return _credential_service_unavailable()
-        participation = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation.pk)
+        participation = EventParticipation.objects.select_related("person").prefetch_related(
+            "tickets",
+            Prefetch("transactional_email_jobs", queryset=_notification_jobs_queryset(), to_attr="event_notification_jobs"),
+        ).get(pk=participation.pk)
         return Response(_participation_payload(participation, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)), status=201)
 
 
@@ -299,7 +355,10 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
     def get(self, request, participation_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
-        item = get_object_or_404(EventParticipation.objects.select_related("person__user").prefetch_related("tickets"), pk=participation_id)
+        item = get_object_or_404(EventParticipation.objects.select_related("person__user").prefetch_related(
+            "tickets",
+            Prefetch("transactional_email_jobs", queryset=_notification_jobs_queryset(), to_attr="event_notification_jobs"),
+        ), pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 
     def post(self, request, participation_id, action):
@@ -329,7 +388,10 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
             return _validation(exc)
         except CredentialInfrastructureUnavailable:
             return _credential_service_unavailable()
-        item = EventParticipation.objects.select_related("person").prefetch_related("tickets").get(pk=participation_id)
+        item = EventParticipation.objects.select_related("person").prefetch_related(
+            "tickets",
+            Prefetch("transactional_email_jobs", queryset=_notification_jobs_queryset(), to_attr="event_notification_jobs"),
+        ).get(pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 
 
@@ -338,6 +400,9 @@ class StaffPersonEventParticipationView(EventsBaseView, APIView):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
             return Response({"detail": "You do not have the required capability."}, status=403)
         get_object_or_404(Person, pk=person_id)
-        rows = EventParticipation.objects.select_related("event", "person__user").prefetch_related("tickets").filter(person_id=person_id).order_by("-event__start_at", "-pk")
+        rows = EventParticipation.objects.select_related("event", "person__user").prefetch_related(
+            "tickets",
+            Prefetch("transactional_email_jobs", queryset=_notification_jobs_queryset(), to_attr="event_notification_jobs"),
+        ).filter(person_id=person_id).order_by("-event__start_at", "-pk")
         return Response({"results": [_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)) for item in rows]})
 

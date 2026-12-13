@@ -33,6 +33,12 @@ Templates are under
 - `registration_cancelled.html`
 - `event_cancelled.html`
 
+The interim design uses the approved navy, slate, neutral, success and amber
+palette, a centred text-only ELEVATE MK header, participant-facing wording,
+responsive table-based structure, inline CSS, and no external assets. The
+internal “Staff CRM Events” label is intentionally not rendered. Official
+branding and final email identity work remain deferred.
+
 The templates use Django's existing template engine, inline email-compatible
 styles, escaped values, no JavaScript, and no external CSS dependency.
 
@@ -71,7 +77,8 @@ renders that result in memory without queue or domain writes.
 Common context:
 
 - `recipient.first_name` — escaped recipient first name.
-- `event.name`, `event.start_at`, `event.timezone`, and
+- `event.name`, `event.start_at`, `event.start_date`, `event.start_time`,
+  `event.end_date`, `event.end_time`, `event.timezone`, and
   `event.format_label` — localized, participant-safe Event details.
 - `event.venue_name` and `event.venue_space_name` — optional physical
   location values.
@@ -91,7 +98,7 @@ Registration cancellation uses `cancellation.scope=registration`, with an
 optional participant-facing reason and occurrence timestamp. Event
 cancellation uses `cancellation.scope=event` with the same optional fields.
 
-The future context builder must not include raw QR credentials, ciphertext,
+The context builder must not include raw QR credentials, ciphertext,
 credential digests, internal justifications, provider secrets, or restricted
 personal information.
 
@@ -116,7 +123,8 @@ Previous Event details and change summaries are rendered only when an
 authoritative previous Event object is supplied. The builder never reconstructs
 history from current values or audit metadata. The active worker, Brevo
 integration, historical jobs, and delivery state remain unchanged; wiring this
-context into delivery is a later integration step.
+context into delivery is a later integration step. Presentation changes in
+Step 27A.6 do not change delivery selection or eligibility behavior.
 
 ## Step 27A.4 additive delivery capability
 

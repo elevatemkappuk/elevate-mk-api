@@ -23,6 +23,10 @@ class EventTemplateFoundationTests(SimpleTestCase):
             "event": {
                 "name": "Example Showcase & Demo",
                 "start_at": "15 January 2027, 6:00 PM",
+                "start_date": "Friday 15 January 2027",
+                "start_time": "18:00",
+                "end_date": "Friday 15 January 2027",
+                "end_time": "20:00",
                 "timezone": "Europe/London",
                 "format_label": "In person",
                 "venue_name": "Example Hall",
@@ -57,6 +61,26 @@ class EventTemplateFoundationTests(SimpleTestCase):
         self.assertIn("Example Showcase &amp; Demo", rendered)
         self.assertIn("Alex &lt;Test&gt;", rendered)
         self.assertIn("TICKET-EXAMPLE-001", rendered)
+
+    def test_interim_design_uses_participant_language_and_removes_internal_terminology(self):
+        rendered = render_to_string(EVENT_TEMPLATE_NAMES["registration_confirmation"], self.synthetic_context())
+        self.assertIn("You're confirmed!", rendered)
+        self.assertIn("Hi Alex &lt;Test&gt;,", rendered)
+        self.assertIn("EVENT DETAILS", rendered)
+        self.assertIn("Date:", rendered)
+        self.assertIn("Time:", rendered)
+        self.assertNotIn("Staff CRM Events", rendered)
+
+    def test_interim_design_preserves_ticket_and_status_wording(self):
+        context = self.synthetic_context()
+        context["event"]["format_label"] = "In person"
+        rendered = render_to_string(EVENT_TEMPLATE_NAMES["ticket_resend"], context)
+        self.assertIn("Here's your ticket", rendered)
+        self.assertIn("Please have it ready when you arrive for check-in.", rendered)
+        rendered = render_to_string(EVENT_TEMPLATE_NAMES["registration_cancelled"], context)
+        self.assertIn("Your registration has been cancelled", rendered)
+        rendered = render_to_string(EVENT_TEMPLATE_NAMES["event_cancelled"], context)
+        self.assertIn("This event has been cancelled", rendered)
 
     def test_optional_sections_do_not_render_empty_labels(self):
         context = self.synthetic_context()
@@ -106,6 +130,8 @@ class EventTemplateFoundationTests(SimpleTestCase):
         self.assertEqual(result["template_name"], EVENT_TEMPLATE_NAMES["registration_confirmation"])
         self.assertIn("Summer Showcase", result["subject"])
         self.assertEqual(result["context"]["event"]["online_join_url"], "")
+        self.assertEqual(result["context"]["event"]["start_date"], "Sunday 28 March 2027")
+        self.assertEqual(result["context"]["event"]["start_time"], "00:30")
         self.assertNotIn("primary_email", str(result["context"]))
 
     def test_all_subjects_are_dynamic_and_header_safe(self):

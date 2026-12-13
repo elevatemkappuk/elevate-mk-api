@@ -1,4 +1,6 @@
 {% extends "notifications/events/base.html" %}
 {% block title %}Event cancelled{% endblock %}
-{% block heading %}This Event has been cancelled{% endblock %}
-{% block content %}<p style="margin:0 0 16px;">The Event <strong>{{ event.name|escape }}</strong> has been cancelled.</p>{% if cancellation.reason %}<p style="margin:0 0 16px;">{{ cancellation.reason|escape }}</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% endblock %}
+{% block status %}EVENT CANCELLED{% endblock %}
+{% block heading %}This event has been cancelled{% endblock %}
+{% block content %}<p style="margin:0 0 18px;">The Event <strong>{{ event.name|escape }}</strong> has been cancelled. Your registration remains recorded for now, and any Event ticket is suspended.</p>{% if cancellation.reason %}<p style="margin:0 0 18px;padding:14px;background:#f8fafc;border-left:3px solid #64748b;"><strong>Reason:</strong> {{ cancellation.reason|escape }}</p>{% endif %}{% include "notifications/events/partials/event_details.html" %}{% endblock %}
+{% block footer %}This is an automated Event update from Elevate MK.{% endblock %}
