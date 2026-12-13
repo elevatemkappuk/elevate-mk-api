@@ -21,6 +21,7 @@ from events.media_access import can_read_media, media_access_payload
 from events.agenda_serializers import EventDeletionAgendaReviewSerializer
 from events.models import Event, EventCategory, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventTag, Venue
 from people.models import Person
+from people.querying import person_search_condition
 from audit.models import AuditEvent
 from events.serializers import (EventCategorySerializer, EventMediaAccessSerializer, EventMediaCreateSerializer, EventMediaRemovalSerializer, EventMediaSerializer, EventMediaUpdateSerializer,
     EventActivityEntrySerializer, EventPublicationScheduleRequestSerializer, EventRescheduleSerializer, EventCompletionSerializer, EventSeriesFutureUpdateSerializer, EventSeriesRecurrencePreviewSerializer, EventSeriesSerializer, EventSerializer, EventTagSerializer, EventTaxonomyMutationSerializer, VenueSerializer, LocationRefreshSerializer, LocationBulkRefreshSerializer, SeriesRecoverySerializer)
@@ -567,7 +568,10 @@ def _activity_response(*, owner_type, owner_id, request=None, include_participat
         search = request.query_params.get("q", "").strip()
         if search:
             matching_person_ids = Person.objects.filter(
-                Q(first_name__icontains=search) | Q(last_name__icontains=search) | Q(primary_email__icontains=search)
+                person_search_condition(
+                    search,
+                    allow_contact_search=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request),
+                )
             ).values("pk")
             participant_search = EventParticipation.objects.filter(
                 event_id=owner_id, person_id__in=Subquery(matching_person_ids)

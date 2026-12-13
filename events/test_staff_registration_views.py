@@ -10,6 +10,7 @@ from events.models import Event, EventParticipation, EventRegistrationConfig, Ti
 from events.staff_registration_views import StaffEventParticipantsView, StaffRegistrationPersonSearchView
 from accounts.models import User
 from people.models import Person
+from staff_access.models import CapabilityDefinition
 
 
 def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavailable():
@@ -35,6 +36,66 @@ def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavail
 
 
 class StaffParticipantFilterTests(TestCase):
+    def test_rejoin_projection_uses_authoritative_email_when_contact_data_is_redacted(self):
+        event = Event.objects.create(
+            name="Rejoin projection event",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="UTC",
+            publication_status=Event.PublicationStatus.PUBLISHED,
+        )
+        EventRegistrationConfig.objects.create(
+            event=event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            capacity=2,
+        )
+        person = Person.objects.create(first_name="Cancelled", last_name="Contact", primary_email="cancelled@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch(
+            "events.staff_registration_views.permitted",
+            side_effect=lambda _user, capability, _request: capability != CapabilityDefinition.PERSON_CONTACT_READ,
+        ):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        row = response.data["results"][0]
+        assert row["person"]["primary_email"] is None
+        assert row["action_eligibility"]["rejoin"] == {"allowed": True, "message": None}
+
+    def test_rejoin_projection_reports_genuine_missing_email_without_exposing_contact_data(self):
+        event = Event.objects.create(
+            name="Missing email rejoin event",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="UTC",
+            publication_status=Event.PublicationStatus.PUBLISHED,
+        )
+        EventRegistrationConfig.objects.create(
+            event=event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            capacity=2,
+        )
+        person = Person.objects.create(first_name="Missing", last_name="Email", primary_email="")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        assert response.data["results"][0]["action_eligibility"]["rejoin"] == {
+            "allowed": False,
+            "message": "A usable email address is required before rejoining this Event.",
+        }
+
     def test_registration_people_projection_blocks_confirmed_person(self):
         event = Event.objects.create(name="Duplicate projection event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
         person = Person.objects.create(first_name="Already", last_name="Registered", primary_email="already@example.test")
@@ -146,3 +207,85 @@ class StaffParticipantFilterTests(TestCase):
         ticket.refresh_from_db()
         assert participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
         assert ticket.is_current is True
+
+    def test_restricted_contact_search_does_not_disclose_event_participant_by_email(self):
+        event = Event.objects.create(name="Privacy search event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Lucas", last_name="Restricted", primary_email="lucas.private@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/?q=LUCAS.PRIVATE@EXAMPLE.TEST&page_size=25")
+        request.user = object()
+        with patch(
+            "events.staff_registration_views.permitted",
+            side_effect=lambda _user, capability, _request: capability != CapabilityDefinition.PERSON_CONTACT_READ,
+        ):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        assert response.status_code == 200
+        assert response.data["count"] == 0
+        assert response.data["results"] == []
+
+        partial_request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/?q=private@example")
+        partial_request.user = object()
+        with patch(
+            "events.staff_registration_views.permitted",
+            side_effect=lambda _user, capability, _request: capability != CapabilityDefinition.PERSON_CONTACT_READ,
+        ):
+            partial_response = StaffEventParticipantsView().get(partial_request, event.pk)
+        assert partial_response.data["count"] == 0
+
+    def test_restricted_contact_search_preserves_name_search_without_email_disclosure(self):
+        event = Event.objects.create(name="Privacy name search event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Lucas", last_name="Restricted", primary_email="lucas.private@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/?q=lucas&page_size=25")
+        request.user = object()
+        with patch(
+            "events.staff_registration_views.permitted",
+            side_effect=lambda _user, capability, _request: capability != CapabilityDefinition.PERSON_CONTACT_READ,
+        ):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        assert response.data["count"] == 1
+        assert response.data["results"][0]["person"]["primary_email"] is None
+
+    def test_restricted_contact_search_is_enforced_in_add_participant_people_search(self):
+        event = Event.objects.create(name="Privacy registration search event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Lucas", last_name="Restricted", primary_email="lucas.private@example.test")
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/registration/people/?q=private@example")
+        request.user = object()
+        with patch(
+            "events.staff_registration_views.permitted",
+            side_effect=lambda _user, capability, _request: capability != CapabilityDefinition.PERSON_CONTACT_READ,
+        ):
+            response = StaffRegistrationPersonSearchView().get(request, event.pk)
+
+        assert response.status_code == 200
+        assert response.data["count"] == 0
+        assert response.data["results"] == []
+
+    def test_authorized_contact_search_remains_available(self):
+        event = Event.objects.create(name="Authorized contact search event", start_at=timezone.now() + timedelta(days=2), timezone="UTC")
+        person = Person.objects.create(first_name="Lucas", last_name="Authorized", primary_email="lucas.authorized@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/?q=lucas.authorized@example.test")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        assert response.data["count"] == 1
+        assert response.data["results"][0]["person"]["primary_email"] == "lucas.authorized@example.test"

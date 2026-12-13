@@ -15,7 +15,7 @@ from events.registration_services import (
     register_staff_participation, replace_ticket, request_reconfirmation,
     resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
     effective_registration_lifecycle,
-    staff_registration_eligibility,
+    staff_registration_eligibility, staff_rejoin_action_eligibility,
     staff_reconfirmation_action_eligibility,
     cancellation_action_eligibility,
     override_registration_config,
@@ -27,6 +27,7 @@ from events.staff_registration_serializers import (
 from events.views import EventsBaseView, permitted
 from accounts.models import User
 from people.models import Person
+from people.querying import person_search_condition
 from people.serializers import PersonDirectoryListSerializer
 from staff_access.models import CapabilityDefinition
 
@@ -125,6 +126,7 @@ def _participation_payload(participation, *, include_contact=False):
         "action_eligibility": {
             "staff_reconfirmation": staff_reconfirmation_action_eligibility(participation=participation),
             "cancellation": cancellation_action_eligibility(participation=participation),
+            "rejoin": staff_rejoin_action_eligibility(participation=participation),
         },
     }
 
@@ -166,11 +168,10 @@ class StaffRegistrationPersonSearchView(EventsBaseView, APIView):
             archived_at__isnull=True,
         ).exclude(record_type=Person.RecordType.TECHNICAL)
         if query:
-            queryset = queryset.filter(
-                Q(first_name__icontains=query)
-                | Q(last_name__icontains=query)
-                | Q(primary_email__icontains=query)
-            )
+            queryset = queryset.filter(person_search_condition(
+                query,
+                allow_contact_search=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request),
+            ))
         queryset = queryset.order_by("last_name", "first_name", "pk")
         paginator = self.Pagination()
         page = list(paginator.paginate_queryset(queryset, request, view=self))
@@ -221,7 +222,11 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         registration_method = request.query_params.get("registration_method")
         ticket_status = request.query_params.get("ticket_status")
         if query:
-            queryset = queryset.filter(Q(person__first_name__icontains=query) | Q(person__last_name__icontains=query) | Q(person__primary_email__icontains=query))
+            queryset = queryset.filter(person_search_condition(
+                query,
+                prefix="person__",
+                allow_contact_search=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request),
+            ))
         if lifecycle:
             now = timezone.now()
             if lifecycle == "HISTORICAL":

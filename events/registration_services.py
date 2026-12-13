@@ -252,6 +252,39 @@ def staff_registration_eligibility(*, participation, now=None):
     return {"allowed": True, "lifecycle": lifecycle, "message": None}
 
 
+def staff_rejoin_action_eligibility(*, participation, now=None):
+    """Project whether staff may rejoin a cancelled participation.
+
+    The projection evaluates the real Person record and deliberately does not
+    depend on contact fields included in a privacy-filtered response.
+    """
+    now = now or timezone.now()
+    lifecycle = effective_registration_lifecycle(participation=participation, now=now)
+    if lifecycle != EventParticipation.RegistrationLifecycle.CANCELLED:
+        return {"allowed": False, "message": None}
+    if participation.event.status == Event.Status.CANCELLED or participation.event.is_archived:
+        return {"allowed": False, "message": None}
+    try:
+        config = participation.event.registration_config
+    except EventRegistrationConfig.DoesNotExist:
+        return {"allowed": False, "message": "Registration is not currently available for rejoining."}
+    try:
+        validate_registration_config(event=participation.event, config=config, now=now)
+    except ValidationError as exc:
+        detail = exc.message_dict if hasattr(exc, "message_dict") else {}
+        message = next(iter(detail.values()), "Registration is not currently available for rejoining.")
+        if isinstance(message, list):
+            message = message[0]
+        return {"allowed": False, "message": str(message)}
+    try:
+        validate_contact_email(person=participation.person)
+    except ValidationError:
+        return {"allowed": False, "message": "A usable email address is required before rejoining this Event."}
+    if config.capacity is not None and registration_metrics(event_id=participation.event_id, now=now)["occupied_capacity"] >= config.capacity:
+        return {"allowed": False, "message": "This event is fully booked."}
+    return {"allowed": True, "message": None}
+
+
 def staff_reconfirmation_action_eligibility(*, participation, now=None):
     """Project whether staff may reconfirm this Contact without exposing identity state."""
     now = now or timezone.now()

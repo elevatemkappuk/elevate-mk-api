@@ -7,6 +7,17 @@ from skills.models import PersonSkill
 from tags.models import PersonTag
 
 
+def person_search_condition(query, *, allow_contact_search=True, prefix="", include_mobile=False):
+    """Build the privacy-aware name/contact search predicate for Person rows."""
+    field = lambda name: f"{prefix}{name}__icontains"
+    condition = Q(**{field("first_name"): query}) | Q(**{field("last_name"): query})
+    if allow_contact_search:
+        condition |= Q(**{field("primary_email"): query})
+        if include_mobile:
+            condition |= Q(**{field("mobile"): query})
+    return condition
+
+
 class PeopleDirectoryQuery:
     """Compose the explicit V1 CRM directory filters at the database boundary."""
 
@@ -56,14 +67,11 @@ class PeopleDirectoryQuery:
         if not query:
             return queryset
         condition = (
-            Q(first_name__icontains=query)
-            | Q(last_name__icontains=query)
+            person_search_condition(query, allow_contact_search=self.allow_contact_search, include_mobile=True)
             | Q(full_name__icontains=query)
             | Q(professional_profile__job_title__icontains=query)
             | Q(professional_profile__company__icontains=query)
         )
-        if self.allow_contact_search:
-            condition |= Q(primary_email__icontains=query) | Q(mobile__icontains=query)
         return queryset.annotate(full_name=Concat("first_name", Value(" "), "last_name")).filter(condition)
 
     def apply_relationship(self, queryset):
