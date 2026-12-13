@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.text import slugify
@@ -1064,9 +1065,16 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
     event.full_clean()
     event.save()
     if transition == "cancel":
+        now = timezone.now()
         for participation in EventParticipation.objects.select_related("person").filter(
-            event_id=event.pk,
-            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            Q(event_id=event.pk)
+            & (
+                Q(registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED)
+                | Q(
+                    registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+                    reconfirmation_deadline__gt=now,
+                )
+            )
         ).order_by("pk"):
             enqueue_event_notification(participation=participation, kind="EVENT_CANCELLED")
     changes = {"transition": transition}
@@ -1103,7 +1111,7 @@ def transition_event(*, event, actor, transition, reason="", administrative_over
 
 
 @transaction.atomic
-def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason="", agenda_mode="REJECT_INVALID", expected_event_schedule=None, expected_agenda_revision=None):
+def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None, reason="", agenda_mode="REJECT_INVALID", expected_event_schedule=None, expected_agenda_revision=None, request=None):
     event = Event.objects.select_for_update().get(pk=event.pk)
     require_event_agenda_writable(event)
     reason = reason.strip()
@@ -1163,6 +1171,13 @@ def reschedule_event(*, event, actor, start_at, end_at=None, timezone_name=None,
     event.updated_by = actor
     event.full_clean()
     event.save(update_fields=["start_at", "end_at", "timezone", "status", "updated_by", "updated_at"])
+    apply_significant_event_change_reconfirmation(
+        event=event,
+        actor=actor,
+        request=request,
+        reason="event_rescheduled",
+        changed_fields={"start_at", "timezone", "venue", "venue_space", "format"},
+    )
     _audit(
         action=AuditEvent.Action.EVENT_UPDATED,
         event=event,

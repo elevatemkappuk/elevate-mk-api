@@ -183,9 +183,10 @@ def _claim_targeted_job(job_id):
     job.status = TransactionalEmailJob.Status.PROCESSING
     job.attempts += 1
     job.locked_at = now
+    job.processing_started_at = now
     job.last_error_code = ""
     job.last_error_message = ""
-    job.save(update_fields=["status", "attempts", "locked_at", "last_error_code", "last_error_message", "updated_at"])
+    job.save(update_fields=["status", "attempts", "locked_at", "processing_started_at", "last_error_code", "last_error_message", "updated_at"])
     return job, None
 
 
@@ -193,33 +194,37 @@ def _claim_targeted_job(job_id):
 def _claim_next_job():
     now = timezone.now()
     stale_before = now - timedelta(seconds=settings.TRANSACTIONAL_EMAIL_JOB_LEASE_SECONDS)
-    TransactionalEmailJob.objects.filter(
+    stale_query = TransactionalEmailJob.objects.filter(
         status=TransactionalEmailJob.Status.PROCESSING,
         locked_at__lt=stale_before,
-    ).update(
+    )
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        stale_query = stale_query.exclude(job_type__in=[TransactionalEmailJob.JobType.EVENT_PARTICIPATION, TransactionalEmailJob.JobType.EVENT_TICKET])
+    stale_query.update(
         status=TransactionalEmailJob.Status.DELIVERY_UNCERTAIN,
         completed_at=now,
         locked_at=None,
         last_error_code="STALE_PROCESSING",
         last_error_message="Processing lease expired; delivery outcome is uncertain.",
     )
-    job = (
-        TransactionalEmailJob.objects.select_for_update(skip_locked=True)
-        .filter(
-            status=TransactionalEmailJob.Status.PENDING,
-            available_at__lte=now,
-        )
-        .order_by("available_at", "id")
-        .first()
+    ready_query = TransactionalEmailJob.objects.select_for_update(skip_locked=True).filter(
+        status=TransactionalEmailJob.Status.PENDING,
+        available_at__lte=now,
     )
+    if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
+        ready_query = ready_query.exclude(
+            job_type__in=[TransactionalEmailJob.JobType.EVENT_PARTICIPATION, TransactionalEmailJob.JobType.EVENT_TICKET]
+        )
+    job = ready_query.order_by("available_at", "id").first()
     if job is None:
         return None
     job.status = TransactionalEmailJob.Status.PROCESSING
     job.attempts += 1
     job.locked_at = now
+    job.processing_started_at = now
     job.last_error_code = ""
     job.last_error_message = ""
-    job.save(update_fields=["status", "attempts", "locked_at", "last_error_code", "last_error_message", "updated_at"])
+    job.save(update_fields=["status", "attempts", "locked_at", "processing_started_at", "last_error_code", "last_error_message", "updated_at"])
     return job
 
 
@@ -278,7 +283,12 @@ def _prepare_event_send(job):
     """Prepare an Event job while locked; provider calls happen after commit."""
     if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
         locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
-        _cancel_job(locked_job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        locked_job.status = TransactionalEmailJob.Status.PENDING
+        locked_job.attempts = max(0, locked_job.attempts - 1)
+        locked_job.locked_at = None
+        locked_job.last_error_code = ""
+        locked_job.last_error_message = ""
+        locked_job.save(update_fields=["status", "attempts", "locked_at", "last_error_code", "last_error_message", "updated_at"])
         return None
     if job.participation_id is None:
         locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
@@ -303,6 +313,10 @@ def _prepare_event_html_send(*, locked_job, participation, ticket):
     """Prepare an explicitly selected Django-rendered Event delivery."""
     from notifications.event_templates import render_event_notification
 
+    from notifications.event_notifications import KIND_TO_TEMPLATE_SETTING
+    if locked_job.notification_kind not in KIND_TO_TEMPLATE_SETTING:
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_KIND_UNSUPPORTED")
+        return None
     qr_kinds = {
         "REGISTRATION_CONFIRMED", "REGISTRATION_STAFF_CREATED", "REGISTRATION_REJOINED",
         "RECONFIRMED", "TICKET_RESEND", "TICKET_REPLACED",
@@ -397,7 +411,15 @@ def _revalidate_event_before_provider(job_id, *, prepared_recipient_email=None):
     """
     if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
         job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
-        _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        if job.job_type in {TransactionalEmailJob.JobType.EVENT_PARTICIPATION, TransactionalEmailJob.JobType.EVENT_TICKET} and job.status == TransactionalEmailJob.Status.PROCESSING:
+            job.status = TransactionalEmailJob.Status.PENDING
+            job.attempts = max(0, job.attempts - 1)
+            job.locked_at = None
+            job.last_error_code = ""
+            job.last_error_message = ""
+            job.save(update_fields=["status", "attempts", "locked_at", "last_error_code", "last_error_message", "updated_at"])
+        else:
+            _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
         return False
 
     job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)

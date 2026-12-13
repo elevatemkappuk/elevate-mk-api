@@ -6,6 +6,9 @@ existing worker after commit, with delivery disabled by default.
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError
+from django.db import transaction
+import uuid
 
 from notifications.models import TransactionalEmailJob
 
@@ -25,7 +28,7 @@ KIND_TO_TEMPLATE_SETTING = {
 }
 
 
-def enqueue_event_notification(*, participation, kind, ticket=None):
+def enqueue_event_notification(*, participation, kind, ticket=None, resend_attempt_id=None):
     """Persist one versioned, privacy-safe Event notification job in-transaction."""
     if kind not in KIND_TO_TEMPLATE_SETTING:
         raise ValidationError({"notification": "Unsupported Event notification kind."})
@@ -39,17 +42,35 @@ def enqueue_event_notification(*, participation, kind, ticket=None):
     template_id = getattr(settings, template_setting, "")
     resource_version = participation.registration_version
     ticket_id = ticket.pk if ticket is not None else "none"
-    deduplication_key = f"event:{participation.pk}:{kind}:{resource_version}:{ticket_id}"
-    return TransactionalEmailJob.objects.create(
-        participation=participation,
-        ticket=ticket,
-        resource_version=resource_version,
-        notification_kind=kind,
-        deduplication_key=deduplication_key,
-        template_id=str(template_id or ""),
-        recipient_email=recipient_email,
-        recipient_name=" ".join(filter(None, [person.first_name, person.last_name])),
-        first_name=person.first_name,
-        expires_in_hours=0,
-        job_type=TransactionalEmailJob.JobType.EVENT_TICKET if ticket is not None else TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
-    )
+    if kind == "TICKET_RESEND":
+        resend_attempt_id = resend_attempt_id or uuid.uuid4().hex
+        deduplication_key = f"event:{participation.pk}:{kind}:{resource_version}:{ticket_id}:attempt:{resend_attempt_id}"
+    else:
+        deduplication_key = f"event:{participation.pk}:{kind}:{resource_version}:{ticket_id}"
+    values = {
+        "participation": participation,
+        "ticket": ticket,
+        "resource_version": resource_version,
+        "notification_kind": kind,
+        "deduplication_key": deduplication_key,
+        "template_id": str(template_id or ""),
+        "recipient_email": recipient_email,
+        "recipient_name": " ".join(filter(None, [person.first_name, person.last_name])),
+        "first_name": person.first_name,
+        "expires_in_hours": 0,
+        "job_type": TransactionalEmailJob.JobType.EVENT_TICKET if ticket is not None else TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+    }
+    if kind == "TICKET_RESEND":
+        return TransactionalEmailJob.objects.create(**values)
+    try:
+        with transaction.atomic():
+            return TransactionalEmailJob.objects.create(**values)
+    except IntegrityError:
+        # Only the unique deduplication key conflict is an expected race. If
+        # no row exists for this key, preserve the original integrity failure
+        # rather than converting an unrelated constraint failure into a
+        # misleading deduplication success.
+        existing = TransactionalEmailJob.objects.filter(deduplication_key=deduplication_key).first()
+        if existing is None:
+            raise
+        return existing

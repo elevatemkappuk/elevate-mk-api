@@ -65,3 +65,7 @@ authorized. The normal configuration remains disabled.
 Both commands process durable queues and can make external provider calls. Do
 not run them as part of local email preview generation. Event delivery remains
 protected by `EVENTS_NOTIFICATION_DELIVERY_ENABLED`, which defaults to `False`.
+When `False`, general workers skip Event jobs without claiming or cancelling
+them; non-Event queues continue normally. Targeted Event processing refuses
+before changing the requested job. Re-enable only for an explicitly approved,
+single-job development invocation and restore the previous value immediately.

@@ -1,9 +1,13 @@
 from dataclasses import dataclass
 from contextvars import ContextVar
+import hashlib
+import logging
 import uuid
 from django.db import transaction
 
 from audit.models import AuditEvent, AuditEventSubject
+
+logger = logging.getLogger(__name__)
 
 _FORBIDDEN_METADATA_KEYS = frozenset({
     "password", "password_hash", "token", "access_token", "refresh_token",
@@ -177,3 +181,31 @@ def record_audit_event(
                 person_id=subject_person_id,
             )
     return event
+
+
+def record_authorization_denial(*, request=None, actor=None, entity_type, entity_id=None, operation, audit_domain=AuditEvent.Domain.OPERATIONAL):
+    """Record a privacy-safe denial after the authorization boundary has settled.
+
+    Callers should invoke this outside a failed mutation transaction so the
+    denial record is not rolled back with the rejected operation. Complete
+    durability during a primary-database outage requires an external durable
+    audit sink and is intentionally not claimed here.
+    """
+    safe_entity_id = None
+    if entity_id is not None:
+        safe_entity_id = hashlib.sha256(f"{entity_type}:{entity_id}".encode()).hexdigest()[:24]
+    metadata = {"event_type": "AUTHORIZATION_DENIED", "operation": str(operation), "outcome": "DENIED"}
+    _validate_safe_payload(metadata)
+    try:
+        return record_audit_event(
+            action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+            actor_user=actor if getattr(actor, "is_authenticated", False) else None,
+            entity_type=f"{entity_type}Authorization",
+            entity_id=safe_entity_id,
+            metadata=metadata,
+            audit_domain=audit_domain,
+            request_id=getattr(request, "request_id", None),
+        )
+    except Exception:
+        logger.exception("Unable to persist privacy-safe authorization denial audit event.", extra={"operation": str(operation)})
+        return None

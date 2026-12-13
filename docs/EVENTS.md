@@ -1353,9 +1353,10 @@ dependency and produces PNG bytes in memory; no QR image is persisted.
 Event notification jobs are durable database rows created in the business
 transaction. The worker prepares and validates recipient, participation version,
 current ticket and effective validity under database locks, commits, then calls
-Brevo without locks. Delivery is disabled by default; obsolete, invalid,
-rate-limited or unconfigured jobs are cancelled without reversing the business
-mutation. Provider uncertainty retains the existing delivery-uncertain state.
+Brevo without locks. Delivery is disabled by default; obsolete, invalid or
+unsupported jobs are cancelled without reversing the business mutation. Rate
+limiting is enforced before resend enqueueing. Provider uncertainty retains the
+existing delivery-uncertain state and is never automatically retried.
 
 The approved repository-owned Event email foundation is documented in
 [`docs/EVENT_EMAIL_TEMPLATES.md`](EVENT_EMAIL_TEMPLATES.md). Django-owned
@@ -1452,6 +1453,13 @@ Delivered or Read: Brevo acceptance does not establish inbox delivery or
 participant reading. The projection is read-only and does not add resend,
 retry, cancellation or administration operations.
 
+The response also includes additive `notification_history_total` and
+`notification_history_truncated` fields. The total is the authoritative count
+of associated notification jobs before the bounded projection is applied;
+`notification_history_truncated` is `true` when older rows were omitted from
+the response. Both fields are nullable for compatibility with older response
+construction paths and clients must tolerate their absence or `null` value.
+
 ## Phase 3E staff CRM integration
 
 Staff CRM participation endpoints are capability-gated and call the shared
@@ -1490,3 +1498,33 @@ authorized staff registration on an unpublished scheduled Event. Registration
 configuration updates affect subsequent registration decisions only; they do
 not independently request participant reconfirmation or alter existing
 participation, ticket, reservation, or registration-timestamp state.
+
+## Notification hardening notes
+
+Event notification lifecycle enqueueing is idempotent for the same
+participation, lifecycle kind, resource version and ticket. Ticket resend is
+the exception: each explicitly authorized resend attempt receives a distinct
+attempt identity, while the existing cooldown and no-automatic-retry rules
+remain in force. Legacy or unsupported kinds are cancelled safely rather than
+rendered through the current Event templates.
+
+Cancellation covers confirmed registrations and eligible pending
+reconfirmations. Rescheduling invokes the existing significant-change
+reconfirmation workflow. The worker treats `EVENTS_NOTIFICATION_DELIVERY_ENABLED`
+as a permanent Event-delivery kill switch: disabled workers leave Event jobs
+pending and continue processing non-Event queues; targeted Event processing
+refuses without changing the job. A provider request already submitted cannot
+be withdrawn, so the setting narrows but cannot eliminate that external race.
+
+Before provider submission, Event eligibility and the normalized prepared
+recipient are compared with current authoritative state. A mismatch makes the
+prepared notification obsolete; the newer address is never silently substituted
+into that job. The final check still has the unavoidable validation-to-provider
+submission race window.
+
+`processing_started_at` records the timestamp of the latest worker claim for
+the job. It is an operational history marker, not the stale-lease authority;
+`locked_at` remains the lease timestamp used by stale-processing recovery. The
+field is retained when a job completes, is cancelled, or becomes uncertain so
+operators can distinguish the most recent processing claim without introducing
+another database field.

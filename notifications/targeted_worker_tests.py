@@ -6,6 +6,7 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from community.models import CommunityAccountInvitation
 from events.models import Event, EventParticipation
 from notifications.jobs import TransactionalEmailJobResult, process_targeted_transactional_email_job
 from notifications.models import TransactionalEmailJob
@@ -44,7 +45,13 @@ class TargetedTransactionalEmailJobTests(TestCase):
         return TransactionalEmailJob.objects.create(**values)
 
     def non_event_job(self, **overrides):
+        invitation = CommunityAccountInvitation.objects.create(
+            person=self.person,
+            intended_email="other@example.com",
+            expires_at=timezone.now() + timedelta(days=2),
+        )
         values = {
+            "invitation": invitation,
             "job_type": TransactionalEmailJob.JobType.COMMUNITY_ACTIVATION,
             "template_id": "42",
             "recipient_email": "other@example.com",
@@ -57,9 +64,9 @@ class TargetedTransactionalEmailJobTests(TestCase):
 
     @patch("notifications.jobs._process_claimed_transactional_email_job")
     def test_targeted_processing_claims_only_requested_event_job(self, process_claimed):
-        process_claimed.return_value = TransactionalEmailJobResult(1, TransactionalEmailJob.Status.SENT)
         requested = self.event_job()
         other = self.event_job(notification_kind="REGISTRATION_CANCELLED")
+        process_claimed.return_value = TransactionalEmailJobResult(requested.pk, TransactionalEmailJob.Status.SENT)
 
         result = process_targeted_transactional_email_job(job_id=requested.pk)
 

@@ -156,7 +156,7 @@ performed for this documentation update.
 | Superseded | Historical capability-seed reference | `0013` remains the initial Events capability seed; `0016_event_taxonomy_capabilities` adds the independent category/tag capabilities. Migration ordering and compatibility are documented in `EVENTS.md`. |
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
-| Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
+| Medium / release-blocking | EVENTS-AUDIT-001 — Independently durable privacy/security denial-audit evidence is not available during primary PostgreSQL outage | **Deferred, not resolved or risk accepted.** Preserve fail-closed behavior and evaluate the Redis-based candidate enhancement documented in `FUTURE_ENHANCEMENTS.md` before a separate release-readiness decision |
 | Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed client-declared MIME reliance with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed missing uniform media-row locking and stale-revision protection with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-003 — Audience-based media authorization | **Deferred — stakeholder-approved open risk; not remediated.** `access_mode` remains descriptive metadata; the future audience matrix requires separate approval and H8 risk review. |
@@ -750,3 +750,83 @@ cryptographic tamper rejection, authorization scope, notification version races,
 recipient changes, provider uncertainty, resend rate limiting, and PostgreSQL
 concurrency. No Brevo calls, migrations, databases or production keys were
 used.
+
+## Step 28D validation scope
+
+Regression coverage is maintained for Event cancellation of eligible pending
+reconfirmations, reschedule-triggered reconfirmation, lifecycle enqueue
+idempotency, distinct resend attempt identities, legacy-kind protection,
+recipient revalidation, targeted-job isolation and the disabled-delivery kill
+switch. These tests are implemented but not executed under the current
+pre-Phase-9 testing policy.
+
+Permitted lightweight checks are:
+
+```text
+python -m py_compile <changed Python modules>
+python manage.py check
+python manage.py makemigrations --check --dry-run
+git diff --check
+```
+
+Do not use worker commands as validation; they may claim jobs or contact the
+provider.
+
+## Step 28E verification results
+
+Targeted API verification was executed against isolated Django test databases
+with provider calls mocked:
+
+- Event notification queue, targeted worker, worker lifecycle, history and
+  audit tests: **83/83 passed**.
+- Event lifecycle, credential, staff participation, notification template,
+  shared notification and email-change tests: **85/85 passed**.
+- Full `notifications` application suite, including preview generation:
+  **37/37 passed**.
+
+The Step 28E run corrected test fixtures that no longer matched the current
+single-resource constraint and direct HTML provider result, restored bounded
+history ordering, and corrected the preview gallery family heading derived
+from a template path. No provider, worker or operational database was used.
+
+Migration readiness checks passed: `manage.py check`,
+`makemigrations --check --dry-run`, Python compilation and `git diff --check`.
+`manage.py migrate --plan` reports only the unapplied additive
+`notifications.0010_processing_started_at` migration; it was not applied.
+
+CRM TypeScript application/spec compilation passed. The Angular build and CRM
+unit suite required the explicitly approved non-sandbox execution path:
+**1,184/1,184 tests passed** and the production build completed with existing
+CSS budget warnings. The earlier sandbox `spawn EPERM` was environmental, not
+an application defect.
+
+## Step 28E remediation verification — 2026-12-13
+
+The resumed hardening pass corrected reschedule request propagation into the
+existing audit provenance context, added centralized privacy-safe denial audit
+coverage for direct participation-service callers without duplicating HTTP
+view-boundary records, narrowed Event enqueue deduplication to an existing
+matching unique-key row, and documented `processing_started_at` as the latest
+claim timestamp while retaining `locked_at` as stale-lease authority.
+
+The additive migration `notifications.0010_processing_started_at` is present
+as an untracked working-tree file and is required in the eventual change set;
+it has the correct dependency on `0009_allow_event_ticket_resource_pair`, is
+nullable/additive, and has not been applied to an operational database.
+
+Executed isolated validation:
+
+- Focused remediation/API suites: **129/129 passed**.
+- Expanded affected API suites: **171/171 passed**.
+- Full `notifications` application suite: **39/39 passed**.
+- `manage.py check`, migration drift check, Python compilation and
+  `git diff --check`: passed.
+- CRM TypeScript application and spec compilation: passed.
+- CRM automated suite: **1,184/1,184 passed**.
+- CRM production build: passed with pre-existing CSS budget warnings.
+
+The normal local setting remained `EVENTS_NOTIFICATION_DELIVERY_ENABLED=False`.
+No worker, provider, staging/production database, operational migration,
+commit or deployment was used. `EVENTS-AUDIT-001` remains explicitly deferred,
+release-blocking, and not risk-accepted; Redis remains only a future candidate
+for independently durable audit evidence.

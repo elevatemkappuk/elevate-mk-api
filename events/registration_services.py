@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditEvent
-from audit.services import record_audit_event
+from audit.services import record_audit_event, record_authorization_denial
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from memberships.models import Membership
 from people.models import Person
@@ -68,8 +68,18 @@ def effective_registration_window(*, event, config):
     )
 
 
-def _require_capability(actor, capability, request=None):
+def _require_capability(actor, capability, request=None, *, entity_type="EventParticipation", entity_id=None, operation="capability_check"):
     if actor is None or not user_has_capability(actor, capability, request=request):
+        # HTTP views retain their established boundary-level denial audit. For
+        # direct service callers there is no view boundary, so record one
+        # centrally without fabricating request provenance.
+        if request is None:
+            record_authorization_denial(
+                actor=actor,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                operation=operation,
+            )
         raise PermissionDenied("The required Events capability is not available.")
 
 
@@ -650,10 +660,22 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
         return participation, ticket
 
 
-@transaction.atomic
 def register_staff_participation(*, event_id, person_id, actor, justification, credential_issuer=None, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request, entity_type="Event", entity_id=event_id, operation="register_staff_participation")
+    return _register_staff_participation(
+        event_id=event_id,
+        person_id=person_id,
+        actor=actor,
+        justification=justification,
+        credential_issuer=credential_issuer,
+        request=request,
+        now=now,
+    )
+
+
+@transaction.atomic
+def _register_staff_participation(*, event_id, person_id, actor, justification, credential_issuer=None, request=None, now=None):
     """Create a governed staff registration for a Contact or Community Person."""
-    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
     justification = _require_justification(justification)
     now = now or timezone.now()
     credential_issuer = credential_issuer or SecureTicketCredentialService()
@@ -663,7 +685,6 @@ def register_staff_participation(*, event_id, person_id, actor, justification, c
     config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person.pk).first()
     _materialize_due_event_expiry_locked(event=event, actor=actor, request=request, now=now, exclude_participation_id=getattr(participation, "pk", None))
-    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
     validate_contact_email(person=person)
     validate_registration_config(event=event, config=config, now=now)
     current_ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first() if participation else None
@@ -746,7 +767,7 @@ def cancel_staff_participation(*, participation_id, actor, request=None, now=Non
     This path is deliberately separate from lifecycle overrides so a staff
     cancellation cannot bypass the effective cancellation deadline.
     """
-    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request, entity_id=participation_id, operation="cancel_staff_participation")
     now = now or timezone.now()
     with transaction.atomic():
         _lock_subject(person_id=None, user_id=actor.pk)
@@ -834,18 +855,19 @@ def request_reconfirmation(*, participation_id, expected_registration_version=No
     if actor is None:
         raise PermissionDenied("An authenticated owner or authorized staff actor is required.")
     owner_request = getattr(actor, "person_id", None) == identity.person_id
+    if not owner_request:
+        # Resolve the authorization boundary before opening the mutation
+        # transaction so a direct-service denial audit cannot be rolled back
+        # with the rejected operation.
+        _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request, entity_id=participation_id, operation="request_reconfirmation")
     expired = False
     with transaction.atomic():
         if owner_request:
             locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
             if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
                 raise PermissionDenied("The authenticated account is not active.")
-        else:
-            _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
         event = Event.objects.select_for_update().get(pk=identity.event_id)
         _ensure_event_registration_actionable(event=event)
-        if not owner_request:
-            _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
         ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
@@ -1033,13 +1055,11 @@ def render_opaque_ticket_qr_png(payload):
 
 @transaction.atomic
 def _replace_ticket_locked(*, participation_id, actor, justification, credential_issuer=None, request=None, now=None):
-    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_REPLACE, request=request)
     justification = _require_justification(justification)
     now = now or timezone.now()
     identity = EventParticipation.objects.get(pk=participation_id)
     event = Event.objects.select_for_update().get(pk=identity.event_id)
     participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
-    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_REPLACE, request=request)
     ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
     _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
     if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.EXPIRED:
@@ -1063,18 +1083,17 @@ def _replace_ticket_locked(*, participation_id, actor, justification, credential
 
 def replace_ticket(*, participation_id, actor, justification, credential_issuer=None, request=None, now=None):
     now = now or timezone.now()
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_REPLACE, request=request, entity_id=participation_id, operation="replace_ticket")
     enforce_effective_expiry(participation_id=participation_id, actor=actor, request=request, now=now)
     return _replace_ticket_locked(participation_id=participation_id, actor=actor, justification=justification, credential_issuer=credential_issuer, request=request, now=now)
 
 
 @transaction.atomic
 def _resend_ticket_notification_locked(*, participation_id, actor, request=None, now=None):
-    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request)
     now = now or timezone.now()
     identity = EventParticipation.objects.get(pk=participation_id)
     event = Event.objects.select_for_update().get(pk=identity.event_id)
     participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
-    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request)
     ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
     _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
     if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.EXPIRED:
@@ -1097,6 +1116,7 @@ def _resend_ticket_notification_locked(*, participation_id, actor, request=None,
 
 def resend_ticket_notification(*, participation_id, actor, request=None, now=None):
     now = now or timezone.now()
+    _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request, entity_id=participation_id, operation="resend_ticket_notification")
     enforce_effective_expiry(participation_id=participation_id, actor=actor, request=request, now=now)
     return _resend_ticket_notification_locked(participation_id=participation_id, actor=actor, request=request, now=now)
 

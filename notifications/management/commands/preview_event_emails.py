@@ -175,7 +175,8 @@ class Command(BaseCommand):
         for item in generated:
             if item["template"] != current_template:
                 current_template = item["template"]
-                grouped_items.append(f"<h2>{escape(current_template.replace('_', ' ').title())}</h2>")
+                family_name = Path(current_template).stem.replace("_", " ").title()
+                grouped_items.append(f"<h2>{escape(family_name)}</h2>")
             attachment = f' <a href="{escape(item["attachment"], quote=True)}">Synthetic QR attachment</a>' if item["attachment"] else "No QR attachment"
             grouped_items.append(
                 "<article>"

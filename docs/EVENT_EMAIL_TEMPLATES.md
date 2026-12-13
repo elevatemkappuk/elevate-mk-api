@@ -194,3 +194,18 @@ synthetic input, remain separate from the email HTML, and are generated only for
 eligible ticket scenarios. Generated output is excluded from Git; rerunning the
 command safely regenerates the known files after template changes.
 
+## Delivery safeguards
+
+The renderer is selected only for explicitly prepared Event jobs. The existing
+Brevo template delivery contract remains available for other notification
+families and historical jobs. Event delivery is disabled by default through
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED`; disabling it suspends Event processing
+without claiming or cancelling pending Event jobs. The targeted command refuses
+while disabled and never falls back to another delivery method.
+
+Immediately before submission, the worker revalidates lifecycle, resource
+version, ticket eligibility and the normalized authoritative recipient against
+the address captured during preparation. A changed address obsoletes the job;
+it is not substituted into an already-rendered message. This check reduces but
+cannot eliminate the race between database validation and the external request.
+

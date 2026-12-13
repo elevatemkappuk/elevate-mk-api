@@ -331,6 +331,8 @@ follows:
 | `COMMUNITY_ACCOUNT_EMAIL_CHANGE_THROTTLE_RATE` | Authenticated email-change request throttle | `5/hour` |
 | `COMMUNITY_ACCOUNT_EMAIL_CHANGE_VERIFY_THROTTLE_RATE` | Anonymous-capable email-change verification throttle | `10/hour` |
 | `BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Shared approved old-email security notification template | `30` effective default; approved template override only |
+| `EVENTS_NOTIFICATION_DELIVERY_ENABLED` | `False`; enable only through an explicitly approved Event delivery change | `False`; keep disabled until Event acceptance and release gates are complete |
+| `EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID`, `EVENTS_TICKET_CANCELLATION_TEMPLATE_ID`, `EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID`, `EVENTS_TICKET_REPLACEMENT_TEMPLATE_ID` | Preserved legacy Brevo Event template IDs for historical compatibility | Preserved staging legacy Event template IDs; direct Django HTML rendering does not remove these settings |
 | `TRANSACTIONAL_EMAIL_WORKER_POLL_SECONDS` | `3` | `3` |
 | `TRANSACTIONAL_EMAIL_WORKER_BATCH_SIZE` | `20` | `20` |
 | `TRANSACTIONAL_EMAIL_JOB_LEASE_SECONDS` | `900` | `900` |
@@ -388,6 +390,13 @@ variables alongside the existing CRM origin.
 migration included in the deployed code. The command still proceeds to start
 Gunicorn.
 
+Before a deployment that uses the latest notification worker code, apply
+`notifications.0010_processing_started_at` after its dependency
+`notifications.0009_allow_event_ticket_resource_pair` and before starting web
+or worker processes. The migration is additive and nullable, so existing
+notification rows remain valid. Do not enable Event delivery until the
+migration has been applied and the Event acceptance/release gates are complete.
+
 Running migrations as part of the web process is suitable while the service
 has a single replica. If the service is later scaled to multiple replicas,
 consider moving migrations to a dedicated pre-deploy migration step so only
@@ -407,6 +416,13 @@ processors, retry semantics, and lifecycle independent:
 
 - `TransactionalEmailJob` for Community activation and verified email-change email;
 - `ExternalPersonSyncJob` for Brevo marketing synchronization.
+
+Event-owned `TransactionalEmailJob` rows remain in the same durable queue but
+are excluded from ordinary and combined worker claims while
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED=False`. This preserves pending Event
+jobs while allowing non-Event transactional and marketing work to continue.
+Targeted Event processing is an explicit `--job-id` operation and is not a
+worker fallback.
 
 The existing domain-specific commands remain available for diagnostics and
 manual recovery:

@@ -94,24 +94,25 @@ class EventTemplateFoundationTests(SimpleTestCase):
         self.assertNotIn("Online:", rendered)
 
     def participation(self, **event_overrides):
-        event = SimpleNamespace(
-            name="Summer Showcase",
-            start_at=datetime(2027, 3, 28, 0, 30, tzinfo=datetime_timezone.utc),
-            end_at=datetime(2027, 3, 28, 2, 30, tzinfo=datetime_timezone.utc),
-            timezone="Europe/London",
-            format="HYBRID",
-            venue_snapshot={"name": "Hall", "address_line_1": "1 Main Street"},
-            venue=None,
-            venue_space=None,
-            location_name="",
-            online_platform="Teams",
-            online_join_url="https://meet.example.invalid/event",
-            public_id="event-public-id",
-            status=Event.Status.SCHEDULED,
-            is_archived=False,
-            cancelled_at=None,
-            **event_overrides,
-        )
+        event_values = {
+            "name": "Summer Showcase",
+            "start_at": datetime(2027, 3, 28, 0, 30, tzinfo=datetime_timezone.utc),
+            "end_at": datetime(2027, 3, 28, 2, 30, tzinfo=datetime_timezone.utc),
+            "timezone": "Europe/London",
+            "format": "HYBRID",
+            "venue_snapshot": {"name": "Hall", "address_line_1": "1 Main Street"},
+            "venue": None,
+            "venue_space": None,
+            "location_name": "",
+            "online_platform": "Teams",
+            "online_join_url": "https://meet.example.invalid/event",
+            "public_id": "event-public-id",
+            "status": Event.Status.SCHEDULED,
+            "is_archived": False,
+            "cancelled_at": None,
+        }
+        event_values.update(event_overrides)
+        event = SimpleNamespace(**event_values)
         person = SimpleNamespace(first_name="Alex <Test>", primary_email="alex@example.invalid", archived_at=None)
         return SimpleNamespace(
             pk=7,
@@ -180,7 +181,7 @@ class EventTemplateFoundationTests(SimpleTestCase):
     def test_ticket_context_is_opaque_and_invalid_tickets_are_not_attachment_eligible(self, validity):
         participation = self.participation()
         ticket = SimpleNamespace(
-            participation_id=7, public_id="ticket-public-id", is_current=True, status=Ticket.Status.ISSUED,
+            participation_id=7, public_id="ticket-public-id", is_current=True, status=Ticket.Status.ISSUED, Status=Ticket.Status,
         )
         result = build_event_rendering_context(participation=participation, notification_kind="TICKET_RESEND", ticket=ticket)
         self.assertEqual(result["context"]["ticket"], {"reference": "ticket-public-id", "qr_available": True})

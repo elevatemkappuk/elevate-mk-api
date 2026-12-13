@@ -652,6 +652,44 @@ admission denials remain denied without persistent audit records, while
 authenticated admission and capability denials remain audited. Audit failure
 does not permit the protected action.
 
+### Deferred future enhancement: Independently Durable Privacy and Security Audit Infrastructure
+
+**Status: Deferred.** This is a future enhancement associated with
+`EVENTS-AUDIT-001`, not a resolution, exception, or risk acceptance. The
+original finding, severity, evidence, release-blocking classification and
+history above remain unchanged. The finding remains release-blocking pending a
+separate release-readiness decision.
+
+**Objective:** Preserve mandatory privacy and security audit evidence during
+primary PostgreSQL database outages while preserving the current fail-closed
+authorization and audit behavior.
+
+Redis is already available in the staging environment and should be evaluated
+before introducing additional infrastructure. Redis is a candidate solution,
+not an approved architectural decision. The evaluation must consider:
+
+- existing Redis configuration and availability;
+- Redis persistence and durability guarantees;
+- Redis Streams versus transient Pub/Sub;
+- eviction policies and capacity behavior;
+- failure isolation from PostgreSQL;
+- reliable audit replay and reconciliation;
+- idempotency and duplicate prevention;
+- audit ordering and integrity;
+- GDPR, retention and deletion requirements;
+- monitoring, alerting and operational recovery;
+- production infrastructure and ownership requirements; and
+- alternative durable storage if Redis is insufficient.
+
+No Redis-based auditing, infrastructure configuration, dependency, migration or
+application behavior change is authorized by this entry. Any future design
+must remain centralized in the shared audit infrastructure, avoid sensitive
+payloads, preserve rollback semantics for mandatory success audits, and add
+focused outage, replay, ordering, duplicate and retention verification before
+release consideration. Until then, denial authorization remains fail-closed
+and audit persistence failures continue to be recorded as an unresolved
+durability limitation rather than silently treated as resolved.
+
 ---
 
 ## EVENTS-REVISION-001 -- General Event optimistic revision protection

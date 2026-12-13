@@ -2,6 +2,7 @@ from datetime import timedelta
 from uuid import uuid4
 from unittest.mock import patch
 
+from django.db import IntegrityError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -34,11 +35,12 @@ class Phase3DEventNotificationTests(TestCase):
 
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False)
     @patch("notifications.jobs.send_transactional_email")
-    def test_disabled_event_delivery_cancels_job_without_provider_call(self, send):
+    def test_disabled_event_delivery_leaves_pending_job_without_provider_call(self, send):
         job = enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED")
         process_next_transactional_email_job()
         job.refresh_from_db()
-        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
+        self.assertEqual(job.status, TransactionalEmailJob.Status.PENDING)
+        self.assertEqual(job.attempts, 0)
         send.assert_not_called()
 
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False)
@@ -48,9 +50,22 @@ class Phase3DEventNotificationTests(TestCase):
         job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
         process_next_transactional_email_job()
         job.refresh_from_db()
-        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
+        self.assertEqual(job.status, TransactionalEmailJob.Status.PENDING)
         legacy_send.assert_not_called()
         html_send.assert_not_called()
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False)
+    def test_disabled_worker_does_not_stale_recover_event_job(self):
+        job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
+        job.status = TransactionalEmailJob.Status.PROCESSING
+        job.locked_at = timezone.now() - timedelta(hours=1)
+        job.processing_started_at = job.locked_at
+        job.save(update_fields=["status", "locked_at", "processing_started_at", "updated_at"])
+
+        self.assertIsNone(_claim_next_job())
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, TransactionalEmailJob.Status.PROCESSING)
 
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
     @patch("notifications.jobs.send_transactional_html_email")
@@ -153,6 +168,7 @@ class Phase3DEventNotificationTests(TestCase):
     )
     @patch("notifications.jobs.send_transactional_html_email")
     def test_event_delivery_prepares_an_in_memory_qr_attachment(self, send):
+        send.return_value = type("Result", (), {"provider_message_id": "qr-provider-id"})()
         ticket_id = uuid4()
         material = SecureTicketCredentialService().issue(participation=self.participation, ticket_public_id=ticket_id)
         ticket = Ticket.objects.create(
@@ -180,8 +196,26 @@ class Phase3DEventNotificationTests(TestCase):
         with self.assertRaises(ValidationError):
             enqueue_event_notification(participation=self.participation, kind="REGISTRATION_STAFF_CREATED", ticket=ticket)
 
+    def test_lifecycle_enqueue_is_idempotent_for_same_resource_version(self):
+        first = enqueue_event_notification(participation=self.participation, kind="EVENT_CANCELLED")
+        second = enqueue_event_notification(participation=self.participation, kind="EVENT_CANCELLED")
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(TransactionalEmailJob.objects.filter(deduplication_key=first.deduplication_key).count(), 1)
+
+    def test_unrelated_integrity_failure_is_not_treated_as_deduplication(self):
+        with patch.object(TransactionalEmailJob.objects, "create", side_effect=IntegrityError("unexpected constraint")):
+            with self.assertRaises(IntegrityError):
+                enqueue_event_notification(participation=self.participation, kind="EVENT_CANCELLED")
+
+    def test_ticket_resend_enqueue_has_distinct_attempt_identity(self):
+        first = enqueue_event_notification(participation=self.participation, kind="TICKET_RESEND")
+        second = enqueue_event_notification(participation=self.participation, kind="TICKET_RESEND")
+        self.assertNotEqual(first.pk, second.pk)
+        self.assertNotEqual(first.deduplication_key, second.deduplication_key)
+        self.assertIn(":attempt:", first.deduplication_key)
+
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
-    def test_final_event_revalidation_cancels_when_delivery_is_disabled(self):
+    def test_final_event_revalidation_releases_when_delivery_is_disabled(self):
         self._make_pending_reconfirmation()
         job = enqueue_event_notification(participation=self.participation, kind="EVENT_CHANGED")
         _claim_next_job()
@@ -189,8 +223,8 @@ class Phase3DEventNotificationTests(TestCase):
         with override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=False):
             self.assertFalse(_revalidate_event_before_provider(job.id))
         job.refresh_from_db()
-        self.assertEqual(job.status, TransactionalEmailJob.Status.CANCELLED)
-        self.assertEqual(job.last_error_code, "EVENT_NOTIFICATION_NOT_ACTIVE")
+        self.assertEqual(job.status, TransactionalEmailJob.Status.PENDING)
+        self.assertEqual(job.attempts, 0)
 
     @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
     def test_final_event_revalidation_suppresses_a_superseded_version(self):
