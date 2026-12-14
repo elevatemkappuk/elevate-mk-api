@@ -9,6 +9,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from events.models import Venue, VenuePhoto, VenueSpace, VenueSpacePhoto
@@ -58,6 +59,10 @@ class VenuePhotoBaseView(APIView):
         return self.model().objects.get(**filters)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_photos_list"),
+    post=extend_schema(operation_id="venue_photos_create"),
+)
 class VenuePhotoListCreateView(VenuePhotoBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     photo_statuses = {"active", "inactive", "all"}
@@ -104,9 +109,19 @@ class VenuePhotoListCreateView(VenuePhotoBaseView):
         return user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_MANAGE, request=request) and user_has_capability(request.user, CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE, request=request)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_space_photos_list"),
+    post=extend_schema(operation_id="venue_space_photos_create"),
+)
 class VenueSpacePhotoListCreateView(VenuePhotoListCreateView):
     owner_type = "space"
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_photos_retrieve"),
+    post=extend_schema(operation_id="venue_photos_detail_create"),
+    patch=extend_schema(operation_id="venue_photos_update"),
+    delete=extend_schema(operation_id="venue_photos_delete"),
+)
 class VenuePhotoDetailView(VenuePhotoListCreateView):
     def patch(self, request, venue_pk, photo_id, space_pk=None):
         if not self._manage(request):
@@ -143,6 +158,12 @@ class VenuePhotoDetailView(VenuePhotoListCreateView):
         return Response(photo_response(photo), status=status.HTTP_200_OK)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_space_photos_retrieve"),
+    post=extend_schema(operation_id="venue_space_photos_detail_create"),
+    patch=extend_schema(operation_id="venue_space_photos_update"),
+    delete=extend_schema(operation_id="venue_space_photos_delete"),
+)
 class VenueSpacePhotoDetailView(VenuePhotoDetailView):
     owner_type = "space"
 
@@ -156,6 +177,10 @@ class VenueSpacePhotoDetailView(VenuePhotoDetailView):
         return super().delete(request, venue_pk=venue_pk, photo_id=photo_id, space_pk=space_pk)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_photos_reorder_list"),
+    post=extend_schema(operation_id="venue_photos_reorder"),
+)
 class VenuePhotoReorderView(VenuePhotoListCreateView):
     def post(self, request, venue_pk, space_pk=None):
         if not self._manage(request):
@@ -166,6 +191,10 @@ class VenuePhotoReorderView(VenuePhotoListCreateView):
         return Response([photo_response(photo) for photo in ordered])
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_space_photos_reorder_list"),
+    post=extend_schema(operation_id="venue_space_photos_reorder"),
+)
 class VenueSpacePhotoReorderView(VenuePhotoReorderView):
     owner_type = "space"
 

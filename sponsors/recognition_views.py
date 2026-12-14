@@ -3,6 +3,7 @@ from django.http import Http404
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.response import Response
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.pagination import PageNumberPagination
 from django.db.models import F, Q
 from django.utils import timezone
@@ -153,6 +154,7 @@ def _historical_data(record, request):
     }
 
 
+@extend_schema_view(get=extend_schema(operation_id="historical_sponsor_recognitions_list"))
 class HistoricalRecognitionListView(SponsorBaseView):
     def get(self, request):
         if not _event_read_allowed(request):
@@ -172,6 +174,7 @@ class HistoricalRecognitionListView(SponsorBaseView):
         return paginator.get_paginated_response(HistoricalRecognitionSerializer([_historical_data(item, request) for item in page], many=True).data)
 
 
+@extend_schema_view(get=extend_schema(operation_id="historical_sponsor_recognitions_retrieve"))
 class HistoricalRecognitionDetailView(SponsorBaseView):
     def get(self, request, recognition_id):
         if not _event_read_allowed(request):

@@ -10,6 +10,7 @@ from rest_framework import status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from sponsors.media_serializers import (
@@ -78,6 +79,10 @@ class SponsorMediaBaseView(APIView):
         return None
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_branding_list"),
+    post=extend_schema(operation_id="sponsor_branding_create"),
+)
 class SponsorBrandingListCreateView(SponsorMediaBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -111,6 +116,11 @@ class SponsorBrandingListCreateView(SponsorMediaBaseView):
         return Response(_branding_projection(branding, request), status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_branding_retrieve"),
+    patch=extend_schema(operation_id="sponsor_branding_update"),
+    delete=extend_schema(operation_id="sponsor_branding_delete"),
+)
 class SponsorBrandingDetailView(SponsorMediaBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -224,6 +234,10 @@ class HistoricalRecognitionBrandingPreviewView(SponsorMediaBaseView):
         return response
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_documents_list"),
+    post=extend_schema(operation_id="sponsor_documents_create"),
+)
 class AgreementDocumentListCreateView(SponsorMediaBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
@@ -265,6 +279,11 @@ class AgreementDocumentListCreateView(SponsorMediaBaseView):
         return Response(_document_projection(document, request), status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_documents_retrieve"),
+    patch=extend_schema(operation_id="sponsor_documents_update"),
+    delete=extend_schema(operation_id="sponsor_documents_delete"),
+)
 class AgreementDocumentDetailView(SponsorMediaBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 

@@ -7,6 +7,7 @@ from rest_framework import permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
@@ -97,6 +98,7 @@ def _safe_mutation_response(*, request, instance, serializer_class, capability):
     return {"id": instance.pk}
 
 
+@extend_schema_view(get=extend_schema(operation_id="venues_list"), post=extend_schema(operation_id="venues_create"))
 class VenueDirectoryView(VenueBaseView):
     def get(self, request):
         if not self.allowed(request, CapabilityDefinition.EVENTS_READ):
@@ -142,6 +144,7 @@ class VenueDirectoryView(VenueBaseView):
         return Response(VenueManagementSerializer(venue, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(get=extend_schema(operation_id="venues_retrieve"), patch=extend_schema(operation_id="venues_update"))
 class VenueDetailView(VenueBaseView):
     def get_object(self, pk):
         return Venue.objects.get(pk=pk)
@@ -226,6 +229,10 @@ class VenueDuplicateView(VenueBaseView):
         return Response({"candidates": normalized_duplicate_candidates(**serializer.validated_data)})
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_spaces_list"),
+    post=extend_schema(operation_id="venue_spaces_create"),
+)
 class VenueSpaceListCreateView(VenueBaseView):
     def get(self, request, venue_pk):
         if not self.allowed(request, CapabilityDefinition.EVENTS_READ):
@@ -249,6 +256,10 @@ class VenueSpaceListCreateView(VenueBaseView):
         return Response(VenueSpaceSerializer(space, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="venue_spaces_retrieve"),
+    patch=extend_schema(operation_id="venue_spaces_update"),
+)
 class VenueSpaceDetailView(VenueBaseView):
     def get_space(self, venue_pk, pk):
         return VenueSpace.objects.get(pk=pk, venue_id=venue_pk)

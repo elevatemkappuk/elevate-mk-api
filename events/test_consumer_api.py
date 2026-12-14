@@ -64,7 +64,7 @@ class ConsumerEventApiTests(TestCase):
 
         response = self.client.get(f"/api/v1/community/events/{self.members_event.public_id}/")
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["name"], "Members event")
         self.assertNotIn("membership_required", response.data)
         self.assertIn("speakers", response.data)
@@ -234,7 +234,10 @@ class ConsumerEventApiTests(TestCase):
         self.assertNotEqual(next_response.data["results"][0]["public_id"], str(postponed.public_id))
 
     def test_approved_filters_are_composed_without_exposing_members_events(self):
-        category = EventCategory.objects.create(name="Networking", slug="networking")
+        # The taxonomy migration intentionally seeds the canonical Networking
+        # category in every test database. Use a test-owned category instead of
+        # colliding with that production seed.
+        category = EventCategory.objects.create(name="Consumer networking", slug="consumer-networking")
         series = EventSeries.objects.create(
             title="Networking series",
             first_start_at=self.now + timedelta(days=2),
@@ -268,7 +271,7 @@ class ConsumerEventApiTests(TestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual([item["public_id"] for item in response.data["results"]], [str(target.public_id)])
 
         member_only = self.client.get(

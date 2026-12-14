@@ -103,6 +103,8 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.EVENTS_PARTICIPATION_READ,
                 CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
                 CapabilityDefinition.EVENTS_TICKET_RESEND,
+                CapabilityDefinition.EVENTS_TICKET_REPLACE,
+                CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
                 CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH,
                 CapabilityDefinition.EVENTS_VENUE_ARCHIVE,
                 CapabilityDefinition.EVENTS_VENUE_RESTORE,
@@ -116,6 +118,8 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.EVENTS_ARCHIVE,
                 CapabilityDefinition.EVENTS_RESTORE,
                 CapabilityDefinition.EVENTS_DELETE,
+                CapabilityDefinition.EVENTS_TICKET_REPLACE,
+                CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
             }),
         )
 
@@ -175,6 +179,8 @@ class EffectiveAccessEndpointTests(TestCase):
                 CapabilityDefinition.EVENTS_PARTICIPATION_READ,
                 CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
                 CapabilityDefinition.EVENTS_TICKET_RESEND,
+                CapabilityDefinition.EVENTS_TICKET_REPLACE,
+                CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
                 CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH,
                 CapabilityDefinition.EVENTS_VENUE_ARCHIVE,
                 CapabilityDefinition.EVENTS_VENUE_RESTORE,

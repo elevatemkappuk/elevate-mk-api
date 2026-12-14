@@ -98,6 +98,23 @@ class ConsumerEventAuthentication(BaseAuthentication):
 
 
 class ConsumerEventBaseView:
+    def perform_content_negotiation(self, request, force=False):
+        # ``format`` is an Event discovery filter, but DRF normally reserves
+        # that query parameter for renderer selection. Temporarily hide only
+        # this filter during negotiation so the documented API filter does
+        # not produce a misleading 404, while retaining renderer overrides
+        # for every other endpoint.
+        original_query = request._request.GET
+        if "format" not in original_query:
+            return super().perform_content_negotiation(request, force=force)
+        filtered_query = original_query.copy()
+        filtered_query.pop("format", None)
+        request._request.GET = filtered_query
+        try:
+            return super().perform_content_negotiation(request, force=force)
+        finally:
+            request._request.GET = original_query
+
     def get_serializer_context(self):
         context = super().get_serializer_context()
         context["lifecycle_now"] = getattr(self, "_consumer_now", timezone.now())

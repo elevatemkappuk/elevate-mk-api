@@ -16,15 +16,15 @@ from events.agenda_views import (
     EventAgendaItemCreateView, EventAgendaItemDetailView, EventAgendaItemRemoveView,
     EventAgendaPublishView, EventAgendaUnpublishView, EventAgendaView, EventReschedulePreviewView,
 )
-from events.staff_registration_views import StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationCommandView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView, StaffRegistrationPersonSearchView
+from events.staff_registration_views import StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationActionView, StaffParticipationDetailView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView, StaffRegistrationPersonSearchView
 
 urlpatterns = [
     path("events/<int:pk>/registration/", StaffRegistrationConfigView.as_view(), name="event-registration-config"),
     path("events/<int:pk>/registration/people/", StaffRegistrationPersonSearchView.as_view(), name="event-registration-person-search"),
     path("events/<int:pk>/registration/override/", StaffRegistrationConfigOverrideView.as_view(), name="event-registration-config-override"),
     path("events/<int:pk>/participants/", StaffEventParticipantsView.as_view(), name="event-participants"),
-    path("participations/<int:participation_id>/<str:action>/", StaffParticipationCommandView.as_view(), name="staff-participation-command"),
-    path("participations/<int:participation_id>/", StaffParticipationCommandView.as_view(), name="staff-participation-detail"),
+    path("participations/<int:participation_id>/<str:action>/", StaffParticipationActionView.as_view(), name="staff-participation-command"),
+    path("participations/<int:participation_id>/", StaffParticipationDetailView.as_view(), name="staff-participation-detail"),
     path("people/<int:person_id>/event-participations/", StaffPersonEventParticipationView.as_view(), name="person-event-participations"),
     path("events/<int:parent_id>/speakers/", EventSpeakerAssignmentListView.as_view(), name="event-speaker-assignment-list"),
     path("events/<int:parent_id>/speakers/<int:assignment_id>/reinstate/", EventSpeakerAssignmentReinstateView.as_view(), name="event-speaker-assignment-reinstate"),

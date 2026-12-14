@@ -19,7 +19,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 from config.test_utils import test_actor
 
-from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Ticket, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
+from events.models import Event, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesRecovery, ExternalEventReference, FacilityDefinition, LayoutType, Ticket, Venue, VenueContact, VenueHireRate, VenueLayoutCapacity, VenueLifecycleState, VenueSpace, VenueSpaceLayoutCapacity
 from events.services import attach_participation_reference, cancel_publication_schedule, create_media, delete_event, event_deletion_eligibility, generate_series_occurrences, get_or_create_event_from_reference, get_or_create_event_participation, process_due_publication_schedules, reschedule_event, sanitize_description_html, schedule_publication, transition_event, update_media
 from events.services import create_event, create_event_series, update_event, update_event_series, location_navigation_payload, transition_event, location_freshness, _capture_location_snapshot
 from events.registration_services import request_reconfirmation

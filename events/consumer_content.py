@@ -48,7 +48,7 @@ def _event_media(event, member, request=None):
 
 def _speaker_projection(speaker, role=None):
     return {
-        "public_id": speaker.public_id,
+        "public_id": str(speaker.public_id),
         "display_name": f"{speaker.first_name} {speaker.last_name}".strip(),
         "professional_headline": speaker.professional_headline,
         "job_title": speaker.job_title,

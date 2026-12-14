@@ -6,6 +6,7 @@ from django.db.models import Q
 from django.http import Http404
 from rest_framework import status
 from rest_framework.response import Response
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from audit.models import AuditEvent
 from events.catalogue_services import (
@@ -136,6 +137,10 @@ def _safe_activity_value(value):
     return value
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_categories_list"),
+    post=extend_schema(operation_id="catalogue_categories_create"),
+)
 class FacilityCategoryCatalogueView(CatalogueBaseView):
     def get(self, request):
         denial = self.require_any(
@@ -159,6 +164,10 @@ class FacilityCategoryCatalogueView(CatalogueBaseView):
         return Response(FacilityCategoryCatalogueSerializer(result).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_categories_retrieve"),
+    patch=extend_schema(operation_id="catalogue_categories_update"),
+)
 class FacilityCategoryCatalogueDetailView(CatalogueBaseView):
     def _get(self, pk):
         return _catalogue_record(FacilityCategory, pk)
@@ -194,6 +203,10 @@ class FacilityCategoryCatalogueDetailView(CatalogueBaseView):
         return Response({"catalogue_type": "facility_category", "id": category.public_id, "impact": _impact_for_category(category)})
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_facilities_list"),
+    post=extend_schema(operation_id="catalogue_facilities_create"),
+)
 class FacilityDefinitionCatalogueView(CatalogueBaseView):
     def get(self, request):
         denial = self.require_any(
@@ -225,6 +238,10 @@ class FacilityDefinitionCatalogueView(CatalogueBaseView):
         return Response(FacilityDefinitionCatalogueSerializer(result).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_facilities_retrieve"),
+    patch=extend_schema(operation_id="catalogue_facilities_update"),
+)
 class FacilityDefinitionCatalogueDetailView(CatalogueBaseView):
     def _get(self, pk):
         try:
@@ -263,6 +280,10 @@ class FacilityDefinitionCatalogueDetailView(CatalogueBaseView):
         return Response({"catalogue_type": "facility", "id": facility.pk, "impact": _impact_for_facility(facility)})
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_layout_types_list"),
+    post=extend_schema(operation_id="catalogue_layout_types_create"),
+)
 class LayoutTypeCatalogueView(CatalogueBaseView):
     def get(self, request):
         denial = self.require_any(
@@ -286,6 +307,10 @@ class LayoutTypeCatalogueView(CatalogueBaseView):
         return Response(LayoutTypeCatalogueSerializer(result).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="catalogue_layout_types_retrieve"),
+    patch=extend_schema(operation_id="catalogue_layout_types_update"),
+)
 class LayoutTypeCatalogueDetailView(CatalogueBaseView):
     def _get(self, pk):
         return _catalogue_record(LayoutType, pk)

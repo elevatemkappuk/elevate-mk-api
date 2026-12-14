@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.db.models import CharField, Q, Subquery
 from django.db.models.functions import Cast
-from drf_spectacular.utils import extend_schema, OpenApiResponse
+from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiResponse
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
@@ -669,6 +669,7 @@ class EventSeriesActivityView(EventsBaseView, ActivityDenialLoggingMixin, APIVie
         return Response(_activity_response(owner_type="series", owner_id=pk))
 
 
+@extend_schema_view(post=extend_schema(operation_id="events_transition"))
 class EventTransitionView(EventsBaseView, APIView):
     def post(self, request, pk, transition):
         caps = {"publish": CapabilityDefinition.EVENTS_PUBLISH, "unpublish": CapabilityDefinition.EVENTS_PUBLISH, "cancel": CapabilityDefinition.EVENTS_CANCEL, "postpone": CapabilityDefinition.EVENTS_CANCEL, "reinstate": CapabilityDefinition.EVENTS_CANCEL, "archive": CapabilityDefinition.EVENTS_ARCHIVE, "restore": CapabilityDefinition.EVENTS_RESTORE}
@@ -1055,6 +1056,10 @@ class EventSeriesFutureUpdateView(EventsBaseView, APIView):
         return Response({"updated_count": result["updated_count"], "updated_event_ids": result["updated_event_ids"]})
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_categories_list"),
+    post=extend_schema(operation_id="event_categories_create"),
+)
 class EventTaxonomyView(EventsBaseView, APIView):
     model = EventCategory; serializer_class = EventCategorySerializer; capability = CapabilityDefinition.EVENTS_TAXONOMY_MANAGE
 
@@ -1124,10 +1129,18 @@ class EventTaxonomyView(EventsBaseView, APIView):
         return Response(self.serializer_class(instance).data, status=201)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_tags_list"),
+    post=extend_schema(operation_id="event_tags_create"),
+)
 class EventTagView(EventTaxonomyView):
     model = EventTag; serializer_class = EventTagSerializer
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_categories_retrieve"),
+    patch=extend_schema(operation_id="event_categories_update"),
+)
 class EventTaxonomyDetailView(EventsBaseView, APIView):
     model = EventCategory
     serializer_class = EventCategorySerializer
@@ -1166,6 +1179,10 @@ class EventTaxonomyDetailView(EventsBaseView, APIView):
         return Response(self.serializer_class(result).data)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_tags_retrieve"),
+    patch=extend_schema(operation_id="event_tags_update"),
+)
 class EventTagDetailView(EventTaxonomyDetailView):
     model = EventTag
     serializer_class = EventTagSerializer

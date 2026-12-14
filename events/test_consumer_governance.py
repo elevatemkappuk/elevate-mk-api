@@ -65,6 +65,15 @@ class ConsumerContentGovernanceTests(TestCase):
     def test_authorized_promotion_is_audited_without_copying_full_description(self, audit, _has_capability):
         self.event.description_html = "<p>Restricted full description</p>"
         self.event.save(update_fields=["description_html"])
+        cover = EventMedia.objects.create(
+            event=self.event,
+            purpose=EventMedia.Purpose.COVER,
+            media_kind=EventMedia.Kind.IMAGE,
+            source_type=EventMedia.SourceType.UPLOAD,
+            storage_object_key="events/governance-cover.png",
+            access_mode=EventMedia.AccessMode.PUBLIC,
+            is_active=True,
+        )
 
         update_event(
             event=self.event,
@@ -72,6 +81,7 @@ class ConsumerContentGovernanceTests(TestCase):
             expected_updated_at=self.event.updated_at,
             public_promotion_enabled=True,
             promotional_summary="A safe public summary.",
+            promotional_cover_media=cover,
         )
 
         self.event.refresh_from_db()

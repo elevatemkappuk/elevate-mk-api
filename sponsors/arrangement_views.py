@@ -7,6 +7,7 @@ from rest_framework import permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
@@ -147,6 +148,10 @@ def _serialize(arrangement, request, lineage=None):
     ).data
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangements_list"),
+    post=extend_schema(operation_id="sponsor_arrangements_create"),
+)
 class ArrangementDirectoryView(ArrangementBaseView):
     def get(self, request):
         query = ArrangementQuerySerializer(data=request.query_params)
@@ -209,6 +214,10 @@ class ArrangementDirectoryView(ArrangementBaseView):
         return Response(_serialize(arrangement, request), status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangements_retrieve"),
+    patch=extend_schema(operation_id="sponsor_arrangements_update"),
+)
 class ArrangementDetailView(ArrangementBaseView):
     def get_object(self, pk):
         try:
@@ -412,6 +421,10 @@ class ArrangementRenewView(ArrangementBaseView):
         return Response(_serialize(arrangement, request), status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_children_list"),
+    post=extend_schema(operation_id="sponsor_arrangement_children_create"),
+)
 class ArrangementChildListView(ArrangementBaseView):
     kind = None
     child_model = None
@@ -449,6 +462,10 @@ class ArrangementChildListView(ArrangementBaseView):
         return Response(ArrangementChildRepresentationSerializer(child, context={"private_projection": True}).data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_children_retrieve"),
+    patch=extend_schema(operation_id="sponsor_arrangement_children_update"),
+)
 class ArrangementChildDetailView(ArrangementBaseView):
     kind = None
     child_model = None
@@ -486,21 +503,69 @@ class ArrangementChildDetailView(ArrangementBaseView):
         return Response(ArrangementChildRepresentationSerializer(child, context={"private_projection": True}).data)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_contributions_list"),
+    post=extend_schema(operation_id="sponsor_arrangement_contributions_create"),
+)
 class ArrangementContributionListView(ArrangementChildListView):
     kind = "contribution"
     child_model = SponsorshipContribution
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_contributions_retrieve"),
+    patch=extend_schema(operation_id="sponsor_arrangement_contributions_update"),
+)
 class ArrangementContributionDetailView(ArrangementChildDetailView):
     kind = "contribution"
     child_model = SponsorshipContribution
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_commitments_list"),
+    post=extend_schema(operation_id="sponsor_arrangement_commitments_create"),
+)
 class ArrangementCommitmentListView(ArrangementChildListView):
     kind = "commitment"
     child_model = ElevateCommitment
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_commitments_retrieve"),
+    patch=extend_schema(operation_id="sponsor_arrangement_commitments_update"),
+)
 class ArrangementCommitmentDetailView(ArrangementChildDetailView):
     kind = "commitment"
     child_model = ElevateCommitment
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsorship_arrangements_list"),
+    post=extend_schema(operation_id="sponsorship_arrangements_create"),
+)
+class SponsorshipArrangementDirectoryView(ArrangementDirectoryView):
+    pass
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsorship_arrangements_retrieve"),
+    patch=extend_schema(operation_id="sponsorship_arrangements_update"),
+)
+class SponsorshipArrangementDetailView(ArrangementDetailView):
+    pass
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_commitments_alias_list"),
+    post=extend_schema(operation_id="sponsor_arrangement_commitments_alias_create"),
+)
+class SponsorArrangementCommitmentAliasListView(ArrangementCommitmentListView):
+    pass
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsor_arrangement_commitments_alias_retrieve"),
+    patch=extend_schema(operation_id="sponsor_arrangement_commitments_alias_update"),
+)
+class SponsorArrangementCommitmentAliasDetailView(ArrangementCommitmentDetailView):
+    pass

@@ -9,6 +9,7 @@ from rest_framework import permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
@@ -74,6 +75,10 @@ def _serialize(sponsor, user, request):
     ).data
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsors_list"),
+    post=extend_schema(operation_id="sponsors_create"),
+)
 class SponsorDirectoryView(SponsorBaseView):
     def get(self, request):
         query = SponsorQuerySerializer(data=request.query_params)
@@ -130,6 +135,10 @@ class SponsorDirectoryView(SponsorBaseView):
         return Response(_serialize(sponsor, request.user, request), status=status.HTTP_201_CREATED)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="sponsors_retrieve"),
+    patch=extend_schema(operation_id="sponsors_update"),
+)
 class SponsorDetailView(SponsorBaseView):
     def get_object(self, pk):
         try:

@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.views import APIView
 from audit.models import AuditEvent
 from audit.services import record_authorization_denial
@@ -452,6 +453,16 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
             "tickets",
         ).get(pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
+
+
+@extend_schema_view(post=extend_schema(operation_id="participations_command"))
+class StaffParticipationActionView(StaffParticipationCommandView):
+    pass
+
+
+@extend_schema_view(get=extend_schema(operation_id="participations_retrieve"))
+class StaffParticipationDetailView(StaffParticipationCommandView):
+    pass
 
 
 class StaffPersonEventParticipationView(EventsBaseView, APIView):

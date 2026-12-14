@@ -8,7 +8,7 @@ class AdminRuntimeConfigurationTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("csrftoken", response.cookies)
-        self.assertIn("admin/css/base.css", response.content.decode())
+        self.assertRegex(response.content.decode(), r"/static/admin/css/base(?:\.[a-f0-9]+)?\.css")
 
     def test_request_and_server_errors_are_emitted_to_process_logs(self):
         self.assertEqual(settings.LOGGING["loggers"]["django.request"]["level"], "ERROR")
