@@ -125,7 +125,8 @@ class PeopleDirectoryProjectionTests(APITestCase):
 
     def test_projections_do_not_become_person_write_fields_or_detail_fields(self):
         response = self.client.post("/api/v1/people/", {
-            "first_name": "New", "last_name": "Contact", "job_title": "Invented",
+            "first_name": "New", "last_name": "Contact", "primary_email": "new-contact@example.com",
+            "job_title": "Invented",
             "relationship": "ACTIVE_MEMBER",
         }, format="json")
         self.assertEqual(response.status_code, 400)

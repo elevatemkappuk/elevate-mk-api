@@ -445,6 +445,7 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertEqual(record_denial.call_args.kwargs["entity_id"], 999999)
         self.assertEqual(record_denial.call_args.kwargs["operation"], "cancel_staff_participation")
 
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_lifecycle_override_rolls_back_when_audit_persistence_fails(self, _has_capability):
         participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)

@@ -516,7 +516,7 @@ class EventLocationContractEndpointTests(TestCase):
         )
         registered_at = active.registered_at
 
-        client = self._client(self.manager)
+        client = self._client(self.admin)
         response = client.post(
             f"/api/v1/events/{event.pk}/reinstate/",
             {"reason": "The venue is available again and participants need to reconfirm."},
@@ -548,6 +548,12 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(metrics.data["summary"]["total_going"], 0)
         self.assertEqual(metrics.data["summary"]["occupied_capacity"], 2)
         self.assertEqual(metrics.data["summary"]["pending_reconfirmations"], 2)
+        denied = self._client(self.manager).post(
+            f"/api/v1/events/{event.pk}/reinstate/",
+            {"reason": "Manager must not perform this lifecycle mutation."},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
 
     def test_cancelled_event_rejects_reconfirmation(self):
         event = Event.objects.create(
@@ -1740,13 +1746,15 @@ class EventAuthorizationEndpointTests(TestCase):
             entity_id=str(participation.pk),
             metadata={"reason": "Confidential legacy correction"},
         )
+        restricted_staff = self._staff("events-restricted-admin@example.com")
+        StaffRoleAssignment.objects.assign_role(user=restricted_staff, role=StaffRole.CRM_ADMIN, assigned_by=self.admin)
         StaffCapabilityRestriction.objects.create(
-            user=self.admin,
+            user=restricted_staff,
             capability=CapabilityDefinition.objects.get(code=CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE),
             restricted_by=self.manager,
         )
 
-        response = self._client(self.admin).get(
+        response = self._client(restricted_staff).get(
             f"/api/v1/events/{self.event.pk}/activity/?category=ADMINISTRATIVE_OVERRIDES&q=Restricted"
         )
         self.assertEqual(response.status_code, 200)
