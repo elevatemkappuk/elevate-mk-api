@@ -59,7 +59,7 @@ Railway should run the Django migrations before starting the web process. The
 versioned Railway configuration sets this Start Command:
 
 ```text
-python manage.py collectstatic --noinput && python manage.py migrate && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+python manage.py collectstatic --noinput && python manage.py migrate && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --capture-output --error-logfile - --access-logfile -
 ```
 
 The service root must be the `elevate-mk-api` directory, where `manage.py`,
@@ -447,3 +447,30 @@ processed.
 The repository does not provision or modify Railway services automatically;
 the production Railway worker service must be configured to use the combined
 command above.
+
+### Railway shared-variable guidance
+
+For Railway environments, keep genuinely common, non-service-specific
+configuration at environment scope using Railway shared variables. The API and
+combined worker should reference the same shared values for database
+connection references, Django environment/identity settings, common Brevo
+sender and provider settings, and worker-safe queue tuning where both
+processes consume the setting. Keep API-only storage, browser security,
+Event-domain and web-serving settings on the API, and keep worker-only
+marketing synchronization settings on the worker unless application code
+requires them elsewhere. In particular, `BREVO_MARKETING_CAMPAIGNS_URL` is
+used by the API Campaign Detail response and is not worker-only; retain any
+existing worker copy until its effective value has been compared safely, then
+remove only a verified redundant copy.
+
+Use Railway service references for PostgreSQL values rather than copying
+credentials. Do not recreate sealed variables or rotate credentials as part of
+consolidation. Verify effective rendered configuration after each migration
+before removing a service-scoped duplicate.
+
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED` must remain `False` until the staging
+Event queue has been inspected and historical Event jobs have been cancelled
+or otherwise suppressed using a history-preserving mechanism. Only then may it
+be enabled for both the API and combined worker in an explicitly approved
+staging change. Enabling it causes the combined worker to claim eligible Event
+jobs; it is not a historical-job cleanup mechanism.
