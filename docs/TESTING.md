@@ -142,6 +142,10 @@ The supported Linux full-suite command is:
 python manage.py test --parallel 4 --noinput -v 1
 ```
 
+The full workflow collects Django static assets before starting the suite and
+installs the pinned `tblib` dependency so worker tracebacks remain serializable
+when a parallel test fails.
+
 It is implemented by `.github/workflows/full-backend-tests.yml`, which uses
 PostgreSQL and the repository's automatic test runner. The faster
 [`backend-validation.yml`](../.github/workflows/backend-validation.yml) workflow
@@ -212,19 +216,16 @@ CI command `python manage.py test --parallel 4 --noinput -v 1` was attempted
 locally but Windows worker-pipe initialization failed with `WinError 5` before
 test execution. This is a host limitation, not CI-equivalent parallel evidence;
 the workflow's Linux/Python 3.13.18/ PostgreSQL 16 parallel run remains to be
-verified by GitHub Actions. Local validation also passed `manage.py check`,
-`makemigrations --check --dry-run --noinput`, and `migrate --plan` (no planned
-operations). `spectacular --validate` exited successfully but reported the
-existing 245 schema warnings and 185 graceful-fallback errors. The final test
-run emitted no JWT HMAC key-length warning after both test workflows switched
-to a 32-byte-plus test-only `DJANGO_SECRET_KEY`; the password-reset delivery
-warning is expected from the mocked negative-delivery test. The reported
-staticfiles-directory warning was not reproduced: local `manage.py check`
-reported no issues and no `STATICFILES_DIRS` setting is configured. The
-parallel traceback serialization path was not exercised by a failure-free
-suite; Django's worker traceback-pickling error can obscure a worker's original
-failure when `tblib` is unavailable. `tblib` is not declared or installed, and
-no dependency was added.
+verified by GitHub Actions. `makemigrations --check --dry-run --noinput`
+reported no model drift; a local development database may still show an
+unapplied migration in `migrate --plan` and must not be used as CI evidence.
+`spectacular --validate` exited successfully but reported the
+remaining non-collision schema warnings and graceful-fallback errors. The
+reported staticfiles-directory warning was not reproduced: local
+`manage.py check` reported no issues and no `STATICFILES_DIRS` setting is
+configured. The parallel traceback serialization dependency is now declared
+in `requirements.txt`; the full workflow installs it before the four-worker
+run.
 
 The **1,624/1,624** result is historical and predates the current API commits
 `738c374` and `47eb1ea`; it is not a current H1-H4 acceptance count. The current

@@ -3,7 +3,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q
 from django.utils import timezone
 import hashlib
-from drf_spectacular.utils import extend_schema, OpenApiResponse
+from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiResponse
 from rest_framework import generics, serializers, status
 from rest_framework.exceptions import PermissionDenied as DrfPermissionDenied
 from rest_framework.pagination import PageNumberPagination
@@ -205,6 +205,7 @@ class StaffDirectoryPagination(PageNumberPagination):
     max_page_size = 100
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_administrator_proposals_list"))
 class AdministratorProposalListView(generics.GenericAPIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [StaffAdminPermission]
@@ -223,6 +224,7 @@ class AdministratorProposalListView(generics.GenericAPIView):
         return paginator.get_paginated_response([administrator_proposal_response(item, request.user) for item in page])
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_administrator_proposals_retrieve"))
 class AdministratorProposalDetailView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [StaffAdminPermission]
@@ -418,6 +420,7 @@ def _staff_row(user, request):
     }
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_directory_list"))
 class StaffDirectoryView(generics.ListAPIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [StaffAdminPermission]
@@ -722,6 +725,7 @@ def _staff_detail(user, request):
     return row
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_directory_retrieve"))
 class StaffDirectoryDetailView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [StaffAdminPermission]
@@ -1115,6 +1119,7 @@ class StaffEffectiveAccessView(APIView):
         return response
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_governance_targets_retrieve"))
 class GovernanceTargetDetailView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [GovernanceReadPermission]
@@ -1232,6 +1237,7 @@ class GovernanceTargetDetailView(APIView):
         })
 
 
+@extend_schema_view(get=extend_schema(operation_id="staff_governance_targets_list"))
 class GovernanceStaffDirectoryView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [GovernanceReadPermission]
@@ -1317,6 +1323,7 @@ class GovernanceRoleDefaultsView(APIView):
         })
 
 
+@extend_schema_view(post=extend_schema(operation_id="staff_governance_proposals_create"))
 class GovernanceProposalCreateView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [OrdinaryGovernancePermission]
@@ -1395,6 +1402,7 @@ class GovernanceIndividualChangeView(APIView):
         return Response(_proposal_payload(proposal, actor=request.user))
 
 
+@extend_schema_view(post=extend_schema(operation_id="staff_governance_proposals_action"))
 class GovernanceProposalActionView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
     permission_classes = [OrdinaryGovernancePermission]

@@ -1,9 +1,27 @@
 # Events V1 verification status
 
-Status: **Final hardening evidence reconciled; deployment/browser gates remain
+Status: **Final hardening evidence reconciled; targeted Phase 2.7 local
+migration/detail verification recorded; deployment/browser gates remain
 unverified.** This record separates
 source evidence, supplied H1-H6 validation evidence, unexecuted current-head tests,
 and review gaps. No test suite or scanner was executed for this documentation update.
+
+## Targeted Phase 2.7 migration verification — 2026-12-11
+
+Read-only verification against the connected local API database confirmed:
+
+- `events.0020_speaker_public_id` is applied.
+- `sponsors.0009_sponsor_public_id` is applied.
+- All 3 Speaker rows have valid, non-null, distinct public UUIDs.
+- All 2 Sponsor rows have valid, non-null, distinct public UUIDs.
+- A published Event detail request returned HTTP 200 after the migrations were applied; the prior missing-column database error was not reproduced.
+
+The available published data did not contain an eligible consumer-visible
+Speaker or eligible published Sponsor recognition, so populated Speaker and
+Sponsor response projections were not runtime-verified. Related-resource
+lookups remained fail-closed for ineligible identifiers. No automated tests,
+additional migrations, browser checks, or deployed-environment checks were
+performed.
 
 ## Evidence register
 
@@ -20,7 +38,7 @@ and review gaps. No test suite or scanner was executed for this documentation up
 - CRM source reviewed: `src/app/core/events/`, `src/app/features/events/`,
   `src/app/app.routes.ts`, `src/app/core/auth/staff-access.service.ts`,
   `src/app/core/auth/staff-access.types.ts`, and the CRM shell navigation.
-- Current committed source references are API `7d1c813` and CRM `8988092`. The API
+- Current committed source references are API `ec84fc4` and CRM `8988092`. The API
   source includes `events.0011_event_taxonomy_foundation`,
   `staff_access.0016_event_taxonomy_capabilities`, the taxonomy routes/services,
   the latest taxonomy parser/validation tests, Speaker assignment/photo routes,
@@ -28,6 +46,13 @@ and review gaps. No test suite or scanner was executed for this documentation up
   Series, taxonomy, navigation, shell, Speaker workspace, and H6 action-visibility
   changes through `8988092`. These are source-inspected implementation references,
   not current-head runtime acceptance evidence.
+- The current API worktree additionally contains Phase 2.3 consumer discovery,
+  lifecycle classification and the `next_event=true` consumer query source
+  changes. The modified consumer tests include `next_event=true` query
+  expectations, while the current serializer rejects unknown query parameters
+  and the implementation uses the ordinary list route with `?next_event=true`;
+  no separate `/next/` route is exposed. This source/test
+  contract discrepancy is unresolved; no tests were executed during this review.
 
 ### Recorded lightweight validation
 
@@ -131,7 +156,7 @@ performed for this documentation update.
 | Superseded | Historical capability-seed reference | `0013` remains the initial Events capability seed; `0016_event_taxonomy_capabilities` adds the independent category/tag capabilities. Migration ordering and compatibility are documented in `EVENTS.md`. |
 | Resolved | Lifecycle constraint preceded existing-row lifecycle mapping in the migration definition | Stakeholder confirmed `0005` and `0006` were unapplied; `0005` was corrected directly and the mapping now precedes the constraint. |
 | Medium | CRM client expects Events capability codes, but the API disclosure allowlist had omitted them | Corrected in current API source; focused runtime projection coverage remains outstanding |
-| Medium | No complete Events-specific authorization-denial audit evidence is present | Confirm against the project audit contract and add proportionate coverage or record an approved exception |
+| Medium / release-blocking | EVENTS-AUDIT-001 — Independently durable privacy/security denial-audit evidence is not available during primary PostgreSQL outage | **Deferred, not resolved or risk accepted.** Preserve fail-closed behavior and evaluate the Redis-based candidate enhancement documented in `FUTURE_ENHANCEMENTS.md` before a separate release-readiness decision |
 | Medium | EVENTS-MEDIA-001 — Server-side media content validation | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed client-declared MIME reliance with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-002 — Media mutation concurrency and stale revision protection | **Deferred — stakeholder-approved open risk; remediation pending.** H3A independently confirmed missing uniform media-row locking and stale-revision protection with high confidence. Revisit during H8 explicit risk review; deferral is not permanent risk acceptance. |
 | Medium | EVENTS-MEDIA-003 — Audience-based media authorization | **Deferred — stakeholder-approved open risk; not remediated.** `access_mode` remains descriptive metadata; the future audience matrix requires separate approval and H8 risk review. |
@@ -357,6 +382,15 @@ outage behavior. Speaker admission policy coverage now verifies that anonymous
 denials are not persisted while authenticated admission and capability denials
 are audited without request metadata leakage.
 Tests remain **Implemented / Unexecuted**.
+
+## Event participation activity API coverage
+
+The Event activity endpoint now has regression specifications for participation
+and ticket-operation projection, administrative override metadata, stable
+participant scoping, opt-in category pagination, legacy list compatibility,
+and redaction of override justification without the override capability. The
+specifications do not execute during intermediate phases; Django checks and
+the full API suite remain deferred to final hardening.
 
 ## Speaker Management V1 Phase 3 assignment coverage
 
@@ -675,3 +709,124 @@ The follow-up also records that MP4 validation remains framing/signature based
 rather than full container, codec or malware analysis. The review provided
 findings, not specialist approval or acceptance. Operational databases were
 not modified.
+
+## Phase 3B schema foundation
+
+Phase 3B adds model and constraint coverage for `EventRegistrationConfig`,
+additive `EventParticipation` lifecycle fields, `Ticket` current-row
+uniqueness and credential-material completeness, notification resource fields,
+and the CRM capability matrix. These tests are added but **not executed**.
+Migration application, PostgreSQL constraint execution, notification-worker
+version/deduplication behavior, runtime endpoint authorization, and the exact
+stakeholder 124-criterion traceability are **Unverified** and deferred to the
+approved later hardening gates. No historical participation conversion or
+ticket generation is tested or performed.
+
+## Phase 3C lifecycle coverage
+
+`events/test_phase3c_services.py` adds unexecuted coverage for native
+activation fail-closed behavior, atomic credential issuance failure, duplicate
+registration and derived capacity, cancellation and permanent ticket
+invalidation, reconfirmation deadline/version handling, method locking, and
+Contact email validation. Additional final-hardening coverage remains required
+for PostgreSQL concurrency races, account-deactivation ordering, capability
+scope/escalation, and dynamic ticket validity across authoritative identity
+state. The Phase 3C service tests also cover the additive self-contained audit
+metadata for participation cancellation overrides, registration-configuration
+restriction overrides, accurate capacity reservation release, rejected
+authorization, duplicate prevention within one operation, and rollback when
+audit persistence fails. These tests are **Implemented / Unexecuted**; they do
+not modify historical audit rows. Automated tests
+remain deferred and must not be reported as passed.
+
+## Phase 3D secure credential and notification coverage
+
+`events/test_phase3d_credentials.py` adds unexecuted coverage for AES-GCM
+issuance, repeated authorized retrieval, opaque QR payloads, key rotation,
+missing-key fail-closed behavior, permanent replacement invalidation and
+single-current-ticket enforcement. Phase 3D.1 adds unexecuted PNG rendering,
+payload consistency and notification attachment coverage. Final hardening must additionally verify
+cryptographic tamper rejection, authorization scope, notification version races,
+recipient changes, provider uncertainty, resend rate limiting, and PostgreSQL
+concurrency. No Brevo calls, migrations, databases or production keys were
+used.
+
+## Step 28D validation scope
+
+Regression coverage is maintained for Event cancellation of eligible pending
+reconfirmations, reschedule-triggered reconfirmation, lifecycle enqueue
+idempotency, distinct resend attempt identities, legacy-kind protection,
+recipient revalidation, targeted-job isolation and the disabled-delivery kill
+switch. These tests are implemented but not executed under the current
+pre-Phase-9 testing policy.
+
+Permitted lightweight checks are:
+
+```text
+python -m py_compile <changed Python modules>
+python manage.py check
+python manage.py makemigrations --check --dry-run
+git diff --check
+```
+
+Do not use worker commands as validation; they may claim jobs or contact the
+provider.
+
+## Step 28E verification results
+
+Targeted API verification was executed against isolated Django test databases
+with provider calls mocked:
+
+- Event notification queue, targeted worker, worker lifecycle, history and
+  audit tests: **83/83 passed**.
+- Event lifecycle, credential, staff participation, notification template,
+  shared notification and email-change tests: **85/85 passed**.
+- Full `notifications` application suite, including preview generation:
+  **37/37 passed**.
+
+The Step 28E run corrected test fixtures that no longer matched the current
+single-resource constraint and direct HTML provider result, restored bounded
+history ordering, and corrected the preview gallery family heading derived
+from a template path. No provider, worker or operational database was used.
+
+Migration readiness checks passed: `manage.py check`,
+`makemigrations --check --dry-run`, Python compilation and `git diff --check`.
+`manage.py migrate --plan` reports only the unapplied additive
+`notifications.0010_processing_started_at` migration; it was not applied.
+
+CRM TypeScript application/spec compilation passed. The Angular build and CRM
+unit suite required the explicitly approved non-sandbox execution path:
+**1,184/1,184 tests passed** and the production build completed with existing
+CSS budget warnings. The earlier sandbox `spawn EPERM` was environmental, not
+an application defect.
+
+## Step 28E remediation verification — 2026-12-13
+
+The resumed hardening pass corrected reschedule request propagation into the
+existing audit provenance context, added centralized privacy-safe denial audit
+coverage for direct participation-service callers without duplicating HTTP
+view-boundary records, narrowed Event enqueue deduplication to an existing
+matching unique-key row, and documented `processing_started_at` as the latest
+claim timestamp while retaining `locked_at` as stale-lease authority.
+
+The additive migration `notifications.0010_processing_started_at` is present
+as an untracked working-tree file and is required in the eventual change set;
+it has the correct dependency on `0009_allow_event_ticket_resource_pair`, is
+nullable/additive, and has not been applied to an operational database.
+
+Executed isolated validation:
+
+- Focused remediation/API suites: **129/129 passed**.
+- Expanded affected API suites: **171/171 passed**.
+- Full `notifications` application suite: **39/39 passed**.
+- `manage.py check`, migration drift check, Python compilation and
+  `git diff --check`: passed.
+- CRM TypeScript application and spec compilation: passed.
+- CRM automated suite: **1,184/1,184 passed**.
+- CRM production build: passed with pre-existing CSS budget warnings.
+
+The normal local setting remained `EVENTS_NOTIFICATION_DELIVERY_ENABLED=False`.
+No worker, provider, staging/production database, operational migration,
+commit or deployment was used. `EVENTS-AUDIT-001` remains explicitly deferred,
+release-blocking, and not risk-accepted; Redis remains only a future candidate
+for independently durable audit evidence.

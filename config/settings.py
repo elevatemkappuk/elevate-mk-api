@@ -57,6 +57,8 @@ PUBLIC_SPONSOR_RECOGNITION_API_ENABLED = env.bool(
 API_DOCUMENTATION_PERMISSION = "accounts.access_api_documentation"
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
+# Optional exact HTTPS origin for stable Event sharing and calendar URLs.
+CANONICAL_EVENT_ORIGIN = env("CANONICAL_EVENT_ORIGIN", default="")
 
 # Railway terminates TLS at its proxy and forwards the original scheme.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
@@ -110,6 +112,43 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+# Keep production exception diagnostics in the process logs used by Railway.
+# Django's default request logger routes errors through email-oriented handlers,
+# which does not provide a traceback in the Railway runtime stream. The
+# console handler records the exception type and traceback only; it does not
+# log request bodies, cookies, credentials, or tokens.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+        },
+    },
+    "loggers": {
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "django.server": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "gunicorn.error": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "gunicorn.access": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
+}
 
 ROOT_URLCONF = 'config.urls'
 
@@ -334,6 +373,16 @@ BREVO_COMMUNITY_ACTIVATION_TEMPLATE_ID = env("BREVO_COMMUNITY_ACTIVATION_TEMPLAT
 BREVO_STAFF_INVITATION_TEMPLATE_ID = env("BREVO_STAFF_INVITATION_TEMPLATE_ID", default="")
 BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_TEMPLATE_ID", default="")
 BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID = env("BREVO_STAFF_EMAIL_CHANGE_SECURITY_TEMPLATE_ID", default="")
+EVENTS_TICKET_ACTIVE_KEY_VERSION = env("EVENTS_TICKET_ACTIVE_KEY_VERSION", default="")
+EVENTS_TICKET_ACTIVE_KEY = env("EVENTS_TICKET_ACTIVE_KEY", default="")
+EVENTS_TICKET_PREVIOUS_KEYS = env("EVENTS_TICKET_PREVIOUS_KEYS", default="{}")
+EVENTS_NATIVE_REGISTRATION_ENABLED = env.bool("EVENTS_NATIVE_REGISTRATION_ENABLED", default=False)
+EVENTS_NOTIFICATION_DELIVERY_ENABLED = env.bool("EVENTS_NOTIFICATION_DELIVERY_ENABLED", default=False)
+EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID = env("EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID", default="")
+EVENTS_TICKET_CANCELLATION_TEMPLATE_ID = env("EVENTS_TICKET_CANCELLATION_TEMPLATE_ID", default="")
+EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID = env("EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID", default="")
+EVENTS_TICKET_REPLACEMENT_TEMPLATE_ID = env("EVENTS_TICKET_REPLACEMENT_TEMPLATE_ID", default="")
+EVENTS_TICKET_RESEND_COOLDOWN_SECONDS = env.int("EVENTS_TICKET_RESEND_COOLDOWN_SECONDS", default=300)
 
 
 def _positive_float_setting(name, default):

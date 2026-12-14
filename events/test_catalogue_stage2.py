@@ -34,10 +34,49 @@ class CatalogueStage2ContractTests(SimpleTestCase):
             self.assertIn("require_any", source, operation)
 
     def test_capability_registry_and_disclosure_counts(self):
-        self.assertEqual(len(CapabilityDefinition.CANONICAL_CAPABILITIES), 34)
-        self.assertEqual(len(CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST), 33)
-        self.assertIn(CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)
-        self.assertIn(CapabilityDefinition.EVENTS_LAYOUT_CATALOGUE_MANAGE, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)
+        self.assertEqual(len(CapabilityDefinition.CANONICAL_CAPABILITIES), 40)
+        expected_disclosure_capabilities = frozenset({
+            CapabilityDefinition.STAFF_CAPABILITY_ADMIN,
+            CapabilityDefinition.PRIVACY_AUDIT_READ,
+            CapabilityDefinition.SPEAKER_PRIVACY_MANAGE,
+            CapabilityDefinition.LEGAL_HOLD_ADMIN,
+            CapabilityDefinition.PERSON_CONTACT_READ,
+            CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
+            CapabilityDefinition.PERSON_EXPORT,
+            CapabilityDefinition.EVENTS_READ,
+            CapabilityDefinition.EVENTS_CREATE,
+            CapabilityDefinition.EVENTS_EDIT,
+            CapabilityDefinition.EVENTS_SERIES_MANAGE,
+            CapabilityDefinition.EVENTS_MEDIA_MANAGE,
+            CapabilityDefinition.EVENTS_CONSUMER_CONTENT_MANAGE,
+            CapabilityDefinition.EVENTS_VENUE_MANAGE,
+            CapabilityDefinition.EVENTS_VENUE_OPERATIONS_READ,
+            CapabilityDefinition.EVENTS_VENUE_OPERATIONS_MANAGE,
+            CapabilityDefinition.EVENTS_VENUE_CONTACT_READ,
+            CapabilityDefinition.EVENTS_VENUE_CONTACT_MANAGE,
+            CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_READ,
+            CapabilityDefinition.EVENTS_LOCATION_RESTRICTED_MANAGE,
+            CapabilityDefinition.EVENTS_LOCATION_SNAPSHOT_REFRESH,
+            CapabilityDefinition.EVENTS_VENUE_ARCHIVE,
+            CapabilityDefinition.EVENTS_VENUE_RESTORE,
+            CapabilityDefinition.EVENTS_ONLINE_ACCESS_READ,
+            CapabilityDefinition.EVENTS_TAXONOMY_MANAGE,
+            CapabilityDefinition.EVENTS_CATEGORY_MANAGE,
+            CapabilityDefinition.EVENTS_TAG_MANAGE,
+            CapabilityDefinition.EVENTS_PUBLISH,
+            CapabilityDefinition.EVENTS_CANCEL,
+            CapabilityDefinition.EVENTS_ARCHIVE,
+            CapabilityDefinition.EVENTS_RESTORE,
+            CapabilityDefinition.EVENTS_DELETE,
+            CapabilityDefinition.EVENTS_FACILITY_CATALOGUE_MANAGE,
+            CapabilityDefinition.EVENTS_LAYOUT_CATALOGUE_MANAGE,
+            CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+            CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE,
+            CapabilityDefinition.EVENTS_TICKET_RESEND,
+            CapabilityDefinition.EVENTS_TICKET_REPLACE,
+            CapabilityDefinition.EVENTS_PARTICIPATION_OVERRIDE,
+        })
+        self.assertEqual(CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST, expected_disclosure_capabilities)
         self.assertNotIn(CapabilityDefinition.PERSON_RESTRICTED_ACCESS, CRM_EFFECTIVE_ACCESS_DISCLOSURE_ALLOWLIST)
 
     def test_stage2_migration_dependencies_are_explicit(self):

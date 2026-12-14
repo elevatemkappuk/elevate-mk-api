@@ -1,0 +1,6 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Your Event ticket{% endblock %}
+{% block status %}EVENT TICKET{% endblock %}
+{% block heading %}Here's your ticket{% endblock %}
+{% block content %}<p style="margin:0 0 18px;">Here is your existing ticket for <strong>{{ event.name|escape }}</strong> again. No new ticket has been issued.</p>{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/ticket_summary.html" %}{% endblock %}
+{% block footer %}This is an automated ticket notification from Elevate MK.{% endblock %}

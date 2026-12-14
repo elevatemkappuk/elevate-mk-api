@@ -1,5 +1,14 @@
 # Elevate MK API
 
+## Phase 2.4 consumer content services
+
+Event detail now has additive authorized content sections. Read-only Series,
+Speaker and Sponsor routes are under `/api/v1/community/`; hidden identifiers
+return unavailable-resource responses. Related collections are independently
+filtered. Online joining information is null fail-closed, media is safe
+metadata only, and anonymous promotional access remains disabled until Phase
+2.5.
+
 ## H7 documentation status
 
 This API reference is reconciled to the current Events and Speaker source
@@ -292,7 +301,7 @@ stale revision/schedule conflicts are `409`, and capability failures are `403`.
 Agenda boundary errors retain structured nested `affected_item_ids` details.
 
 The Events API routes below are source-inspected in the current committed source
-at API `7d1c813`.
+at API `ec84fc4`.
 They are CRM-session-only and capability-controlled; this inventory does not
 assert that migrations have been applied or that runtime behavior has been
 verified. The complete implementation status, model behavior, limitations,
@@ -304,7 +313,7 @@ baseline and working-tree review limitations.
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` / `EVENTS_CREATE` |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ` and `PATCH` requires `EVENTS_EDIT` |
-| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ` |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; `EVENTS_READ`; participation/ticket/configuration activity additionally requires `EVENTS_PARTICIPATION_READ` |
 | `POST` | `/api/v1/events/{id}/{transition}/` | CRM session; mapped transition capability (`publish`, `unpublish`, `cancel`, `postpone`, `archive`, or `restore`) |
 | `GET` / `POST` | `/api/v1/events/{id}/publication-schedules/` | `EVENTS_READ` / `EVENTS_PUBLISH` |
 | `POST` | `/api/v1/events/{id}/publication-schedules/{schedule_id}/cancel/` | `EVENTS_PUBLISH` |
@@ -441,8 +450,18 @@ new obligations and non-status historical rewriting are lifecycle restricted.
 | `POST` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; atomic, max 100, explicit reactivation |
 | `GET` | `/api/v1/venues/{venue_id}/spaces/{space_id}/facilities/bulk-impact/` | `EVENTS_VENUE_OPERATIONS_MANAGE`; returns state-bound impact token |
 
-Events have no public, Community, or Mobile endpoint. Mobile JWTs do not
-authenticate CRM-only Events routes.
+Events expose the read-only consumer foundation at
+`/api/v1/community/events/` and
+`/api/v1/community/events/{event_public_id}/`, plus the source-inspected
+`GET /api/v1/community/events/?next_event=true` Next Event query. Consumer content remains
+backend-authorized; promotional previews and consumer media delivery are not
+yet implemented. The list accepts the documented lifecycle, date, category,
+format, location, audience, Series, status and text-query filters and returns
+the explicit consumer projection. Mobile JWTs do not authenticate CRM-only
+Events routes. The CRM directory's separate server-backed query contract is
+documented in [Events V1](EVENTS.md). The Phase 2.3 consumer query and Next
+Event changes are currently source-inspected in the API worktree and remain
+runtime/test unverified.
 
 #### Catalogue integration contract
 
@@ -1165,7 +1184,7 @@ Successful response:
 }
 ```
 
-- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 33 capability codes; the CRM disclosure allowlist contains 32 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. The independent Event category/tag management capabilities are included in the API allowlist; CRM clients must add them to their strict disclosure registries before an API deployment can return those grants to them.
+- `capability_codes` is the effective capability-code projection after the backend evaluator is applied. The current source defines 40 capability codes; the CRM disclosure allowlist contains 39 of them. `PERSON_RESTRICTED_ACCESS` remains an exceptional backend gate and is intentionally excluded from this ordinary CRM projection. Events participation and ticket capability codes are included in the additive Phase 3B allowlist; runtime endpoint enforcement remains deferred.
 - `policy_version` is the current capability-policy version read for this evaluation; `2` is the verified current example value, not a fixed contract value. It is informational for the client; it is not a capability grant, authorization token, mutation precondition, or client-controlled version.
 - The view locks the singleton capability-policy state and evaluates the requested disclosure set in one database transaction, so the returned policy version and projection are from the same transactionally consistent evaluation. The endpoint does not mutate policy state.
 - The response sets `Cache-Control: private, no-store` and must not be retained as shared or stored client state.
@@ -2053,7 +2072,7 @@ Only CRM-visible `BUSINESS` Persons are created or mutated. `record_type`, ident
 
 ### Endpoint: `POST /api/v1/people/`
 
-Creates an active `BUSINESS` Contact with no Membership. Required fields are `first_name` and `last_name`; optional Person-owned fields are `primary_email`, `mobile`, `location`, `age_range`, and `gender`. `age_range` accepts `UNDER_25`, `25_29`, `30_34`, `35_39`, `40_45`, or `OVER_45`; `gender` accepts `MALE`, `FEMALE`, `NON_BINARY`, `TRANSGENDER`, or `OTHER`. The response is `201 Created` with the standard Person representation.
+Creates an active `BUSINESS` Contact with no Membership. Required fields are `first_name`, `last_name`, and a valid `primary_email`; optional Person-owned fields are `mobile`, `location`, `age_range`, and `gender`. Email validation uses the existing CRM identity and duplicate-detection path. `age_range` accepts `UNDER_25`, `25_29`, `30_34`, `35_39`, `40_45`, or `OVER_45`; `gender` accepts `MALE`, `FEMALE`, `NON_BINARY`, `TRANSGENDER`, or `OTHER`. The response is `201 Created` with the standard Person representation.
 
 Before persistence, the API checks existing `BUSINESS` records, including archived records, for an exact normalized email (trimmed, lowercase) and a conservatively normalized mobile (trimmed with spaces, hyphens, and parentheses removed). Name alone never blocks creation. A collision returns `409 Conflict` with safe candidate summaries:
 

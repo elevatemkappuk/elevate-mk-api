@@ -1,9 +1,27 @@
 # Events V1
 
-Status: **Implemented / source-inspected; not accepted as fully verified.**
+## Phase 2.5 Consumer Media and Utility Services
+
+**Implemented/source-inspected; tests, storage validation and deployment
+acceptance remain deferred to Phase 9.** Anonymous discovery may include an
+eligible members-only promotional preview, but never restricted descriptions,
+venue details, speakers, sponsors, agenda or online access. Next Event applies
+the same authorization and excludes cancelled or postponed Events.
+
+Consumer binary delivery is separate from CRM authorization and streams through
+API preview routes. Speaker and Sponsor consumer routes use stable public UUIDs
+populated by additive migrations. Calendar export contains no joining
+credentials and uses an exact configured HTTPS origin when available. Featured
+Event controls remain deferred.
+
+Status: **Implemented / source-inspected; targeted local migration and Event
+detail verification completed 11 December 2026; not accepted as fully
+verified.**
 This document records the committed reference and the approved source implementation.
-Prerequisite hardening is recorded below as source-inspected and
-runtime-unverified until the operational migration and runtime gates are completed.
+Prerequisite hardening is recorded below as source-inspected. The connected
+local API database has now applied `events.0020_speaker_public_id` and
+`sponsors.0009_sponsor_public_id`; deployed/staging migration parity and the
+remaining runtime gates are still unverified.
 Runtime and full acceptance evidence remain incomplete; see
 [Events V1 verification status](EVENTS_TESTING.md).
 
@@ -16,11 +34,100 @@ source scope; focused per-stage counts are not separately reported. Operational
 migrations, live runtime authorization, browser/UAT, storage CORS and deployment
 remain separate unverified gates.
 
-The current committed source references are API `7d1c813` and CRM `8988092`.
+The current committed source references are API `ec84fc4` and CRM `8988092`.
 The API repository is authoritative for the Events data model, HTTP contract,
 capability checks, lifecycle services, publication worker, deletion rules, and
 integration boundaries. The Staff CRM repository owns the frontend workflow;
 see its [Events frontend documentation](../../elevate-mk-crm/docs/events-frontend.md).
+
+## Phase 2.1 Consumer API Foundation
+
+**Implemented / source-inspected; automated tests are added but not executed.**
+The read-only consumer contract is available at:
+
+- `GET /api/v1/community/events/`
+- `GET /api/v1/community/events/{event_public_id}/`
+
+The list is paginated and orders by start time. The list and detail routes use the existing
+stable Event UUID and an explicit consumer serializer; CRM serializers,
+publication controls, online join details, internal IDs and staff attribution
+are not exposed. Requests may be anonymous, use a valid Community session, or
+use a valid Mobile JWT. A presented invalid bearer credential fails rather than
+downgrading to anonymous, and recognized session/bearer combinations are
+rejected as conflicting credentials. CRM sessions do not authenticate this
+consumer boundary.
+
+Phase 2.1 exposes published, non-archived public Events to guests and the same
+plus members-only Events to users with a current active Community membership.
+Invitation-only Events remain hidden. The current source also adds the Phase
+2.3 discovery and Next Event behavior below. Members-only promotional previews
+remain unavailable because governance fields are not exposed by the consumer
+projection; Featured Events remain deferred. Runtime, browser, deployment and
+final hardening verification remain outstanding.
+
+## Phase 2.2 Consumer Content Governance
+
+**Implemented / source-inspected; migration application, automated tests and
+runtime acceptance remain outstanding.** Events now have additive governance
+fields: `public_promotion_enabled` (default `false`), a separate sanitized
+`promotional_summary` limited to 500 characters, and an asset-specific
+`promotional_cover_media` relation. Promotion is valid only for members-only
+Events with a nonblank summary. Covers must be active Event cover images and
+must belong to the same Event; replacement, removal and reassignment do not
+transfer approval automatically.
+
+Governance mutations require the dedicated
+`EVENTS_CONSUMER_CONTENT_MANAGE` capability. Governance updates also require
+the current `expected_updated_at` concurrency value. The capability is enabled
+for CRM admins by
+the additive capability migration and is not granted to managers or viewers.
+Event governance changes use the existing transactional Event service and
+privacy-safe `EVENT_UPDATED` audit records with operation metadata. A positive
+`Speaker.consumer_visibility_enabled` approval is also available through the
+CRM API and is denied for archived or privacy-restricted Speakers.
+
+These fields establish governance only. Phase 2.2 does not expose anonymous
+promotional previews, media delivery, related consumer content, or CRM UI
+controls. Phase 2.1 anonymous members-only denial remains effective.
+
+## Phase 2.3 Discovery and Next Event status
+
+**CRM discovery and consumer discovery/Next Event: Implemented / source-
+inspected in the current API and CRM worktrees; runtime and tests remain
+unverified.** The CRM Event directory uses the authenticated
+`/api/v1/events/` contract with `EVENTS_READ`. Supplying query parameters
+returns `{count, next, previous, results}` pagination; an empty query preserves
+the legacy array response for existing callers. The supported CRM query
+parameters are `q`, `status`, `publication_status`, `format`, `visibility`,
+`category`/`categories`, `tag`/`tags`, `series`, `from_date`, `to_date`,
+`ordering`, `page`, and `page_size` (maximum 100). Category IDs are ORed within
+their group, tag IDs are ORed within their group, and the groups are combined
+with AND. Supported ordering is `name`, `-name`, `start_at`, `-start_at`,
+`updated_at`, or `-updated_at`.
+
+The consumer list now accepts validated `q`, `from_date`, `to_date`,
+`category`, `format`, `location`, `audience`, `series`, `status`, `lifecycle`,
+`next_event`, `page`, and `page_size` parameters. `lifecycle` defaults to
+`upcoming` and
+also supports `ongoing`, `past`, and `all`; past results reverse the
+chronological ordering. Category IDs accept repeated or comma-separated
+values. Audience and publication/membership filtering are applied before
+discovery filters. The consumer response adds the date-derived `lifecycle`
+classification and remains an explicit non-CRM projection.
+
+`GET /api/v1/community/events/?next_event=true` returns a normal one-item
+paginated result for the earliest audience-authorized future Event whose status
+is `SCHEDULED`, ordered by `start_at` and `public_id`. An empty result means no
+eligible Event exists. Next Event is request-time derived, not a stored field or
+staff designation. Community and Mobile do not yet consume
+the updated query. Featured
+Events, promotional previews, media delivery and related consumer content
+remain deferred.
+
+Phase 2.2 governance remains API-only: promotion and Speaker visibility
+approval fields exist and are capability-controlled, and the CRM now exposes
+capability-gated source controls; they are not exposed by the consumer
+serializer. Promotional preview/media delivery remains deferred.
 
 ## Speaker Management V1 Phase 1 foundation
 
@@ -385,7 +492,7 @@ The current API routes are:
 | --- | --- | --- |
 | `GET` / `POST` | `/api/v1/events/` | CRM session; `EVENTS_READ` for reads, `EVENTS_CREATE` for creation |
 | `GET` / `PATCH` | `/api/v1/events/{id}/` | CRM session; `GET` requires `EVENTS_READ`, and `PATCH` requires `EVENTS_EDIT` |
-| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event audit history |
+| `GET` | `/api/v1/events/{id}/activity/` | CRM session; requires `EVENTS_READ`; participation, ticket and registration-setting rows additionally require `EVENTS_PARTICIPATION_READ` |
 | `GET` | `/api/v1/event-series/{id}/activity/` | CRM session; requires `EVENTS_READ`; returns authorised Event Series and Series-media history |
 
 When directory query parameters are supplied, `GET /api/v1/events/` returns
@@ -437,11 +544,13 @@ callers.
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/preview/` | `EVENTS_READ`; active media owned by the series |
 | `GET` | `/api/v1/event-series/{id}/media/{media_id}/access/` | Additive working-tree JSON access contract; CRM session and active owned upload |
 
-There are no Events public, Community, or Mobile routes. Taxonomy and venue
-models are registered in Django Admin and capabilities are seeded; the CRM API
-exposes active lookup, management, impact and activity routes for Event
-classification and venues. Excluded-occurrence management remains a
-service/Admin concern rather than a completed CRM API workflow.
+The source-inspected consumer list, detail and Next Event routes are documented
+in the Phase 2.3 section above; no Community or Mobile frontend feature
+consumes them yet. Taxonomy and venue models are registered in Django Admin and
+capabilities are seeded; the CRM API exposes active lookup, management, impact
+and activity routes for Event classification and venues. Excluded-occurrence
+management remains a service/Admin concern rather than a completed CRM API
+workflow.
 
 ### Event categories and tags
 
@@ -709,6 +818,34 @@ generation exited successfully and identified the activity response serializers
 without Events-specific serializer errors, but project-wide output still
 contains unrelated existing errors and custom-session authenticator warnings;
 the overall generated schema is not clean.
+
+### Event participation activity projection (2026-12-12)
+
+The Event activity endpoint now includes authorized participation, ticket-operation,
+registration-setting, and administrative-override audit rows. Existing requests
+without query parameters retain the legacy newest-first array response used by
+the CRM. Requests with query parameters use the standard `{count, next,
+previous, results}` envelope and support `category` (`EVENT_MANAGEMENT`,
+`REGISTRATION_SETTINGS`, `PARTICIPATION`, `TICKET_OPERATIONS`, or
+`ADMINISTRATIVE_OVERRIDES`), `q`, `page`, and `page_size` (maximum 100).
+
+Participation and ticket rows are scoped through the EventParticipation relation,
+and configuration rows through the EventRegistrationConfig relation. Results are
+ordered by `occurred_at` descending and then audit id descending. Search matches
+safe action, actor-name, and participant-name fields only. The projection exposes
+participant identity, operation title, safe previous/resulting values, recorded
+restriction, capacity released, ticket public reference, and (only for staff
+with `EVENTS_PARTICIPATION_OVERRIDE`) the recorded override justification. Raw
+metadata, credentials, ciphertext, digests, QR payloads, and secrets are never
+returned. Older records with incomplete metadata remain readable with null
+structured fields; values are not inferred or backfilled. Ticket issuance is
+represented by the existing registration-confirmed/rejoined audit operation
+because no separate ticket-issuance audit action exists.
+
+The endpoint excludes participation-related rows before pagination and counts
+when the caller lacks `EVENTS_PARTICIPATION_READ`; it does not introduce a new
+capability or alter existing audit records. Regression specifications were added
+but remain unexecuted under the pre-Phase-9 testing policy.
 
 ### Protected staff media access (2026-12-02)
 
@@ -1103,3 +1240,291 @@ stale-form conflict responses remain deferred to final Events Foundation
 hardening, so row locking and state revalidation are the current concurrency
 controls. Date-based venue/space availability and booking conflict management
 remain Future Enhancements.
+
+## Phase 2.4 consumer Event content services
+
+Implemented/source-inspected; automated execution and runtime acceptance remain
+unverified. Event detail adds explicit `media`, `speakers`, `sponsors`,
+`agenda`, `venue_details`, `series`, `online` and nullable HTTPS `canonical_url`
+sections. Empty lists are
+empty and unavailable singular sections are null. CRM fields, internal IDs,
+storage references, online credentials and raw URLs are excluded.
+
+Read-only related routes are `/api/v1/community/event-series/{series_public_id}/`,
+`/api/v1/community/speakers/{speaker_public_id}/` and
+`/api/v1/community/sponsors/{sponsor_public_id}/`. Event/Series/Speaker/Sponsor
+UUIDs are reused;
+Speaker/Sponsor consumer lookup routes use persisted public UUIDs; existing CRM
+management routes retain their numeric primary-key URLs.
+and response bodies omit those internal identifiers. Related content is
+independently audience-authorized. Online information fails closed. Media is
+metadata-only. The internal promotional projection is not routable and
+anonymous promotional access remains disabled pending Phase 2.5.
+
+## Phase 3B schema and capability foundation
+
+**Implemented schema foundation; registration, ticket issuance and runtime
+authorization remain unverified and inactive.** Migration
+`events.0021_registration_ticket_foundation` adds the one-to-one
+`EventRegistrationConfig` for each concrete Event occurrence, additive nullable
+registration lifecycle/method fields on `EventParticipation`, and immutable
+history rows in `Ticket`. Existing `REGISTERED`, `ATTENDED`, `CANCELLED` and
+`ticket_quantity` semantics are unchanged; no historical conversion or ticket
+generation is performed.
+
+`Ticket` enforces at most one current row per participation, including a
+currently suspended ticket. Credential digest, ciphertext, nonce and key
+version columns are reserved but remain empty until the approved Phase 3D
+cryptography implementation. Validity is planned to remain dynamically
+derived and uses no TicketSuspension table.
+
+`notifications.0007_event_resource_jobs` adds participation/ticket resource
+foreign keys, a resource version and unique deduplication key, while retaining
+the existing exactly-one-resource integrity constraint. Event notification
+workers are not activated by this phase; the existing worker fails closed and
+cancels any reserved Event job rather than routing it through a legacy template.
+
+## Phase 3C backend lifecycle services
+
+**Implemented service boundary; native activation remains disabled.**
+`events.registration_services` is the authoritative boundary for registration,
+rejoin, cancellation, reconfirmation, expiry, staff Contact reconfirmation,
+controlled lifecycle overrides, and registration configuration changes. No HTTP
+routes are activated in Phase 3C and no Contact creation is performed by these
+services; a failed registration cannot roll back an independently successful
+Contact creation.
+
+The legacy `status` field retains `REGISTERED`, `ATTENDED`, and `CANCELLED`
+semantics. Native lifecycle is represented separately as `CONFIRMED`,
+`PENDING_RECONFIRMATION`, `EXPIRED`, or `CANCELLED`. Confirmed and pending
+reconfirmation registrations occupy derived capacity only while a pending
+reconfirmation deadline is effective. Cancellation and expiry release capacity;
+they do not delete historical participation or alter `ticket_quantity`.
+
+Reconfirmation uses separate participation and reconfirmation versions.
+Significant configuration changes create a new pending version with a fixed
+48-hour deadline capped at Event start. Stale versions are rejected and expiry
+is enforced at command time, independently of scheduled processing.
+
+Registration and cancellation serialize through the PostgreSQL Event row lock
+after authenticated identity state is revalidated. Derived counts avoid
+maintained counters. Ticket validity is evaluated dynamically from Event,
+Participation, Person, and User state; account deactivation or Person archival
+suspends effective validity without releasing capacity. Ticket history is not
+deleted, and permanently invalidated credentials are never reactivated.
+
+Administrative participation lifecycle overrides write append-only
+`EVENT_REGISTRATION_OVERRIDE` metadata for new operations. The audit row's
+top-level actor, timestamp and `EventParticipation` entity identify the
+decision; metadata records the Event, operation type, justification, previous
+and resulting lifecycle/status values, the overridden restriction, the
+effective cancellation deadline, capacity reservations released, and the
+affected ticket public identifier when applicable. Configuration restriction
+overrides similarly record the Event, overridden restriction names, previous
+and resulting safe configuration values, effective cancellation deadline and
+justification. These fields are not backfilled onto older audit rows, which
+retain their historical shape.
+
+Secure ticket issuance is an injected Phase 3D boundary. Phase 3C fails closed
+when that issuer is unavailable or returns incomplete credential material, so
+native registration cannot commit without an atomically issued secure ticket.
+No QR encryption, retrieval, replacement, notification delivery, or historical
+conversion is activated here.
+
+## Phase 3D secure credentials and notifications
+
+**Implemented with production activation disabled.** `events.credentials` uses
+32-byte random credentials, AES-GCM, a 12-byte random nonce, SHA-256 digest
+lookup, versioned keys and authenticated context binding to the Ticket public
+identity. Active and previous keys are configuration-only; issuance uses the
+active key and decryption accepts active or configured previous versions. Missing,
+malformed, unknown or unauthenticated key material fails closed. Raw credentials
+are decrypted only through an authorized service call and are not model fields,
+serializer fields, audit metadata, logs or exports.
+
+Registration, rejoin and replacement create complete encrypted Ticket rows in
+the same transaction as the participation mutation. Replacement locks the Event,
+Participation and current Ticket, permanently supersedes the old row, and
+preserves participation and capacity. No public ticket-sharing or QR-scanning
+endpoint exists. QR rendering accepts only an injected renderer and an opaque
+payload. The pinned `qrcode==8.2` dependency uses the existing Pillow
+dependency and produces PNG bytes in memory; no QR image is persisted.
+
+Event notification jobs are durable database rows created in the business
+transaction. The worker prepares and validates recipient, participation version,
+current ticket and effective validity under database locks, commits, then calls
+Brevo without locks. Delivery is disabled by default; obsolete, invalid or
+unsupported jobs are cancelled without reversing the business mutation. Rate
+limiting is enforced before resend enqueueing. Provider uncertainty retains the
+existing delivery-uncertain state and is never automatically retried.
+
+The approved repository-owned Event email foundation is documented in
+[`docs/EVENT_EMAIL_TEMPLATES.md`](EVENT_EMAIL_TEMPLATES.md). Django-owned
+templates and their inactive notification-kind mapping now exist under
+`notifications/templates/notifications/events/`; Event preparation now selects
+the direct HTML path while the existing master delivery safeguard remains
+enabled only by explicit operational configuration. Existing Brevo-hosted
+Event template settings remain preserved for compatibility. The foundation
+does not process or rewrite historical jobs, and it does not change non-Event
+Brevo integrations.
+
+The Step 27A.3 context builder now constructs an explicit, presentation-safe
+allowlist and injection-safe subject in memory. It formats Event times in the
+configured IANA timezone, preserves only explicitly supplied authoritative
+historical details and participant-facing cancellation reasons, and reuses
+ticket effective-validity evaluation without generating QR bytes. Online access
+and action URLs remain fail-closed and require explicit authorization inputs;
+Community access is not inferred from User or Membership existence. This is
+context construction only: active worker delivery, Brevo integration and
+historical job processing remain unchanged and disabled.
+
+The Step 27A.4 delivery amendment is additive: the existing Brevo template-ID
+provider method and Event configuration remain authoritative for current jobs.
+An explicit direct-HTML provider/service method now supports future Django
+rendering without requiring a template ID, while reusing sender, reply-to,
+attachment and provider-error infrastructure. No existing caller is switched,
+no automatic fallback exists. Event preparation explicitly selects the
+Django-rendered path when `EVENTS_NOTIFICATION_DELIVERY_ENABLED` permits
+processing. That existing setting remains the sole master safeguard and
+defaults to false; no separate HTML-selection setting is used. Operational
+Event direct-HTML activation remains deferred by that safeguard. A final
+Event-specific revalidation now runs after preparation and before the provider
+call, including the master safeguard, participation version, normalized equality
+between the prepared recipient and the current authoritative recipient, and
+ticket validity checks. Notification-specific lifecycle checks additionally
+require pending, unexpired reconfirmation for change/reconfirmation/reinstatement
+notifications, a cancelled registration for registration-cancellation
+notifications, and a cancelled Event for Event-cancellation notifications.
+The recipient is never silently substituted into an already-prepared message.
+This narrows the database-to-provider race window but cannot provide
+exactly-once external delivery; an interruption after provider acceptance can
+still leave the durable job outcome uncertain.
+
+When the master safeguard is false, the worker does not call Brevo through
+either delivery method. A job is only transitioned to `CANCELLED` if a worker
+actually claims and evaluates it; disabling delivery does not itself rewrite,
+process or change the 31 existing pending historical Event jobs.
+
+For controlled development acceptance, the transactional email command supports
+an explicit exact-job invocation:
+
+```text
+python manage.py process_transactional_email_jobs --job-id JOB_ID
+```
+
+The targeted path accepts only an Event-owned, pending, available job and
+claims only that primary key. Missing, locked, non-Event, unavailable or
+already-processed jobs are refused without queue fallback. It cannot be
+combined with `--watch`, `--limit`, `--poll-seconds` or `--batch-size`; the
+general queue and combined background worker retain their existing behavior.
+The master safeguard remains required and is not enabled by the command.
+
+Before any controlled submission, stop and verify all background workers, take
+a read-only snapshot of the 31 historical pending Event job identities, verify
+the target belongs to the approved synthetic Event and participant, and confirm
+the authoritative recipient through the existing participation association.
+The target command does not print recipient addresses, rendered HTML, QR
+credentials or provider responses. A process-scoped override of the existing
+master setting may be used only for the one authorized invocation; the normal
+development configuration remains false.
+
+Targeted processing reuses the existing claim, lifecycle eligibility,
+rendering, QR, provider-acceptance and uncertainty pipeline. Provider calls
+remain outside database transactions, so the acknowledged race between final
+validation and external submission remains.
+
+### Read-only notification history projection
+
+The capability-gated participation responses now include additive
+`notification_history` rows sourced from `TransactionalEmailJob.participation`.
+Each row exposes only `notification_id`, `notification_kind`, the persisted
+`status`, `resource_version`, an optional authorized public `ticket_reference`,
+creation/completion timestamps, provider-acceptance timestamp (`sent_at`),
+retry counters and `available_at` for pending work, plus an allowlisted
+`failure_category`. Recipient addresses, payloads, template parameters,
+provider responses, provider identifiers, credentials and raw error messages
+are excluded. Historical jobs remain associated with their original
+participation and optional ticket; they are not replaced by the current ticket
+or registration version.
+
+The existing `EVENTS_PARTICIPATION_READ` authorization continues to guard the
+projection. `SENT` is represented in the CRM as **Provider accepted**, never
+Delivered or Read: Brevo acceptance does not establish inbox delivery or
+participant reading. The projection is read-only and does not add resend,
+retry, cancellation or administration operations.
+
+The response also includes additive `notification_history_total` and
+`notification_history_truncated` fields. The total is the authoritative count
+of associated notification jobs before the bounded projection is applied;
+`notification_history_truncated` is `true` when older rows were omitted from
+the response. Both fields are nullable for compatibility with older response
+construction paths and clients must tolerate their absence or `null` value.
+
+## Phase 3E staff CRM integration
+
+Staff CRM participation endpoints are capability-gated and call the shared
+registration services. Event participant responses distinguish `total_going`
+from `occupied_capacity` and `remaining_capacity`; attendee projections are
+paginated and expose only Person contact fields permitted to the Events staff
+workflow. Ticket projections contain only an opaque public reference, current
+state, effective-validity result and privacy-safe timestamps. Credential
+digests, ciphertext, nonces, key versions and raw QR credentials are never
+returned by these endpoints.
+
+The staff routes are additive: Event registration configuration is available
+under `/api/v1/events/<event-id>/registration/`, Event-centric participants
+under `/api/v1/events/<event-id>/participants/`, participation commands under
+`/api/v1/participations/<participation-id>/<action>/`, and Person-centric
+history under `/api/v1/people/<person-id>/event-participations/`. Mutations
+remain disabled in production through the existing native-registration and
+notification feature flags. CRM viewers receive read-only projections; ticket
+replacement and lifecycle overrides require their dedicated capabilities and
+justification through the authoritative service layer.
+Registration restriction overrides use a separate POST action and are limited
+to opening, closing, cancellation deadline and pause. They require
+`EVENTS_PARTICIPATION_OVERRIDE`, explicit confirmation and bounded
+justification; eligibility, capacity, event cancellation/start, identity,
+duplicate-registration and permanently invalidated-credential decisions cannot
+be overridden. Eligibility remains independent from Event visibility, and
+policy changes preserve existing confirmed participation.
+
+Nullable registration-window values are evaluated dynamically rather than
+backfilled. A null opening is closed until a scheduled Event is published;
+once published, it opens when the remaining eligibility, pause and capacity
+rules allow it. A null closing time and cancellation deadline both resolve to
+the Event start, which remains a hard cutoff even when an explicit override
+contains a later datetime. An explicit opening window may still support an
+authorized staff registration on an unpublished scheduled Event. Registration
+configuration updates affect subsequent registration decisions only; they do
+not independently request participant reconfirmation or alter existing
+participation, ticket, reservation, or registration-timestamp state.
+
+## Notification hardening notes
+
+Event notification lifecycle enqueueing is idempotent for the same
+participation, lifecycle kind, resource version and ticket. Ticket resend is
+the exception: each explicitly authorized resend attempt receives a distinct
+attempt identity, while the existing cooldown and no-automatic-retry rules
+remain in force. Legacy or unsupported kinds are cancelled safely rather than
+rendered through the current Event templates.
+
+Cancellation covers confirmed registrations and eligible pending
+reconfirmations. Rescheduling invokes the existing significant-change
+reconfirmation workflow. The worker treats `EVENTS_NOTIFICATION_DELIVERY_ENABLED`
+as a permanent Event-delivery kill switch: disabled workers leave Event jobs
+pending and continue processing non-Event queues; targeted Event processing
+refuses without changing the job. A provider request already submitted cannot
+be withdrawn, so the setting narrows but cannot eliminate that external race.
+
+Before provider submission, Event eligibility and the normalized prepared
+recipient are compared with current authoritative state. A mismatch makes the
+prepared notification obsolete; the newer address is never silently substituted
+into that job. The final check still has the unavoidable validation-to-provider
+submission race window.
+
+`processing_started_at` records the timestamp of the latest worker claim for
+the job. It is an operational history marker, not the stale-lease authority;
+`locked_at` remains the lease timestamp used by stale-processing recovery. The
+field is retained when a job completes, is cancelled, or becomes uncertain so
+operators can distinguish the most recent processing claim without introducing
+another database field.

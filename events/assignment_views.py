@@ -4,6 +4,7 @@ from django.http import Http404
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, extend_schema_view
 
 from events.assignment_serializers import (
     EventSeriesSpeakerAssignmentSerializer, EventSpeakerAssignmentSerializer,
@@ -85,6 +86,10 @@ class _AssignmentParentView(SpeakerBaseView):
         return self._create(request, parent_id)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_speakers_list"),
+    post=extend_schema(operation_id="event_speakers_create"),
+)
 class EventSpeakerAssignmentListView(_AssignmentParentView):
     parent_model = Event
     assignment_model = EventSpeaker
@@ -93,6 +98,10 @@ class EventSpeakerAssignmentListView(_AssignmentParentView):
     parent_field = "event"
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_series_speakers_list"),
+    post=extend_schema(operation_id="event_series_speakers_create"),
+)
 class EventSeriesSpeakerAssignmentListView(_AssignmentParentView):
     parent_model = EventSeries
     assignment_model = EventSeriesSpeaker
@@ -165,6 +174,11 @@ class _AssignmentReinstateView(_AssignmentParentView):
         return Response(self.output_serializer(assignment, context={"request": request}).data)
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_speakers_retrieve"),
+    patch=extend_schema(operation_id="event_speakers_update"),
+    delete=extend_schema(operation_id="event_speakers_delete"),
+)
 class EventSpeakerAssignmentDetailView(_AssignmentDetailView):
     parent_model = Event
     assignment_model = EventSpeaker
@@ -173,6 +187,11 @@ class EventSpeakerAssignmentDetailView(_AssignmentDetailView):
     parent_field = "event"
 
 
+@extend_schema_view(
+    get=extend_schema(operation_id="event_series_speakers_retrieve"),
+    patch=extend_schema(operation_id="event_series_speakers_update"),
+    delete=extend_schema(operation_id="event_series_speakers_delete"),
+)
 class EventSeriesSpeakerAssignmentDetailView(_AssignmentDetailView):
     parent_model = EventSeries
     assignment_model = EventSeriesSpeaker

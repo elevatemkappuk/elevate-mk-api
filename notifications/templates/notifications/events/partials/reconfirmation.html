@@ -1,0 +1,15 @@
+{% if reconfirmation.deadline or reconfirmation.reserved_place or reconfirmation.ticket_suspended %}
+  <section aria-labelledby="reconfirmation-heading" style="margin:22px 0;padding:18px;background:#fff8e8;border:1px solid #ead7a5;border-left:4px solid #b7791f;">
+    <h2 id="reconfirmation-heading" style="margin:0 0 10px;font-size:18px;color:#17324d;">Reconfirmation details</h2>
+    {% if reconfirmation.deadline %}<p style="margin:6px 0;"><strong>Deadline:</strong> Please reconfirm by {{ reconfirmation.deadline|escape }}.</p>{% endif %}
+    {% if reconfirmation.reserved_place %}<p style="margin:6px 0;">Your reserved place remains held while reconfirmation is pending.</p>{% endif %}
+    {% if reconfirmation.ticket_suspended %}<p style="margin:6px 0;">Your existing ticket is suspended until your registration is reconfirmed.</p>{% endif %}
+    {% if reconfirmation.expires_if_not_confirmed %}<p style="margin:6px 0;">If you do not reconfirm by the deadline, your place will expire and your registration will no longer be held.</p>{% endif %}
+  </section>
+{% endif %}
+{% if changes %}
+  <section aria-labelledby="changes-heading" style="margin:22px 0;">
+    <h2 id="changes-heading" style="margin:0 0 10px;font-size:18px;color:#17324d;">Event updates</h2>
+    {% for change in changes %}<p style="margin:6px 0;"><strong>{{ change.label|escape }}:</strong> {{ change.old_value|escape }} → {{ change.new_value|escape }}</p>{% endfor %}
+  </section>
+{% endif %}

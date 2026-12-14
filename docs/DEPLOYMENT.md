@@ -59,7 +59,7 @@ Railway should run the Django migrations before starting the web process. The
 versioned Railway configuration sets this Start Command:
 
 ```text
-python manage.py collectstatic --noinput && python manage.py migrate && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+python manage.py collectstatic --noinput && python manage.py migrate && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --capture-output --error-logfile - --access-logfile -
 ```
 
 The service root must be the `elevate-mk-api` directory, where `manage.py`,
@@ -331,6 +331,8 @@ follows:
 | `COMMUNITY_ACCOUNT_EMAIL_CHANGE_THROTTLE_RATE` | Authenticated email-change request throttle | `5/hour` |
 | `COMMUNITY_ACCOUNT_EMAIL_CHANGE_VERIFY_THROTTLE_RATE` | Anonymous-capable email-change verification throttle | `10/hour` |
 | `BREVO_EMAIL_CHANGE_SECURITY_TEMPLATE_ID` | Shared approved old-email security notification template | `30` effective default; approved template override only |
+| `EVENTS_NOTIFICATION_DELIVERY_ENABLED` | `False`; enable only through an explicitly approved Event delivery change | `False`; keep disabled until Event acceptance and release gates are complete |
+| `EVENTS_TICKET_CONFIRMATION_TEMPLATE_ID`, `EVENTS_TICKET_CANCELLATION_TEMPLATE_ID`, `EVENTS_TICKET_RECONFIRMATION_TEMPLATE_ID`, `EVENTS_TICKET_REPLACEMENT_TEMPLATE_ID` | Preserved legacy Brevo Event template IDs for historical compatibility | Preserved staging legacy Event template IDs; direct Django HTML rendering does not remove these settings |
 | `TRANSACTIONAL_EMAIL_WORKER_POLL_SECONDS` | `3` | `3` |
 | `TRANSACTIONAL_EMAIL_WORKER_BATCH_SIZE` | `20` | `20` |
 | `TRANSACTIONAL_EMAIL_JOB_LEASE_SECONDS` | `900` | `900` |
@@ -388,6 +390,13 @@ variables alongside the existing CRM origin.
 migration included in the deployed code. The command still proceeds to start
 Gunicorn.
 
+Before a deployment that uses the latest notification worker code, apply
+`notifications.0010_processing_started_at` after its dependency
+`notifications.0009_allow_event_ticket_resource_pair` and before starting web
+or worker processes. The migration is additive and nullable, so existing
+notification rows remain valid. Do not enable Event delivery until the
+migration has been applied and the Event acceptance/release gates are complete.
+
 Running migrations as part of the web process is suitable while the service
 has a single replica. If the service is later scaled to multiple replicas,
 consider moving migrations to a dedicated pre-deploy migration step so only
@@ -407,6 +416,13 @@ processors, retry semantics, and lifecycle independent:
 
 - `TransactionalEmailJob` for Community activation and verified email-change email;
 - `ExternalPersonSyncJob` for Brevo marketing synchronization.
+
+Event-owned `TransactionalEmailJob` rows remain in the same durable queue but
+are excluded from ordinary and combined worker claims while
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED=False`. This preserves pending Event
+jobs while allowing non-Event transactional and marketing work to continue.
+Targeted Event processing is an explicit `--job-id` operation and is not a
+worker fallback.
 
 The existing domain-specific commands remain available for diagnostics and
 manual recovery:
@@ -431,3 +447,30 @@ processed.
 The repository does not provision or modify Railway services automatically;
 the production Railway worker service must be configured to use the combined
 command above.
+
+### Railway shared-variable guidance
+
+For Railway environments, keep genuinely common, non-service-specific
+configuration at environment scope using Railway shared variables. The API and
+combined worker should reference the same shared values for database
+connection references, Django environment/identity settings, common Brevo
+sender and provider settings, and worker-safe queue tuning where both
+processes consume the setting. Keep API-only storage, browser security,
+Event-domain and web-serving settings on the API, and keep worker-only
+marketing synchronization settings on the worker unless application code
+requires them elsewhere. In particular, `BREVO_MARKETING_CAMPAIGNS_URL` is
+used by the API Campaign Detail response and is not worker-only; retain any
+existing worker copy until its effective value has been compared safely, then
+remove only a verified redundant copy.
+
+Use Railway service references for PostgreSQL values rather than copying
+credentials. Do not recreate sealed variables or rotate credentials as part of
+consolidation. Verify effective rendered configuration after each migration
+before removing a service-scoped duplicate.
+
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED` must remain `False` until the staging
+Event queue has been inspected and historical Event jobs have been cancelled
+or otherwise suppressed using a history-preserving mechanism. Only then may it
+be enabled for both the API and combined worker in an explicitly approved
+staging change. Enabling it causes the combined worker to claim eligible Event
+jobs; it is not a historical-job cleanup mechanism.

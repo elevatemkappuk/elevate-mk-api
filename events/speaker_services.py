@@ -132,6 +132,35 @@ def _require_privacy_capability(*, speaker, actor, request, operation):
     raise PermissionDenied("You do not have the required Speaker privacy capability.")
 
 
+@transaction.atomic
+def set_speaker_consumer_visibility(*, speaker, actor, enabled, expected_revision, request=None):
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_CONSUMER_CONTENT_MANAGE, request=request):
+        _audit_denial(speaker=speaker, actor=actor, operation="SPEAKER_CONSUMER_VISIBILITY", request=request)
+        raise PermissionDenied("You do not have the required consumer content capability.")
+    locked = Speaker.objects.select_for_update().get(pk=speaker.pk)
+    _require_revision(locked, expected_revision)
+    if locked.is_archived and enabled:
+        raise ValidationError({"consumer_visibility_enabled": "Archived Speakers cannot be approved for consumer visibility."})
+    if locked.privacy_restricted and enabled:
+        raise ValidationError({"consumer_visibility_enabled": "Privacy-restricted Speakers cannot be approved for consumer visibility."})
+    if locked.consumer_visibility_enabled == enabled:
+        return locked
+    locked.consumer_visibility_enabled = enabled
+    locked.revision += 1
+    locked.updated_by = actor
+    locked.save(update_fields=["consumer_visibility_enabled", "revision", "updated_by", "updated_at"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="Speaker",
+        entity_id=locked.pk,
+        changes={"consumer_visibility_enabled": {"from": not enabled, "to": enabled}},
+        metadata={"operation": "speaker_consumer_visibility_changed", "outcome": "SUCCEEDED"},
+        request_id=getattr(request, "request_id", None),
+    )
+    return locked
+
+
 def _normalize_justification(justification):
     normalized = str(justification or "").strip()
     if not normalized:

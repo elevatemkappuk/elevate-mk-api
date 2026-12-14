@@ -6,6 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 from notifications.jobs import (
     _validated_batch_size,
     _validated_poll_seconds,
+    process_targeted_transactional_email_job,
     process_transactional_email_jobs,
     run_transactional_email_worker,
 )
@@ -15,15 +16,26 @@ class Command(BaseCommand):
     help = "Process pending Community transactional email jobs."
 
     def add_arguments(self, parser):
-        parser.add_argument("--limit", type=int, default=10)
+        parser.add_argument("--limit", type=int, default=None)
+        parser.add_argument("--job-id", type=int, default=None)
         parser.add_argument("--watch", action="store_true")
         parser.add_argument("--poll-seconds", type=float, default=None)
         parser.add_argument("--batch-size", type=int, default=None)
 
     def handle(self, *args, **options):
+        if options["job_id"] is not None:
+            if options["watch"] or options["limit"] is not None or options["poll_seconds"] is not None or options["batch_size"] is not None:
+                raise CommandError("--job-id cannot be combined with --watch, --limit, --poll-seconds or --batch-size.")
+            result = process_targeted_transactional_email_job(job_id=options["job_id"])
+            claimed = result.status != "REFUSED"
+            self.stdout.write(
+                f"Requested job ID: {options['job_id']}; Claimed: {'yes' if claimed else 'no'}; "
+                f"Status: {result.status}; Error: {result.error_code or ''}"
+            )
+            return
         if options["watch"]:
             return self._handle_watch(options)
-        limit = max(1, min(options["limit"], 100))
+        limit = 10 if options["limit"] is None else max(1, min(options["limit"], 100))
         results = process_transactional_email_jobs(limit=limit)
         for result in results:
             self.stdout.write(

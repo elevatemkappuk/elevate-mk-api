@@ -1281,9 +1281,57 @@ class PersonWriteLifecycleApiTests(TestCase):
         self.assertEqual(person.record_type, Person.RecordType.BUSINESS)
         self.assertIsNone(person.archived_at)
         self.assertFalse(Membership.objects.filter(person=person).exists())
+        self.assertFalse(User.objects.filter(person=person).exists())
         event = AuditEvent.objects.get(action=AuditEvent.Action.PERSON_CREATED, entity_id=str(person.id))
         self.assertEqual(event.actor_user, self.admin_user)
         self.assertEqual(event.metadata, {"person_id": str(person.id)})
+
+    def test_contact_create_requires_a_valid_email_without_creating_a_person(self):
+        self.authenticate(self.admin_user)
+
+        for value in (None, "", "   ", "not-an-email"):
+            with self.subTest(primary_email=value):
+                response = self.client.post(
+                    self.create_url,
+                    self.person_payload(first_name="Invalid", last_name="Contact", primary_email=value),
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("primary_email", response.data)
+
+        self.assertFalse(Person.objects.filter(first_name="Invalid", last_name="Contact").exists())
+
+    def test_contact_create_requires_non_blank_first_and_last_names(self):
+        self.authenticate(self.admin_user)
+
+        for field in ("first_name", "last_name"):
+            with self.subTest(field=field):
+                response = self.client.post(
+                    self.create_url,
+                    self.person_payload(**{field: "   "}),
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data)
+
+        self.assertFalse(Person.objects.filter(primary_email="amina@example.com").exists())
+
+    def test_legacy_contact_without_email_remains_unchanged_while_new_contact_requires_email(self):
+        legacy = Person.objects.create(first_name="Legacy", last_name="Contact", primary_email="")
+        self.authenticate(self.admin_user)
+
+        response = self.client.post(
+            self.create_url,
+            self.person_payload(first_name="New", last_name="Contact", primary_email="new@example.com"),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.primary_email, "")
+        self.assertFalse(Membership.objects.filter(person=legacy).exists())
 
     def test_valid_local_mobile_is_preserved_on_create_and_blank_mobile_remains_valid(self):
         self.authenticate(self.admin_user)

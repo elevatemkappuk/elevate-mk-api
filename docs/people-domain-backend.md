@@ -82,6 +82,14 @@ Implemented People routes are mounted under `/api/v1/`:
 - `GET /tags/`, `GET, POST /people/{person_id}/tags/`, and `POST /people/{person_id}/tags/{tag_id}/remove/`.
 - `GET, POST /people/{person_id}/notes/`, `PATCH /people/{person_id}/notes/{note_id}/`, and note archive/restore actions.
 
+Standard CRM Contact creation requires a first name, last name, and valid email
+address. The requirement is enforced by the Contact serializer and does not add
+a database-wide non-null constraint: existing Contacts, historical imports, and
+older Person records without email remain valid. Contact creation creates only a
+BUSINESS Person; it does not create Membership, User, Community access, or
+marketing consent. Member creation continues through its separate endpoint and
+requires its Membership-specific `joined_at` and source fields.
+
 See [API.md](API.md) for endpoint-level request and response schemas.
 
 The directory list adds two read-only projection fields to each result:

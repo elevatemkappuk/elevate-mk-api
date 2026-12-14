@@ -80,6 +80,15 @@ class Event(models.Model):
     online_join_url = models.TextField(blank=True)
     online_access_instructions = models.TextField(blank=True)
     visibility = models.CharField(max_length=24, choices=Visibility.choices, default=Visibility.PUBLIC)
+    public_promotion_enabled = models.BooleanField(default=False)
+    promotional_summary = models.CharField(max_length=500, blank=True)
+    promotional_cover_media = models.ForeignKey(
+        "events.EventMedia",
+        on_delete=models.PROTECT,
+        related_name="promoted_event_covers",
+        null=True,
+        blank=True,
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
     publication_status = models.CharField(max_length=20, choices=PublicationStatus.choices, default=PublicationStatus.UNPUBLISHED)
     first_published_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -109,6 +118,7 @@ class Event(models.Model):
         ]
 
     def clean(self):
+        errors = {}
         if self.end_at is not None and self.start_at is not None and self.end_at <= self.start_at:
             raise ValidationError({"end_at": "The end date and time must be later than the start date and time."})
         try:
@@ -127,6 +137,21 @@ class Event(models.Model):
             raise ValidationError({"location_source": "Reusable venue locations require a venue."})
         if self.location_source == LocationSource.ONE_OFF_STRUCTURED and not self.location_details:
             raise ValidationError({"location_details": "Structured locations require location details."})
+        if self.public_promotion_enabled:
+            if self.visibility != self.Visibility.MEMBERS_ONLY:
+                errors["public_promotion_enabled"] = "Promotion is only available for members-only Events."
+            if not self.promotional_summary.strip():
+                errors["promotional_summary"] = "A promotional summary is required when promotion is enabled."
+            if not self.promotional_cover_media_id:
+                errors["promotional_cover_media"] = "An approved promotional cover is required when promotion is enabled."
+        if self.promotional_cover_media_id:
+            cover = self.promotional_cover_media
+            if cover.event_id != self.pk:
+                errors["promotional_cover_media"] = "The promotional cover must belong to this Event."
+            elif not cover.is_active or cover.purpose != EventMedia.Purpose.COVER or cover.media_kind != EventMedia.Kind.IMAGE:
+                errors["promotional_cover_media"] = "The promotional cover must be an active Event cover image."
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return self.name
@@ -189,10 +214,28 @@ class EventParticipation(models.Model):
         ATTENDED = "ATTENDED", "Attended"
         CANCELLED = "CANCELLED", "Cancelled"
 
+    class RegistrationLifecycle(models.TextChoices):
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        PENDING_RECONFIRMATION = "PENDING_RECONFIRMATION", "Pending reconfirmation"
+        EXPIRED = "EXPIRED", "Expired"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    class RegistrationMethod(models.TextChoices):
+        NATIVE = "NATIVE", "Native"
+        EXTERNAL = "EXTERNAL", "External"
+        STAFF = "STAFF", "Staff"
+
     event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="participations")
     person = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="event_participations")
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.REGISTERED)
     ticket_quantity = models.PositiveIntegerField(null=True, blank=True)
+    registration_lifecycle = models.CharField(max_length=32, choices=RegistrationLifecycle.choices, null=True, blank=True)
+    registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, null=True, blank=True)
+    registration_lifecycle_changed_at = models.DateTimeField(null=True, blank=True)
+    registration_version = models.PositiveBigIntegerField(default=1, editable=False)
+    reconfirmation_version = models.PositiveBigIntegerField(default=0, editable=False)
+    reconfirmation_deadline = models.DateTimeField(null=True, blank=True)
+    registration_expires_at = models.DateTimeField(null=True, blank=True)
     registered_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -206,10 +249,89 @@ class EventParticipation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["event", "person"], name="event_participation_event_person_unique"),
             models.CheckConstraint(condition=Q(ticket_quantity__isnull=True) | Q(ticket_quantity__gt=0), name="event_part_ticket_positive"),
+            models.CheckConstraint(condition=Q(registration_version__gte=1), name="event_part_registration_version_positive"),
+            models.CheckConstraint(condition=Q(reconfirmation_version__gte=0), name="event_part_reconfirmation_version_nonnegative"),
         ]
 
     def __str__(self):
         return f"{self.person} at {self.event}"
+
+
+class EventRegistrationConfig(models.Model):
+    """Registration policy for one concrete Event occurrence.
+
+    This model is the configuration boundary for the Phase 3C/3D service
+    layer. Native activation remains disabled by deployment configuration.
+    """
+
+    class RegistrationMethod(models.TextChoices):
+        NATIVE = "NATIVE", "Native"
+        EXTERNAL = "EXTERNAL", "External"
+        NONE = "NONE", "None"
+
+    event = models.OneToOneField(Event, on_delete=models.PROTECT, related_name="registration_config")
+    registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, default=RegistrationMethod.NONE)
+    eligibility_policy = models.JSONField(default=dict, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    registration_open_at = models.DateTimeField(null=True, blank=True)
+    registration_close_at = models.DateTimeField(null=True, blank=True)
+    cancellation_deadline = models.DateTimeField(null=True, blank=True)
+    is_paused = models.BooleanField(default=False)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    first_registration_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(capacity__isnull=True) | Q(capacity__gt=0), name="event_registration_config_capacity_positive"),
+            models.CheckConstraint(condition=Q(registration_close_at__isnull=True) | Q(registration_open_at__isnull=True) | Q(registration_close_at__gte=models.F("registration_open_at")), name="event_registration_config_window_ordered"),
+            models.CheckConstraint(condition=Q(revision__gte=1), name="event_registration_config_revision_positive"),
+        ]
+        indexes = [
+            models.Index(fields=["registration_method", "is_paused"], name="event_reg_config_method_idx"),
+            models.Index(fields=["registration_close_at"], name="event_reg_config_close_idx"),
+        ]
+
+
+class Ticket(models.Model):
+    """Immutable ticket history row with one current row per participation.
+
+    Credential material is encrypted by the Phase 3D service. Validity is
+    derived from authoritative identity, event, participation and ticket state;
+    no TicketSuspension table is used.
+    """
+
+    class Status(models.TextChoices):
+        ISSUED = "ISSUED", "Issued"
+        REPLACED = "REPLACED", "Replaced"
+        REVOKED = "REVOKED", "Revoked"
+
+    participation = models.ForeignKey(EventParticipation, on_delete=models.PROTECT, related_name="tickets")
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ISSUED)
+    is_current = models.BooleanField(default=True)
+    credential_digest = models.CharField(max_length=64, null=True, blank=True, editable=False)
+    credential_ciphertext = models.BinaryField(null=True, blank=True, editable=False)
+    credential_nonce = models.BinaryField(max_length=12, null=True, blank=True, editable=False)
+    credential_key_version = models.CharField(max_length=64, null=True, blank=True, editable=False)
+    replaced_at = models.DateTimeField(null=True, blank=True, editable=False)
+    revoked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["participation_id", "-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["participation"], condition=Q(is_current=True), name="ticket_one_current_per_participation"),
+            models.UniqueConstraint(fields=["credential_digest"], condition=Q(credential_digest__isnull=False), name="ticket_credential_digest_unique"),
+            models.CheckConstraint(condition=Q(credential_digest__isnull=True, credential_ciphertext__isnull=True, credential_nonce__isnull=True, credential_key_version__isnull=True) | Q(credential_digest__isnull=False, credential_ciphertext__isnull=False, credential_nonce__isnull=False, credential_key_version__isnull=False), name="ticket_credential_material_complete"),
+            models.CheckConstraint(condition=Q(is_current=True, status="ISSUED") | Q(is_current=False), name="ticket_current_issued_shape"),
+        ]
+        indexes = [
+            models.Index(fields=["participation", "is_current"], name="ticket_part_current_idx"),
+            models.Index(fields=["status", "created_at"], name="ticket_status_created_idx"),
+        ]
 
 
 class ExternalEventReference(models.Model):
@@ -976,6 +1098,7 @@ class EventPublicationSchedule(models.Model):
 
 
 class Speaker(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     first_name = models.CharField(max_length=150)
     last_name = models.CharField(max_length=150)
     professional_headline = models.CharField(max_length=255, blank=True)
@@ -999,6 +1122,7 @@ class Speaker(models.Model):
     website_url = models.URLField(max_length=500, blank=True, validators=[URLValidator(schemes=["http", "https"])])
     is_archived = models.BooleanField(default=False)
     privacy_restricted = models.BooleanField(default=False)
+    consumer_visibility_enabled = models.BooleanField(default=False)
     revision = models.PositiveBigIntegerField(default=1, editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -13,6 +13,7 @@ db.sqlite3
 media/
 staticfiles/
 logs/
+.local/event-email-previews/
 
 # Environment variables
 .env

@@ -1,9 +1,12 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.utils import timezone
+from audit.models import AuditEvent
+from audit.services import build_http_provenance, reset_audit_provenance, set_audit_provenance
 
 from events.agenda_services import (
     create_agenda_item,
@@ -15,8 +18,9 @@ from events.agenda_services import (
     update_agenda_item,
 )
 from events.assignment_services import remove_event_speaker
-from events.models import Event, EventAgenda, EventAgendaItem, EventSpeaker, Speaker
+from events.models import Event, EventAgenda, EventAgendaItem, EventParticipation, EventSpeaker, Speaker
 from events.services import reschedule_event, transition_event, update_event
+from people.models import Person
 
 
 class EventAgendaServiceTests(TestCase):
@@ -146,6 +150,40 @@ class EventAgendaServiceTests(TestCase):
 
         item.refresh_from_db()
         self.assertEqual(item.start_at, new_start + timedelta(hours=1))
+
+    def test_reschedule_propagates_http_audit_request_context(self):
+        person = Person.objects.create(first_name="Reschedule", last_name="Recipient", primary_email="reschedule@example.com")
+        EventParticipation.objects.create(
+            event=self.event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        self.event.status = Event.Status.POSTPONED
+        self.event.save(update_fields=["status", "updated_at"])
+        request = SimpleNamespace(headers={"X-Request-ID": "reschedule-request-123"}, META={})
+        provenance = build_http_provenance(request)
+        token = set_audit_provenance(provenance)
+
+        try:
+            reschedule_event(
+                event=self.event,
+                actor=None,
+                start_at=self.start + timedelta(days=1),
+                end_at=self.start + timedelta(days=1, hours=4),
+                timezone_name="UTC",
+                reason="Move the postponed Event",
+                request=request,
+            )
+        finally:
+            reset_audit_provenance(token)
+
+        audit = AuditEvent.objects.filter(
+            action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED,
+        ).order_by("-id").first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.request_id, provenance.request_id)
+        self.assertEqual(audit.provenance_source, AuditEvent.ProvenanceSource.HTTP_REQUEST)
 
     @patch("events.agenda_services.user_has_capability", return_value=True)
     def test_archived_agenda_is_historical_read_only_across_mutation_paths(self, _allowed):

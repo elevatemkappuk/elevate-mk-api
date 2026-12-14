@@ -1,0 +1,6 @@
+{% extends "notifications/events/base.html" %}
+{% block title %}Your replacement Event ticket{% endblock %}
+{% block status %}REPLACEMENT TICKET{% endblock %}
+{% block heading %}Your replacement ticket{% endblock %}
+{% block content %}<p style="margin:0 0 18px;">A replacement ticket has been issued for <strong>{{ event.name|escape }}</strong>. The previous ticket is no longer valid, so please use this replacement ticket.</p>{% include "notifications/events/partials/event_details.html" %}{% include "notifications/events/partials/ticket_summary.html" %}{% endblock %}
+{% block footer %}This is an automated replacement-ticket notification from Elevate MK.{% endblock %}

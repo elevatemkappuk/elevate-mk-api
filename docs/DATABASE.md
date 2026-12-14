@@ -126,6 +126,8 @@ The current Elevate-owned models are:
 - `data_imports.ImportRecord`
 - `events.Event`
 - `events.EventParticipation`
+- `events.EventRegistrationConfig`
+- `events.Ticket`
 - `events.ExternalEventReference`
 - `events.EventCategory`
 - `events.EventTag`
@@ -138,6 +140,30 @@ The current Elevate-owned models are:
 - `community.JoinSubmissionReceipt`
 - `community.CommunityAccountInvitation`
 - `community.CommunityProfile`
+
+## Phase 3B Event registration and ticket foundation
+
+Migration `events.0021_registration_ticket_foundation` is additive and
+backward-compatible. `EventRegistrationConfig` is one-to-one with a concrete
+Event and stores registration method, policy JSON, capacity, timing, pause and
+revision metadata. `EventParticipation` retains its historical status and
+`ticket_quantity` fields and gains nullable lifecycle/method foundation fields;
+existing rows are not converted. `Ticket` is append-only history with a
+database partial unique constraint allowing at most one `is_current` row per
+participation, including dynamically suspended tickets. Credential storage
+columns are reserved for Phase 3D and do not imply that credentials are yet
+generated or retrievable.
+
+Migration `notifications.0007_event_resource_jobs` extends the durable email
+job resource shape to participation and ticket rows, adds resource versioning
+and deduplication, and preserves exactly-one-resource integrity. No worker or
+registration service is activated in Phase 3B. Migration application and
+automated tests remain deferred to final hardening.
+
+The schema does not store suspension reasons in a separate ticket table.
+“Suspended ticket” is a derived validity result from authoritative identity,
+Event, participation and ticket state; `Ticket` remains history plus
+current-row integrity only.
 
 ## Administrator approval persistence
 
@@ -165,8 +191,8 @@ not change existing API endpoint authorization.
 
 ### Capability tables
 
-- `CapabilityDefinition` stores the 29 current source capability identifiers and
-  their descriptions. The ordinary CRM disclosure projection contains 28 codes;
+- `CapabilityDefinition` stores the 40 current source capability identifiers and
+  their descriptions. The ordinary CRM disclosure projection contains 39 codes;
   `PERSON_RESTRICTED_ACCESS` is intentionally excluded as an exceptional backend gate.
   The original six-capability capability-foundation catalogue remains represented by
   its historical baseline event, while later capability additions are separately audited.
@@ -472,6 +498,24 @@ Status: **Implemented / source-inspected; runtime behavior and automated tests u
 
 The current Events app contains these models:
 
+Phase 2.2 adds the following additive governance fields through
+`events.0019_consumer_content_governance`: `Event.public_promotion_enabled`
+(default `False`), `Event.promotional_summary` (blank, maximum 500
+characters), `Event.promotional_cover_media` (nullable protected relation to an
+EventMedia cover), and `Speaker.consumer_visibility_enabled` (default
+`False`). Existing rows remain private/unapproved. The cover relation is
+validated by the domain service for same-Event ownership, active cover-image
+status and eligible media access mode; it does not create a consumer media
+delivery path. Migration application and rollback have not been performed.
+Rollback must first withdraw governance state and verify no later consumer
+projection depends on these fields before reversing the additive schema change.
+
+Phase 2.3 discovery uses existing Event fields, relationships and query
+indexes; it adds no Next Event designation or database field. Consumer
+discovery filters and a request-time Next Event selector are implemented in
+the current API worktree without a schema change. Migration application and
+runtime/query verification remain unverified.
+
 - `Event`: provider-neutral event content, time and timezone, optional series/category/venue, tags, online joining information, visibility, lifecycle/publication state, and actor/timestamps. It has an optional protected `EventSeries`, `EventCategory`, and `Venue` relation, plus many-to-many `EventTag`.
 - `EventParticipation`: protected many-to-one links to `Event` and `people.Person`; one participation per Person/Event. Status defaults to `REGISTERED`; ticket quantity and registration time are optional.
 - `ExternalEventReference`: external provider identity and optional `data_imports.ImportRecord` provenance, linked to an Event and optionally a participation. Its provider/type/external ID tuple is unique; `EVENT` references must have no participation and `PARTICIPATION` references must have one.
@@ -583,7 +627,11 @@ normal backup/recovery approval gate.
 
 The models also validate IANA timezones, online joining information, finite/rolling series bounds and supported recurrence frequencies/intervals, and media source requirements in model/serializer code. These validation rules are not all database constraints.
 
-The API source exposes CRM-session, capability-controlled Event routes; see [API](API.md) and [Events V1](EVENTS.md). There are no public, Community, or Mobile Events routes in the inspected source. EventParticipation remains separate from Membership lifecycle.
+The API source exposes CRM-session, capability-controlled Event routes and the
+source-inspected anonymous/Community-session/Mobile-JWT consumer list, detail
+and Next Event routes; see [API](API.md) and [Events V1](EVENTS.md). Community
+and Mobile client integration remains absent from the inspected frontend
+sources. EventParticipation remains separate from Membership lifecycle.
 
 ```text
 External source -> ExternalEventReference -> Event
@@ -1948,3 +1996,32 @@ database-enforced one-to-one `PROTECT` ownership relation to `Speaker`, unique
 opaque storage namespace and storage key, image metadata, independent photo
 revision, attribution, and timestamps. Zero or one photo is valid for each
 Speaker. The migration has not been applied; no operational database was accessed.
+
+## Phase 3C lifecycle schema extension
+
+Migration `events.0022_participation_reconfirmation_fields` additively adds
+participation registration and reconfirmation versions, a reconfirmation
+deadline, and an optional registration expiry. Positive/non-negative database
+checks protect the version fields. There is no data migration: historical
+participations remain untouched, and no historical tickets are generated.
+
+Lifecycle services derive occupied capacity under an Event row lock and use the
+existing partial unique constraint to preserve at most one current Ticket per
+participation, including a currently suspended ticket. No TicketSuspension,
+Order, Payment, Checkout, or Attendance table is introduced. Migration
+application and database constraint execution remain deferred.
+
+## Phase 3D credential and notification schema
+
+The additive `notifications.0008_event_notification_kind` migration records the
+versioned Event notification purpose without storing credentials or provider
+payloads. Existing resource, version and deduplication constraints remain in
+force. Ticket ciphertext, nonce, key version and digest remain protected model
+fields; no schema stores plaintext credentials. Migration application and
+database execution remain deferred.
+
+The additive `notifications.0010_processing_started_at` migration adds a
+nullable durable processing-start timestamp. It is populated when a job is
+claimed and is distinct from the transient `locked_at` lease. Existing rows are
+not backfilled; application of the migration remains subject to the normal
+operational migration approval gate.
