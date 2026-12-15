@@ -1,9 +1,9 @@
 import threading
 from datetime import date, timedelta
-from unittest import mock
+from unittest import mock, skipUnless
 
 from django.db import connection
-from django.test import TestCase, TransactionTestCase, skipUnless
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from accounts.models import User
@@ -125,7 +125,14 @@ class GovernedMembershipEndingTests(TestCase):
         self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
 
     def test_unauthorized_direct_service_call_is_rejected(self):
-        outsider = User.objects.create_user(email="outsider@example.com", password="password")
+        outsider = User.objects.create_user(
+            email="outsider@example.com",
+            password="password",
+            person_first_name="Outside",
+            person_last_name="Operator",
+            person_primary_email="outsider@example.com",
+            person_record_type=Person.RecordType.STAFF,
+        )
         with self.assertRaises(MembershipEndingConflict):
             end_membership(person_id=self.person.pk, ended_at=date(2026, 8, 30), actor=outsider)
         self.membership.refresh_from_db()
@@ -139,7 +146,10 @@ class GovernedMembershipEndingTests(TestCase):
 class GovernedMembershipEndingConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 
-    def test_concurrent_membership_ending_has_one_winner_and_one_cancellation(self):
+    @mock.patch("events.registration_services.record_audit_event")
+    @mock.patch("memberships.services.record_audit_event")
+    @mock.patch("staff_access.services.record_audit_event")
+    def test_concurrent_membership_ending_has_one_winner_and_one_cancellation(self, _staff_audit, _membership_audit, _event_audit):
         person = Person.objects.create(first_name="Concurrent", last_name="Ending", primary_email="concurrent-ending@example.com")
         Membership.objects.create(person=person, status=Membership.Status.ACTIVE, joined_at=date(2024, 1, 1), membership_source=Membership.Source.STAFF)
         actor = User.objects.create_user(
@@ -152,6 +162,10 @@ class GovernedMembershipEndingConcurrencyTests(TransactionTestCase):
         role, _ = StaffRole.objects.get_or_create(
             code=StaffRole.CRM_MANAGER,
             defaults={"name": "CRM Manager", "family": StaffRole.CRM_ROLE_FAMILY, "is_active": True},
+        )
+        StaffRole.objects.get_or_create(
+            code=StaffRole.CRM_ADMIN,
+            defaults={"name": "CRM Administrator", "family": StaffRole.CRM_ROLE_FAMILY, "is_active": True},
         )
         StaffRoleAssignment.objects.assign_role(user=actor, role=role, assigned_by=test_actor())
         event = Event.objects.create(name="Concurrent Membership Event", start_at=timezone.now() + timedelta(days=3), timezone="Europe/London")

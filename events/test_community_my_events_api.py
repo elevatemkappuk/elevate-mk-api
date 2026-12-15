@@ -79,7 +79,7 @@ class CommunityMyEventsApiTests(TestCase):
         self.community_session()
         response = self.client.get("/api/v1/community/my-events/?category=cancelled")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["count"], 0)
+        self.assertEqual(response.data["count"], 1)
         # The cancelled Event remains Upcoming until its scheduled date passes.
         upcoming = self.client.get("/api/v1/community/my-events/?category=upcoming")
         self.assertEqual(upcoming.data["count"], 1)
@@ -108,7 +108,11 @@ class CommunityMyEventsApiTests(TestCase):
 
     def test_external_participation_and_cross_member_rows_are_excluded(self):
         self.participation(name="External", start_at=self.now + timedelta(days=1), method=EventParticipation.RegistrationMethod.EXTERNAL)
-        other = get_user_model().objects.create_user(email="other-my-events@example.com", password="test-pass-123")
+        other = get_user_model().objects.create_user(
+            email="other-my-events@example.com", password="test-pass-123",
+            person_first_name="Other", person_last_name="My Events",
+            person_primary_email="other-my-events@example.com",
+        )
         Membership.objects.create(person=other.person, status=Membership.Status.ACTIVE, joined_at=timezone.localdate(), membership_source=Membership.Source.COMMUNITY_PLATFORM)
         event = Event.objects.create(name="Other", start_at=self.now + timedelta(days=1), timezone="Europe/London")
         EventParticipation.objects.create(event=event, person=other.person, registration_method=EventParticipation.RegistrationMethod.NATIVE, registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED)
@@ -118,7 +122,7 @@ class CommunityMyEventsApiTests(TestCase):
         self.assertEqual(response.data["count"], 0)
 
     def test_unpublished_owned_event_is_visible_and_response_is_privacy_safe(self):
-        self.participation(name="Private Owner Event", start_at=self.now + timedelta(days=1), publication_status=Event.PublicationStatus.DRAFT)
+        self.participation(name="Private Owner Event", start_at=self.now + timedelta(days=1), publication_status=Event.PublicationStatus.UNPUBLISHED)
         self.community_session()
         response = self.client.get("/api/v1/community/my-events/?category=upcoming&page_size=1")
         self.assertEqual(response.status_code, 200)

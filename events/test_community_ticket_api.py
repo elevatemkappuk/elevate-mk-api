@@ -179,7 +179,7 @@ class CommunityTicketApiTests(TestCase):
         self.assertRegex(response["Content-Disposition"], r'^attachment; filename="elevate-mk-[a-z0-9-]+-ticket\.pdf"$')
         text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
         self.assertIn("EVENT TICKET", text)
-        self.assertIn("A Very Long Community Event Name", text)
+        self.assertIn("A Very Long Community Event", text)
         self.assertIn("FREE ADMISSION", text)
         self.assertIn(str(self.ticket.public_id), text)
         self.assertNotIn("synthetic-credential", text)

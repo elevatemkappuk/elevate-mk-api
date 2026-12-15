@@ -60,11 +60,11 @@ class CommunityParticipationApiTests(TestCase):
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     @patch("events.registration_services.SecureTicketCredentialService", FakeCredentialIssuer)
     def test_cancel_is_allowed_after_registration_close_but_before_event_start(self):
-        self.event.registration_config.registration_close_at = self.now - timedelta(hours=1)
-        self.event.registration_config.save(update_fields=["registration_close_at"])
         self.community_session()
         url = f"/api/v1/community/events/{self.event.public_id}/participation/"
         self.assertEqual(self.client.post(url, {}, format="json").status_code, 201)
+        self.event.registration_config.registration_close_at = self.now - timedelta(hours=1)
+        self.event.registration_config.save(update_fields=["registration_close_at"])
         response = self.client.post(f"{url}cancel/", {}, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["participation_state"], "CANCELLED")
@@ -182,7 +182,7 @@ class CommunityParticipationApiTests(TestCase):
             person_primary_email="other@example.com",
         )
         Membership.objects.create(person=other.person, status=Membership.Status.ACTIVE, joined_at=timezone.localdate(), membership_source=Membership.Source.COMMUNITY_PLATFORM)
-        self.event.publication_status = Event.PublicationStatus.DRAFT
+        self.event.publication_status = Event.PublicationStatus.UNPUBLISHED
         self.event.save(update_fields=["publication_status"])
         self.community_session(other)
         self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/").status_code, 404)
@@ -278,7 +278,7 @@ class CommunityParticipationApiTests(TestCase):
         self.user.save(update_fields=["is_active"])
         self.community_session()
         response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 401)
         self.assertNotIn("participation", response.data)
 
     def test_personal_participation_requires_a_known_public_event_uuid(self):

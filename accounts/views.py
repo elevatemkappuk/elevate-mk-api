@@ -38,6 +38,7 @@ from audit.services import record_audit_event
 from accounts.authentication import AuthenticatedSessionAuthentication, CrmSessionAuthentication, MobileJWTAuthentication, SessionAuthentication
 from accounts.authentication import CRM_SESSION_CREATED_AT, CRM_SESSION_LAST_ACTIVITY
 from accounts.revocation import issue_mobile_token_pair, revoke_mobile_session, revoke_user_credentials
+from accounts.throttles import LoginRateThrottle
 from notifications.exceptions import TransactionalEmailError
 from notifications.services import send_transactional_email
 
@@ -106,6 +107,8 @@ class CsrfView(APIView):
 class LoginView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [LoginRateThrottle]
+    throttle_scope = "crm_login"
 
     @extend_schema(
         operation_id="auth_login",
@@ -174,6 +177,8 @@ class LoginView(APIView):
 class TokenLoginView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [LoginRateThrottle]
+    throttle_scope = "mobile_login"
 
     @extend_schema(
         operation_id="auth_token_login",

@@ -1,11 +1,12 @@
 from datetime import date, timedelta, timezone as datetime_timezone
 import threading
+from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
-from django.test import TestCase, TransactionTestCase, override_settings, skipUnless
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from accounts.models import User
@@ -684,7 +685,8 @@ class Phase3CLifecycleServiceTests(TestCase):
 class ReconfirmationConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 
-    def test_reconfirmation_and_event_change_serialize_on_event_then_participation(self):
+    @patch("events.registration_services.record_audit_event")
+    def test_reconfirmation_and_event_change_serialize_on_event_then_participation(self, _record_audit_event):
         now = timezone.now()
         person = Person.objects.create(first_name="Concurrent", last_name="Reconfirm", primary_email="concurrent-reconfirm@example.com")
         user = User.objects.create_user(email="concurrent-reconfirm@example.com", password="password", person=person)

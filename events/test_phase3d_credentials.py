@@ -15,6 +15,7 @@ from events.registration_services import (
     evaluate_ticket_validity,
     render_opaque_ticket_qr_png,
     render_ticket_qr,
+    register_staff_participation,
     request_reconfirmation,
     reconfirm_registration,
     replace_ticket,

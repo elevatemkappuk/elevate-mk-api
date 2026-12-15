@@ -111,7 +111,8 @@ class ConsumerContentGovernanceTests(TestCase):
         with self.assertRaises(ValidationError):
             update_event(event=self.event, actor=self.actor, expected_updated_at=self.event.updated_at, promotional_cover_media=cover)
 
-    def test_deactivating_approved_cover_withdraws_promotion(self):
+    @patch("events.services.default_storage.delete")
+    def test_deactivating_approved_cover_withdraws_promotion(self, _delete_storage_object):
         cover = EventMedia.objects.create(
             event=self.event,
             purpose=EventMedia.Purpose.COVER,

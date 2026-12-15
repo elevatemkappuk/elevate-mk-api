@@ -238,9 +238,14 @@ def evaluate_event_membership_eligibility(*, participation, membership=None, pol
     """Evaluate the current Event policy against an existing participation."""
     now = now or timezone.now()
     if policy is None:
-        config = EventRegistrationConfig.objects.filter(event_id=participation.event_id).first()
+        event_id = getattr(participation, "event_id", None)
+        config = (
+            EventRegistrationConfig.objects.filter(event_id=event_id).first()
+            if event_id is not None
+            else None
+        )
         policy = config.eligibility_policy if config is not None else None
-    if membership is None:
+    if membership is None and getattr(participation, "event_id", None) is not None:
         membership = Membership.objects.filter(person_id=participation.person_id).first()
     return evaluate_policy_membership_eligibility(membership=membership, policy=policy, now=now)
 

@@ -14,6 +14,46 @@ duration, failures, skips and limitations. Keep implementation completion,
 focused verification, local regression verification and GitHub CI verification
 as separate statuses.
 
+## Phase 3G.1 hardening evidence — 2026-12-15
+
+The complete backend suite was run against a fresh disposable PostgreSQL
+database, never against the ordinary development database. The final run
+discovered and passed all 2,215 tests. The three notification-preview tests
+were corrected to use the repository-owned preview workspace with explicit
+per-test generated-file cleanup; this avoids a Windows sandbox restriction on
+newly created temporary directories without weakening their assertions. The
+preview command generated all 16 previews successfully during the focused and
+full-suite runs.
+
+Focused authorization, Event lifecycle, eligibility-impact, ticket,
+Membership, concurrency, speaker-media and login-throttling groups passed after
+fixture and isolation corrections. Runtime PostgreSQL concurrency coverage was
+executed within the suite; external S3, Brevo and worker calls remained mocked
+or unavailable by design.
+
+The independent OWASP review confirmed the login-throttling wiring and found no
+additional code-level blocker. Shared-cache enforcement across the deployed
+topology, HSTS headers, provider and worker behavior, and full Phase 9
+deployment verification remain outstanding. AUTH-001 remains an approved
+Accepted Risk; Django Admin behavior was not changed.
+
+### Phase 3G.1 deployment acceptance requirements
+
+These controls are separate from the application-code acceptance above and
+were not changed or exercised against staging or production:
+
+- Configure a shared cache, or an equivalent centrally enforced store, for the
+  `crm_login` and `mobile_login` throttle scopes across all workers and
+  instances.
+- Verify gateway or platform-level request protection, including distributed
+  abuse controls and any account-level credential-stuffing protection required
+  by the deployment threat model.
+- Configure and verify production HSTS at the TLS-terminating deployment
+  boundary, including the approved host and preload policy where applicable.
+- Verify the notification worker, Brevo credentials/templates, provider
+  responses, retry behavior and queue ownership in a non-production
+  environment before release. No live provider delivery was performed here.
+
 ## Automatic test infrastructure
 
 `config/settings.py` sets `TEST_RUNNER` to

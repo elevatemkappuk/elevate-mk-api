@@ -14,6 +14,19 @@ configuration exception. This boundary does not change CRM session, mobile
 JWT, or Community authentication contracts.
 
 ## Current Authentication Architecture
+
+### Password-login throttling (Phase 3G.1)
+
+The CRM session login (`POST /api/v1/auth/login/`) and Mobile JWT login
+(`POST /api/v1/auth/token/`) use separate, configurable DRF throttle scopes:
+`crm_login` and `mobile_login`. The default application rate is 100 attempts per
+hour per source address and normalized login identity; deployments may override
+`CRM_LOGIN_THROTTLE_RATE` and `MOBILE_LOGIN_THROTTLE_RATE`. Generic invalid-
+credential responses and existing authentication auditing are preserved.
+
+Application throttling still requires a shared production cache or equivalent
+gateway control across workers and instances. That deployment verification is a
+Phase 9 release requirement.
 Elevate currently separates human identity from authentication account data:
 
 - `people.Person` is the human/person record.

@@ -281,6 +281,10 @@ class PersonMembershipEndView(generics.GenericAPIView):
         input_serializer = EndMembershipSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
 
+        # Preserve the CRM resource boundary before invoking the governed
+        # service: technical/nonexistent Persons are 404, while an eligible
+        # BUSINESS Person with no active Membership remains a 409 conflict.
+        self.get_business_person_or_404()
         ended_at = input_serializer.validated_data["ended_at"]
         try:
             membership = end_membership(

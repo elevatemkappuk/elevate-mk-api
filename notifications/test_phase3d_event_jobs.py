@@ -1,10 +1,11 @@
 from datetime import timedelta
 import threading
 from uuid import uuid4
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.db import IntegrityError, connection
-from django.test import TestCase, TransactionTestCase, override_settings, skipUnless
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from events.credentials import SecureTicketCredentialService

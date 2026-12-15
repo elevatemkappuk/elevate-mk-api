@@ -40,7 +40,8 @@ class SpeakerPhotoServiceTests(TestCase):
         self.actor = None
 
     @patch("events.speaker_photo_services.user_has_capability", return_value=True)
-    def test_upload_is_optional_and_owned_by_one_speaker(self, _allowed):
+    @patch("events.speaker_photo_services.default_storage.save", side_effect=lambda key, content: key)
+    def test_upload_is_optional_and_owned_by_one_speaker(self, _save, _allowed):
         photo = save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
         self.assertEqual(photo.speaker_id, self.speaker.pk)
         self.assertEqual(SpeakerPhoto.objects.filter(speaker=self.speaker).count(), 1)
@@ -57,7 +58,9 @@ class SpeakerPhotoServiceTests(TestCase):
             save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(content=b"not-an-image"), expected_revision=1)
 
     @patch("events.speaker_photo_services.user_has_capability", return_value=True)
-    def test_replacement_requires_revision_and_preserves_previous_on_failure(self, _allowed):
+    @patch("events.speaker_photo_services.default_storage.save", side_effect=lambda key, content: key)
+    @patch("events.speaker_photo_services.default_storage.delete")
+    def test_replacement_requires_revision_and_preserves_previous_on_failure(self, _delete, _save, _allowed):
         photo = save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
         with self.assertRaises(ValidationError):
             save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(content=b"bad"), expected_revision=2)
@@ -66,7 +69,9 @@ class SpeakerPhotoServiceTests(TestCase):
             save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
 
     @patch("events.speaker_photo_services.user_has_capability", return_value=True)
-    def test_removal_preserves_speaker_and_assignments_and_increments_revision(self, _allowed):
+    @patch("events.speaker_photo_services.default_storage.save", side_effect=lambda key, content: key)
+    @patch("events.speaker_photo_services.default_storage.delete")
+    def test_removal_preserves_speaker_and_assignments_and_increments_revision(self, _delete, _save, _allowed):
         save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
         updated = remove_speaker_photo(speaker=self.speaker, actor=self.actor, expected_revision=2)
         self.assertEqual(updated.pk, self.speaker.pk)
@@ -75,7 +80,9 @@ class SpeakerPhotoServiceTests(TestCase):
 
     @patch("events.speaker_photo_services.user_has_capability", return_value=True)
     @patch("events.speaker_photo_services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
-    def test_audit_failure_rolls_back_photo_mutation(self, _audit, _allowed):
+    @patch("events.speaker_photo_services.default_storage.save", side_effect=lambda key, content: key)
+    @patch("events.speaker_photo_services.default_storage.delete")
+    def test_audit_failure_rolls_back_photo_mutation(self, _delete, _save, _audit, _allowed):
         with self.assertRaises(RuntimeError):
             save_speaker_photo(speaker=self.speaker, actor=self.actor, uploaded_file=upload(), expected_revision=1)
         self.assertFalse(SpeakerPhoto.objects.filter(speaker=self.speaker).exists())

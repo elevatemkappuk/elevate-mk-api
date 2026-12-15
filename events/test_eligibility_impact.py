@@ -1,10 +1,11 @@
 import threading
 from datetime import date, timedelta
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.db import connection
-from django.test import TestCase, TransactionTestCase, skipUnless
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from accounts.models import User
@@ -32,7 +33,13 @@ class EligibilityImpactServiceTests(TestCase):
             ended_at=date(2026, 1, 1),
             membership_source=Membership.Source.STAFF,
         )
-        self.actor = User.objects.create_user(email="impact-admin@example.com", password="password")
+        self.actor = User.objects.create_user(
+            email="impact-admin@example.com",
+            password="password",
+            person_first_name="Impact",
+            person_last_name="Administrator",
+            person_primary_email="impact-admin@example.com",
+        )
         self.event = Event.objects.create(name="Eligibility Impact Event", start_at=now + timedelta(days=3), timezone="Europe/London")
         self.config = EventRegistrationConfig.objects.create(
             event=self.event,
@@ -226,7 +233,13 @@ class EligibilityImpactServiceTests(TestCase):
         }
         self.config.save(update_fields=["eligibility_policy", "updated_at"])
         staff_person = Person.objects.create(first_name="Staff", last_name="Contact", primary_email="staff-contact@example.com")
-        Membership.objects.create(person=staff_person, status=Membership.Status.FORMER, joined_at=date(2024, 1, 1))
+        Membership.objects.create(
+            person=staff_person,
+            status=Membership.Status.FORMER,
+            joined_at=date(2024, 1, 1),
+            ended_at=date(2026, 1, 1),
+            membership_source=Membership.Source.STAFF,
+        )
         staff_participation = EventParticipation.objects.create(
             event=self.event,
             person=staff_person,
@@ -329,13 +342,26 @@ class EligibilityImpactServiceTests(TestCase):
 class EligibilityImpactConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 
+    @patch("events.registration_services.record_audit_event")
     @patch("events.registration_services.user_has_capability", return_value=True)
-    def test_concurrent_confirmation_has_one_winner(self, _has_capability):
+    def test_concurrent_confirmation_has_one_winner(self, _has_capability, _record_audit_event):
         now = timezone.now()
         person = Person.objects.create(first_name="Concurrent", last_name="Impact", primary_email="concurrent-impact@example.com")
         User.objects.create_user(email="concurrent-impact@example.com", password="password", person=person)
-        Membership.objects.create(person=person, status=Membership.Status.FORMER, joined_at=date(2024, 1, 1))
-        actor = User.objects.create_user(email="concurrent-impact-admin@example.com", password="password")
+        Membership.objects.create(
+            person=person,
+            status=Membership.Status.FORMER,
+            joined_at=date(2024, 1, 1),
+            ended_at=date(2026, 1, 1),
+            membership_source=Membership.Source.STAFF,
+        )
+        actor = User.objects.create_user(
+            email="concurrent-impact-admin@example.com",
+            password="password",
+            person_first_name="Concurrent",
+            person_last_name="Administrator",
+            person_primary_email="concurrent-impact-admin@example.com",
+        )
         event = Event.objects.create(name="Concurrent Impact Event", start_at=now + timedelta(days=3), timezone="Europe/London")
         config = EventRegistrationConfig.objects.create(event=event, eligibility_policy={"require_active_membership": False}, capacity=1)
         participation = EventParticipation.objects.create(
