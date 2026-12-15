@@ -2,6 +2,7 @@ from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -181,4 +182,47 @@ class CommunityTicketApiTests(TestCase):
         self.ticket.save(update_fields=["is_current", "status"])
         self.community_session()
         response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_ticket_resend_queues_without_accepting_client_recipient(self):
+        self.community_session()
+        with patch("events.consumer_ticket.resend_community_ticket_notification") as resend:
+            response = self.client.post(
+                f"/api/v1/community/events/{self.event.pk}/ticket/resend/",
+                {"email": "attacker@example.test"},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["code"], "ticket_resend_queued")
+        self.assertNotIn("email", resend.call_args.kwargs)
+        self.assertEqual(resend.call_args.kwargs["actor"], self.user)
+
+    def test_ticket_resend_rejects_anonymous_and_mobile_requests(self):
+        url = f"/api/v1/community/events/{self.event.pk}/ticket/resend/"
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 401)
+        self.assertEqual(self.client.post(url, {}, format="json", HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
+
+    def test_ticket_resend_requires_csrf_for_community_session(self):
+        self.community_session()
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        response = csrf_client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
+        self.assertEqual(response.status_code, 403)
+
+    def test_ticket_resend_maps_existing_cooldown(self):
+        self.community_session()
+        with patch(
+            "events.consumer_ticket.resend_community_ticket_notification",
+            side_effect=DjangoValidationError({"notification": "Ticket resend is temporarily rate limited."}),
+        ):
+            response = self.client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "ticket_resend_rate_limited")
+
+    def test_ticket_resend_denies_replaced_ticket(self):
+        self.ticket.is_current = False
+        self.ticket.status = Ticket.Status.REPLACED
+        self.ticket.save(update_fields=["is_current", "status"])
+        self.community_session()
+        response = self.client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
         self.assertEqual(response.status_code, 404)

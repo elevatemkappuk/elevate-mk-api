@@ -22,6 +22,7 @@ from events.consumer_participation import (
 )
 from events.models import EventParticipation, Ticket
 from events.registration_services import render_ticket_qr, retrieve_ticket_credential
+from events.registration_services import resend_community_ticket_notification
 
 
 def _owned_current_ticket(*, event_id, user):
@@ -85,6 +86,21 @@ def render_community_ticket_qr(*, event_id, user, request=None, now=None):
         request=request,
         now=now,
         materialize_expiry=False,
+    )
+
+
+def queue_community_ticket_resend(*, event_id, user, request=None, now=None):
+    """Queue a resend for the owner's current native or Staff-created ticket."""
+    if not is_community_eligible_user(user):
+        raise PermissionDenied("Community access is unavailable.")
+    ticket = _owned_current_ticket(event_id=event_id, user=user)
+    if ticket is None:
+        raise CommunityParticipationUnavailable
+    return resend_community_ticket_notification(
+        participation_id=ticket.participation_id,
+        actor=user,
+        request=request,
+        now=now or timezone.now(),
     )
 
 

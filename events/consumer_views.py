@@ -46,6 +46,7 @@ from events.consumer_ticket import (
     build_community_ticket_projection,
     render_community_ticket_pdf,
     render_community_ticket_qr,
+    queue_community_ticket_resend,
     _safe_ticket_filename,
 )
 from events.credentials import CredentialInfrastructureUnavailable
@@ -355,6 +356,35 @@ class CommunityEventTicketDownloadView(ConsumerEventBaseView, generics.GenericAP
         response = HttpResponse(data, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{_safe_ticket_filename(projection["event"]["name"])}"'
         return response
+
+
+class CommunityEventTicketResendView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only current-ticket resend command."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_event_ticket_resend",
+        responses={202: OpenApiResponse(description="Ticket delivery request queued.")},
+        tags=["Community"],
+    )
+    def post(self, request, event_id):
+        try:
+            queue_community_ticket_resend(event_id=event_id, user=request.user, request=request)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_resend")
+            return Response({"detail": "The ticket is not available."}, status=status.HTTP_404_NOT_FOUND)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=event_id, operation="community_event_ticket_resend")
+            return Response({"detail": "The ticket is not available."}, status=status.HTTP_404_NOT_FOUND)
+        except DjangoValidationError as exc:
+            messages = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            flattened = " ".join(str(item) for values in messages.values() for item in (values if isinstance(values, list) else [values]))
+            if "rate limited" in flattened.lower():
+                return Response({"detail": "Ticket delivery was requested recently. Please try again later.", "code": "ticket_resend_rate_limited"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            return Response({"detail": "The current ticket cannot be resent.", "code": "ticket_resend_unavailable"}, status=status.HTTP_409_CONFLICT)
+        return Response({"detail": "Ticket delivery has been queued for request processing.", "code": "ticket_resend_queued"}, status=status.HTTP_202_ACCEPTED)
 
 
 class ConsumerEventPagination(PageNumberPagination):

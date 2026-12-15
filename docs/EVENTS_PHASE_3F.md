@@ -340,6 +340,14 @@ embeds the existing secure QR image, and is generated entirely in memory.
 Downloaded files cannot be remotely deleted; only backend validation of their
 embedded credential can reject later use.
 
+Community self-service resend is implemented at
+`POST /api/v1/community/events/<event-id>/ticket/resend/`. It derives the
+recipient from the authenticated owner's authoritative Person record and calls
+the existing locked resend notification service. Existing cooldown,
+idempotency, audit, notification-control and provider-uncertainty behavior is
+preserved. The response confirms that delivery was queued/requested, never
+that it was delivered. Client-supplied recipient addresses are ignored.
+
 ## 12. My Events and feature flags
 
 My Events contains native Community and Staff-created native registrations,
@@ -383,7 +391,8 @@ capacity counts, contact details, numeric database IDs, ticket history and all
 credential material are excluded. Responses use the existing private
 no-store consumer headers. The read path creates no registrations, tickets,
 notifications or lifecycle mutations. Join, cancel, rejoin, reconfirm, My
-Events, QR, PDF and resend endpoints remain unimplemented.
+Events, QR, PDF and resend endpoints are implemented in their respective
+checkpoints; runtime verification remains deferred.
 
 **Unverified:** automated tests, runtime authentication rejection, owner-scope
 checks, feature-flag behavior, PostgreSQL behavior and Phase 9 security
@@ -415,7 +424,8 @@ Join, Cancel and Rejoin accept an empty JSON object. Reconfirm requires
 
 **Unverified:** automated and PostgreSQL concurrency tests, runtime CSRF and
 authorization checks, notification delivery behavior and Phase 9 security
-acceptance remain deferred. My Events, QR, PDF and resend remain unimplemented.
+acceptance remain deferred. My Events, QR, PDF and resend are implemented but
+remain runtime-unverified.
 
 ### Phase 3F.9 My Events checkpoint
 
@@ -436,8 +446,8 @@ Join/Rejoin actions remain flag-governed.
 
 **Unverified:** automated tests, query-count assertions, runtime owner isolation,
 timezone-boundary behavior, PostgreSQL behavior and Phase 9 security acceptance
-remain deferred. PDF and resend actions remain unimplemented; the secure
-current-ticket and QR API is implemented in the Phase 3F.10 checkpoint below.
+remain deferred. The secure current-ticket, QR, PDF and resend APIs are
+implemented in the Phase 3F.10–3F.12 checkpoints below.
 
 Required acceptance includes positive and negative authorization, membership
 revocation, nonmember-eligible tickets, account deactivation, archival,
@@ -461,7 +471,8 @@ Hardening.
 10. 3F.10 — Secure QR and current-ticket API.
 11. 3F.11 — Branded PDF generation (implemented; runtime and Phase 9
     verification remain deferred).
-12. 3F.12 — Self-service ticket resend.
+12. 3F.12 — Self-service ticket resend (implemented; runtime and Phase 9
+    verification remain deferred).
 13. 3F.13–3F.16 — Community frontend implementation.
 14. Phase 9 — Final Hardening: regression, security review, browser/UAT and
     acceptance.

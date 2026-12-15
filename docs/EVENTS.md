@@ -1545,7 +1545,7 @@ current ticket reference, effective ticket validity and backend action flags.
 It excludes numeric identifiers, other participants, contact details, capacity
 counts, historical tickets and credentials. Responses are private and no-store;
 the endpoint is read-only. Mutation and My Events are implemented separately;
-PDF and resend remain deferred.
+PDF and resend are implemented separately; delivery runtime verification remains deferred.
 
 ## Phase 3F.8 Community participation commands
 
@@ -1563,7 +1563,7 @@ All commands derive Person from the authenticated User, require the Community
 session boundary and CSRF protection, exclude external/Eventbrite records, and
 preserve existing audit, capacity, notification and transaction guarantees.
 My Events is implemented separately. The Community current-ticket PDF download
-is implemented separately; ticket resend remains deferred.
+and self-service ticket resend are implemented separately.
 
 The PDF download is a Community-session-only, owner-scoped
 `GET /api/v1/community/events/<event-id>/ticket/download/` response. It uses
@@ -1573,6 +1573,13 @@ secure QR. It returns `application/pdf` with private/no-store and no-referrer
 headers, never persists the document or exposes credentials, and revalidates
 the current ticket after rendering. Runtime and Phase 9 verification remain
 outstanding.
+
+Community self-service resend is available at
+`POST /api/v1/community/events/<event-id>/ticket/resend/`. It reuses the
+current ticket, server-resolves the owner's email, preserves the existing
+cooldown and duplicate-job protections, and records the existing resend audit
+event. It returns a queued/requested status only; provider delivery remains
+independent and unverified. Client-supplied recipient addresses are not used.
 
 ## Phase 3F.9 My Events API
 

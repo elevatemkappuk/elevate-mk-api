@@ -1657,6 +1657,29 @@ def resend_ticket_notification(*, participation_id, actor, request=None, now=Non
     return _resend_ticket_notification_locked(participation_id=participation_id, actor=actor, request=request, now=now)
 
 
+def resend_community_ticket_notification(*, participation_id, actor, request=None, now=None):
+    """Queue a current-ticket resend for its authenticated Community owner."""
+    now = now or timezone.now()
+    identity = EventParticipation.objects.select_related("person").filter(pk=participation_id).first()
+    if identity is None or getattr(actor, "person_id", None) != identity.person_id:
+        raise PermissionDenied("The ticket is not available.")
+    denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+    if denial_reason:
+        _raise_owner_event_denial(
+            participation=identity,
+            actor=actor,
+            request=request,
+            operation="resend_community_ticket_notification",
+        )
+    enforce_effective_expiry(participation_id=participation_id, actor=actor, request=request, now=now)
+    return _resend_ticket_notification_locked(
+        participation_id=participation_id,
+        actor=actor,
+        request=request,
+        now=now,
+    )
+
+
 def staff_reconfirm_contact(*, participation_id, actor, justification, request=None, now=None):
     _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
     justification = _require_justification(justification)
