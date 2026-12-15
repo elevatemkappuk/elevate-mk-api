@@ -1546,3 +1546,38 @@ It excludes numeric identifiers, other participants, contact details, capacity
 counts, historical tickets and credentials. Responses are private and no-store;
 the endpoint is read-only. Mutation, My Events, QR, PDF and resend endpoints
 remain deferred to later Phase 3F stages.
+
+## Phase 3F.8 Community participation commands
+
+Community-session-only POST commands now reuse the native registration and
+participation lifecycle services. Join creates only a new native registration,
+requires current eligibility, registration availability and capacity, and
+returns the same privacy-safe projection as the read endpoint. Cancel is owner
+scoped, revokes the current ticket and is available until Event start even when
+registration closing has passed. Rejoin is explicit for cancelled or expired
+registrations and issues a new ticket only after current eligibility and
+capacity checks. Reconfirm requires the current reconfirmation version and
+restores effective validity without issuing a replacement ticket.
+
+All commands derive Person from the authenticated User, require the Community
+session boundary and CSRF protection, exclude external/Eventbrite records, and
+preserve existing audit, capacity, notification and transaction guarantees.
+My Events, QR, PDF and resend commands remain deferred.
+
+## Phase 3F.9 My Events API
+
+`GET /api/v1/community/my-events/` is a Community-session-only, owner-scoped
+read API. It accepts `category=upcoming|past|cancelled`, `page` and
+`page_size` (bounded to 50), and returns `{count, page, page_size, results}`.
+Results contain essential Event lifecycle data, participation lifecycle and
+status, reconfirmation deadline, current ticket status/effective validity and
+backend-authoritative actions. Ticket credentials, historical ticket rows,
+contacts, capacity counts, internal IDs and other participants are excluded.
+
+The endpoint includes native Community and Staff-created native registrations,
+but excludes external/Eventbrite participation. Upcoming includes active
+registrations and Events cancelled by Elevate MK before their scheduled date;
+Past uses timezone-aware completion rules and treats no-end Events as past at
+start; Cancelled includes member/staff cancellation, expired reconfirmation and
+Events cancelled after their scheduled date. Reads do not materialize expiry,
+issue tickets or enqueue notifications.

@@ -627,3 +627,17 @@ only and rejects CRM sessions and Mobile JWTs. It derives the eligible Person
 from that authenticated session and applies the existing authentication version
 and account-state checks. Consumer Event discovery retains its existing
 authentication contract and is not broadened by the personal route.
+
+### Phase 3F.8 mutation checkpoint
+
+Community participation POST commands use the same Community Django-session
+authentication class and therefore retain session authentication-version
+validation and Django CSRF enforcement. Mobile JWT and CRM-session requests are
+not accepted by the mutation boundary.
+
+### Phase 3F.9 My Events checkpoint
+
+The My Events GET route uses the same explicit Community Django-session
+authentication boundary as personal participation reads and mutations. Its
+pagination and category query parameters do not alter authentication or owner
+resolution, and response caching remains private and no-store.

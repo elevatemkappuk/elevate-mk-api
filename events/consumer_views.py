@@ -3,7 +3,7 @@
 import logging
 
 from django.utils import timezone
-from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed, NotFound
@@ -32,6 +32,16 @@ from accounts.authentication import CommunitySessionAuthentication
 from audit.services import record_authorization_denial
 from events.consumer_participation import CommunityParticipationUnavailable, build_community_participation_projection
 from events.consumer_participation_serializers import CommunityParticipationProjectionSerializer
+from events.consumer_my_events import build_my_events_projection
+from events.consumer_my_events_serializers import CommunityMyEventsResponseSerializer, CommunityMyEventsSerializer
+from events.consumer_participation_command_serializers import CommunityReconfirmSerializer
+from events.consumer_participation_commands import (
+    community_cancel,
+    community_join,
+    community_reconfirm,
+    community_rejoin,
+)
+from events.credentials import CredentialInfrastructureUnavailable
 
 
 logger = logging.getLogger(__name__)
@@ -159,6 +169,106 @@ class CommunityEventParticipationView(ConsumerEventBaseView, generics.GenericAPI
             record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=event_id, operation="community_event_participation")
             return Response({"detail": "The Event is not available."}, status=status.HTTP_404_NOT_FOUND)
         return Response(CommunityParticipationProjectionSerializer(data).data)
+
+
+class CommunityEventParticipationCommandView(CommunityEventParticipationView):
+    """Owner-scoped Community participation mutations."""
+
+    action = None
+
+    @extend_schema(
+        operation_id="community_event_participation_command",
+        request=CommunityReconfirmSerializer,
+        responses={
+            200: CommunityParticipationProjectionSerializer,
+            201: CommunityParticipationProjectionSerializer,
+            400: OpenApiResponse(description="The participation command is invalid."),
+            401: OpenApiResponse(description="A valid Community session is required."),
+            403: OpenApiResponse(description="Community access is unavailable."),
+            404: OpenApiResponse(description="The Event is not available in this personal scope."),
+            409: OpenApiResponse(description="The participation state is stale or conflicts with this command."),
+            503: OpenApiResponse(description="Ticket credential infrastructure is unavailable."),
+        },
+        tags=["Community"],
+    )
+    def post(self, request, event_id):
+        values = {}
+        if self.action == "reconfirm":
+            serializer = CommunityReconfirmSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            values = serializer.validated_data
+        try:
+            if self.action == "join":
+                community_join(event_id=event_id, user=request.user, request=request)
+                response_status = status.HTTP_201_CREATED
+            elif self.action == "cancel":
+                community_cancel(event_id=event_id, user=request.user, request=request)
+                response_status = status.HTTP_200_OK
+            elif self.action == "rejoin":
+                community_rejoin(event_id=event_id, user=request.user, request=request)
+                response_status = status.HTTP_200_OK
+            elif self.action == "reconfirm":
+                community_reconfirm(
+                    event_id=event_id,
+                    user=request.user,
+                    expected_reconfirmation_version=values["reconfirmation_version"],
+                    request=request,
+                )
+                response_status = status.HTTP_200_OK
+            else:
+                return Response({"detail": "Unsupported participation command."}, status=status.HTTP_404_NOT_FOUND)
+            data = build_community_participation_projection(event_id=event_id, user=request.user)
+            return Response(CommunityParticipationProjectionSerializer(data).data, status=response_status)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=event_id, operation=f"community_participation_{self.action}")
+            return Response({"detail": "Community access is unavailable.", "code": "community_access_unavailable"}, status=status.HTTP_403_FORBIDDEN)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=event_id, operation=f"community_participation_{self.action}")
+            return Response({"detail": "The Event is not available.", "code": "event_unavailable"}, status=status.HTTP_404_NOT_FOUND)
+        except CredentialInfrastructureUnavailable:
+            return Response({"detail": "Ticket issuance is temporarily unavailable.", "code": "ticket_infrastructure_unavailable"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except DjangoValidationError as exc:
+            messages = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            flattened = " ".join(str(item) for values in messages.values() for item in (values if isinstance(values, list) else [values]))
+            if "already registered" in flattened.lower():
+                return Response({"detail": "This Event already has an active registration.", "code": "already_registered"}, status=status.HTTP_409_CONFLICT)
+            if "changed" in flattened.lower() or "stale" in flattened.lower():
+                code = "stale_reconfirmation" if self.action == "reconfirm" else "stale_participation"
+                return Response({"detail": "The participation state changed; refresh and retry.", "code": code}, status=status.HTTP_409_CONFLICT)
+            if "expired" in flattened.lower() and self.action == "reconfirm":
+                return Response({"detail": "This reconfirmation has expired.", "code": "reconfirmation_expired"}, status=status.HTTP_409_CONFLICT)
+            return Response({"detail": flattened or "The participation command is invalid.", "code": "invalid_participation_command"}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class CommunityMyEventsView(ConsumerEventBaseView, generics.GenericAPIView):
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_my_events",
+        responses={200: CommunityMyEventsResponseSerializer},
+        tags=["Community"],
+    )
+    def get(self, request):
+        category = request.query_params.get("category", "upcoming").lower()
+        try:
+            page = int(request.query_params.get("page", 1))
+            page_size = int(request.query_params.get("page_size", 20))
+            payload = build_my_events_projection(user=request.user, category=category, page=page, page_size=page_size)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=None, operation="community_my_events")
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        except (DjangoValidationError, ValueError) as exc:
+            if isinstance(exc, ValueError):
+                return Response({"detail": "page and page_size must be integers."}, status=status.HTTP_400_BAD_REQUEST)
+            detail = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "count": payload["count"],
+            "page": payload["page"],
+            "page_size": payload["page_size"],
+            "results": CommunityMyEventsSerializer(payload["results"], many=True).data,
+        })
 
 
 class ConsumerEventPagination(PageNumberPagination):

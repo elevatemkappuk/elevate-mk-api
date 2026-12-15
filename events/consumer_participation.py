@@ -60,10 +60,10 @@ def _event_is_discoverable(*, event):
     return event.publication_status == Event.PublicationStatus.PUBLISHED and not event.is_archived and event.visibility != Event.Visibility.INVITATION_ONLY
 
 
-def _ticket_projection(*, ticket, now):
+def _ticket_projection(*, ticket, now, membership=None, policy=None, user=None):
     if ticket is None:
         return None, False
-    validity = evaluate_ticket_validity(ticket=ticket, now=now)
+    validity = evaluate_ticket_validity(ticket=ticket, membership=membership, policy=policy, user=user, now=now)
     return {"reference": str(ticket.public_id), "status": ticket.status, "effective_valid": validity["valid"]}, validity["valid"]
 
 

@@ -2,6 +2,8 @@ from django.urls import path
 
 from events.consumer_views import (
     CommunityEventParticipationView,
+    CommunityEventParticipationCommandView,
+    CommunityMyEventsView,
     ConsumerEventDetailView,
     ConsumerEventListView,
     ConsumerSeriesDetailView,
@@ -16,7 +18,11 @@ from events.consumer_utilities import ConsumerEventCalendarView
 
 
 urlpatterns = [
-    path("events/<int:event_id>/participation/", CommunityEventParticipationView.as_view(), name="community-event-participation"),
+    path("my-events/", CommunityMyEventsView.as_view(), name="community-my-events"),
+    path("events/<int:event_id>/participation/reconfirm/", CommunityEventParticipationCommandView.as_view(action="reconfirm"), name="community-event-participation-reconfirm"),
+    path("events/<int:event_id>/participation/rejoin/", CommunityEventParticipationCommandView.as_view(action="rejoin"), name="community-event-participation-rejoin"),
+    path("events/<int:event_id>/participation/cancel/", CommunityEventParticipationCommandView.as_view(action="cancel"), name="community-event-participation-cancel"),
+    path("events/<int:event_id>/participation/", CommunityEventParticipationCommandView.as_view(action="join"), name="community-event-participation"),
     path("events/", ConsumerEventListView.as_view(), name="consumer-event-list"),
     path("events/<uuid:event_public_id>/", ConsumerEventDetailView.as_view(), name="consumer-event-detail"),
     path("events/<uuid:event_public_id>/calendar/", ConsumerEventCalendarView.as_view(), name="consumer-event-calendar"),

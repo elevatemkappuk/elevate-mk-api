@@ -1,4 +1,6 @@
 from datetime import timedelta
+from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -7,6 +9,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.registration_services import TicketCredential
 from memberships.models import Membership
 
 
@@ -29,6 +32,65 @@ class CommunityParticipationApiTests(TestCase):
         session["elevate_auth_context"] = "community"
         session["elevate_auth_version"] = (user or self.user).auth_version
         session.save()
+
+    class FakeCredentialIssuer:
+        def issue(self, *, participation, ticket_public_id=None):
+            return TicketCredential(
+                credential="community-test-credential",
+                credential_digest=uuid4().hex.ljust(64, "0"),
+                credential_ciphertext=b"encrypted",
+                credential_nonce=b"0123456789ab",
+                credential_key_version="test-v1",
+            )
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.SecureTicketCredentialService", FakeCredentialIssuer)
+    def test_join_returns_authoritative_projection_and_duplicate_is_conflict(self):
+        self.community_session()
+        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        response = self.client.post(url, {}, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["participation_state"], "CONFIRMED")
+        duplicate = self.client.post(url, {}, format="json")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.data["code"], "already_registered")
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.SecureTicketCredentialService", FakeCredentialIssuer)
+    def test_cancel_is_allowed_after_registration_close_but_before_event_start(self):
+        self.event.registration_config.registration_close_at = self.now - timedelta(hours=1)
+        self.event.registration_config.save(update_fields=["registration_close_at"])
+        self.community_session()
+        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 201)
+        response = self.client.post(f"{url}cancel/", {}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["participation_state"], "CANCELLED")
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_reconfirm_requires_version_and_csrf_protected_community_session(self):
+        participation = EventParticipation.objects.create(
+            event=self.event, person=self.user.person,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            status=EventParticipation.Status.REGISTERED,
+            reconfirmation_deadline=self.now + timedelta(hours=2),
+            reconfirmation_version=2,
+        )
+        self.community_session()
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        response = csrf_client.post(
+            f"/api/v1/community/events/{self.event.pk}/participation/reconfirm/",
+            {"reconfirmation_version": participation.reconfirmation_version},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_mutations_reject_mobile_jwt_and_anonymous_requests(self):
+        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 401)
+        self.assertEqual(self.client.post(url, {}, format="json", HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
 
     def test_anonymous_and_mobile_credentials_cannot_read_personal_participation(self):
         url = f"/api/v1/community/events/{self.event.pk}/participation/"

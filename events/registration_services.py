@@ -1031,7 +1031,7 @@ def _materialize_expiry_locked(*, participation, ticket, actor=None, request=Non
     return True
 
 
-def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None):
+def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None, allow_rejoin=True):
     """Register or rejoin atomically, failing closed without Phase 3D issuer."""
     _ensure_native_activation()
     credential_issuer = credential_issuer or SecureTicketCredentialService()
@@ -1053,6 +1053,11 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
             if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
                 raise ValidationError({"registration": "This person is already registered for this Event."})
             raise ValidationError({"registration": "This person has a pending reconfirmation. Use the existing reconfirmation workflow."})
+        if participation is not None and not allow_rejoin and participation.registration_lifecycle in {
+            EventParticipation.RegistrationLifecycle.CANCELLED,
+            EventParticipation.RegistrationLifecycle.EXPIRED,
+        }:
+            raise ValidationError({"registration": "A cancelled or expired registration must use the rejoin workflow."})
         _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
         if participation is None:
             participation = EventParticipation.objects.create(
@@ -1151,7 +1156,7 @@ def _register_staff_participation(*, event_id, person_id, actor, justification, 
     return participation, ticket
 
 
-def cancel_registration(*, participation_id, actor, request=None, now=None):
+def cancel_registration(*, participation_id, actor, request=None, now=None, community_owner=False):
     now = now or timezone.now()
     expired = False
     with transaction.atomic():
@@ -1167,7 +1172,9 @@ def cancel_registration(*, participation_id, actor, request=None, now=None):
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
         if not expired:
             window = effective_registration_window(event=event, config=config)
-            if window is not None and now >= window.cancellation_deadline:
+            if community_owner and now >= event.start_at:
+                raise ValidationError({"cancellation": "Cancellation is unavailable after the Event has started."})
+            if not community_owner and window is not None and now >= window.cancellation_deadline:
                 raise ValidationError({"cancellation": "The cancellation deadline has passed."})
             if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED:
                 return participation
@@ -1418,7 +1425,7 @@ def enforce_effective_expiry(*, participation_id, actor=None, request=None, now=
     return participation
 
 
-def evaluate_ticket_validity(*, ticket, membership=None, policy=None, now=None):
+def evaluate_ticket_validity(*, ticket, membership=None, policy=None, user=None, now=None):
     now = now or timezone.now()
     participation = ticket.participation
     event = participation.event
@@ -1436,7 +1443,8 @@ def evaluate_ticket_validity(*, ticket, membership=None, policy=None, now=None):
         reasons.append("EVENT_INVALID")
     if person.archived_at is not None:
         reasons.append("PERSON_ARCHIVED")
-    user = User.objects.filter(person_id=person.pk).first()
+    if user is None:
+        user = User.objects.filter(person_id=person.pk).first()
     if user is not None and (not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE):
         reasons.append("ACCOUNT_INACTIVE")
     membership_eligibility = evaluate_event_membership_eligibility(

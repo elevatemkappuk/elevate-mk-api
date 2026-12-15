@@ -1061,3 +1061,33 @@ details, other participants, capacity counts, historical tickets, credentials
 or cryptographic metadata are returned. Authorization denials use the existing
 privacy-safe audit path. Runtime endpoint and executed regression verification
 remain **Unverified** because tests are deferred.
+
+## Phase 3F.8 participation mutation authorization
+
+Join, Cancel, Rejoin and Reconfirm use the same explicit
+`CommunitySessionAuthentication` boundary as the personal read projection.
+Person identity is derived only from the authenticated User; no client-supplied
+Person or participation owner is accepted. Each command resolves the Event and
+caller-owned NATIVE/STAFF native participation server-side, rejects CRM and
+Mobile credentials, and reuses the existing lifecycle services for in-transaction
+eligibility, capacity, ticket, audit and notification enforcement.
+
+The mutation responses contain only the Phase 3F.7 privacy-safe projection.
+Conflict and stale-version errors are controlled; credentials and internal
+metadata are not returned. CSRF enforcement remains provided by the Django
+session authenticator. Runtime and PostgreSQL concurrency verification remain
+**Unverified** because tests are deferred.
+
+## Phase 3F.9 My Events authorization
+
+The My Events queryset requires the Community session boundary, active account,
+active Membership and eligible non-archived Person. It derives the Person only
+from the authenticated User and filters participation ownership before category
+classification, counting or pagination. CRM sessions, Mobile JWTs and anonymous
+requests are rejected; unpublished or subsequently hidden Events are included
+only when they have the caller's native participation.
+
+The response reuses the bounded personal projection and contains no other
+participants, contact details, capacity counts, internal identifiers, CRM
+metadata or credentials. Authorization denials retain the existing privacy-safe
+audit path. Runtime and query-efficiency verification remain **Unverified**.

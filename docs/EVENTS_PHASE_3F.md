@@ -193,21 +193,21 @@ Angular guards and signals do not constitute authorization.
 
 ## 5. Proposed Community API
 
-The personal participation read route is **Implemented / source-inspected**:
+The personal participation read, mutation and My Events routes are **Implemented / source-inspected**:
 
 ```text
 GET  /api/v1/community/events/{event_id}/participation/
-```
-
-The remaining participation mutation, My Events, QR, PDF and resend routes
-remain **Proposed / unimplemented**:
-
-```text
 POST /api/v1/community/events/{event_id}/participation/
 POST /api/v1/community/events/{event_id}/participation/cancel/
 POST /api/v1/community/events/{event_id}/participation/rejoin/
 POST /api/v1/community/events/{event_id}/participation/reconfirm/
 GET  /api/v1/community/my-events/
+```
+
+The remaining QR, PDF and resend routes remain **Proposed /
+unimplemented**:
+
+```text
 GET  /api/v1/community/events/{event_id}/ticket/
 GET  /api/v1/community/events/{event_id}/ticket/qr/
 GET  /api/v1/community/events/{event_id}/ticket/download/
@@ -386,6 +386,55 @@ Events, QR, PDF and resend endpoints remain unimplemented.
 **Unverified:** automated tests, runtime authentication rejection, owner-scope
 checks, feature-flag behavior, PostgreSQL behavior and Phase 9 security
 acceptance remain deferred.
+
+### Phase 3F.8 Community participation mutation checkpoint
+
+**Implemented / source-inspected:** Community-session-only Join, Cancel, Rejoin
+and Reconfirm commands reuse the Phase 3F.7 projection as their authoritative
+response. Join reuses native registration, capacity, credential issuance, audit
+and confirmation notification services; duplicate active registration returns
+`409 already_registered`, and Join never implicitly revives cancelled or
+expired participation.
+
+Cancel revokes the current ticket and releases derived capacity. Community
+owners may cancel after registration closing until Event start; cancellation
+after start is rejected. Rejoin accepts only cancelled or expired owned native
+or Staff-created native participation, reevaluates current requirements and
+issues a new current ticket. Reconfirm requires the current
+`reconfirmation_version`, uses the existing participant-response service and
+does not issue a replacement ticket.
+
+Join, Cancel and Rejoin accept an empty JSON object. Reconfirm requires
+`{"reconfirmation_version": <integer>}`. Controlled errors include
+`already_registered`, `stale_participation`, `stale_reconfirmation`,
+`reconfirmation_expired`, `event_unavailable`,
+`community_access_unavailable`, `invalid_participation_command` and
+`ticket_infrastructure_unavailable`.
+
+**Unverified:** automated and PostgreSQL concurrency tests, runtime CSRF and
+authorization checks, notification delivery behavior and Phase 9 security
+acceptance remain deferred. My Events, QR, PDF and resend remain unimplemented.
+
+### Phase 3F.9 My Events checkpoint
+
+**Implemented / source-inspected:** `GET /api/v1/community/my-events/` accepts
+`category=upcoming|past|cancelled`, `page` and bounded `page_size` parameters.
+It scopes the queryset to the authenticated Person before category filtering,
+counting or pagination, and includes only NATIVE and STAFF native participation.
+Results use deterministic Event start ordering and the Phase 3F.7 privacy-safe
+Event, participation, ticket-validity and action projection.
+
+Upcoming contains active registrations and Elevate MK-cancelled Events before
+their scheduled date. Past contains completed Events, treating an Event with
+no `end_at` as past at its start. Cancelled contains member/staff cancellation,
+expired reconfirmation and Elevate MK-cancelled Events after their scheduled
+date. Classification is read-only and does not materialize expiry or enqueue
+side effects. Native registration flags do not remove existing My Events access;
+Join/Rejoin actions remain flag-governed.
+
+**Unverified:** automated tests, query-count assertions, runtime owner isolation,
+timezone-boundary behavior, PostgreSQL behavior and Phase 9 security acceptance
+remain deferred. QR, PDF and resend actions remain unimplemented.
 
 Required acceptance includes positive and negative authorization, membership
 revocation, nonmember-eligible tickets, account deactivation, archival,
