@@ -89,6 +89,23 @@ class CommunityMyEventsApiTests(TestCase):
         self.assertIsNone(item["participation"]["reconfirmation_deadline"])
         self.assertFalse(item["actions"]["can_reconfirm"])
 
+    def test_cancelled_category_handles_historical_registration_without_current_ticket(self):
+        self.participation(
+            name="Cancelled without ticket",
+            start_at=self.now - timedelta(days=2),
+            event_status=Event.Status.CANCELLED,
+            lifecycle=EventParticipation.RegistrationLifecycle.CANCELLED,
+            status=EventParticipation.Status.CANCELLED,
+        )
+        self.community_session()
+
+        response = self.client.get("/api/v1/community/my-events/?category=cancelled")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertIsNone(response.data["results"][0]["participation"]["ticket"])
+        self.assertFalse(response.data["results"][0]["actions"]["can_view_ticket"])
+
     def test_external_participation_and_cross_member_rows_are_excluded(self):
         self.participation(name="External", start_at=self.now + timedelta(days=1), method=EventParticipation.RegistrationMethod.EXTERNAL)
         other = get_user_model().objects.create_user(email="other-my-events@example.com", password="test-pass-123")

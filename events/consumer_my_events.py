@@ -178,7 +178,8 @@ def build_my_events_projection(*, user, category="upcoming", page=1, page_size=2
         event = participation.event
         config = getattr(event, "registration_config", None)
         lifecycle = effective_registration_lifecycle(participation=participation, now=now)
-        ticket_model = getattr(participation, "current_tickets", [None])[0]
+        current_tickets = getattr(participation, "current_tickets", None) or []
+        ticket_model = current_tickets[0] if current_tickets else None
         ticket, ticket_valid = _ticket_projection(
             ticket=ticket_model, now=now, membership=membership,
             policy=config.eligibility_policy if config is not None else None,
