@@ -71,14 +71,23 @@ class CommunityMyEventsApiTests(TestCase):
         self.assertEqual(self.client.get("/api/v1/community/my-events/?category=cancelled").data["results"][0]["category"], "cancelled")
 
     def test_event_cancellation_and_expired_reconfirmation_are_cancelled_category(self):
-        self.participation(name="Cancelled Event", start_at=self.now + timedelta(days=1), event_status=Event.Status.CANCELLED)
+        cancelled = self.participation(name="Cancelled Event", start_at=self.now + timedelta(days=1), event_status=Event.Status.CANCELLED, lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        cancelled.reconfirmation_deadline = self.now + timedelta(hours=2)
+        cancelled.reconfirmation_version = 4
+        cancelled.save(update_fields=["reconfirmation_deadline", "reconfirmation_version"])
         self.participation(name="Expired Reconfirmation", start_at=self.now + timedelta(days=1), lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
         self.community_session()
         response = self.client.get("/api/v1/community/my-events/?category=cancelled")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["count"], 0)
         # The cancelled Event remains Upcoming until its scheduled date passes.
-        self.assertEqual(self.client.get("/api/v1/community/my-events/?category=upcoming").data["count"], 1)
+        upcoming = self.client.get("/api/v1/community/my-events/?category=upcoming")
+        self.assertEqual(upcoming.data["count"], 1)
+        item = upcoming.data["results"][0]
+        self.assertEqual(item["participation_state"], "CANCELLED")
+        self.assertFalse(item["participation"]["reconfirmation_required"])
+        self.assertIsNone(item["participation"]["reconfirmation_deadline"])
+        self.assertFalse(item["actions"]["can_reconfirm"])
 
     def test_external_participation_and_cross_member_rows_are_excluded(self):
         self.participation(name="External", start_at=self.now + timedelta(days=1), method=EventParticipation.RegistrationMethod.EXTERNAL)

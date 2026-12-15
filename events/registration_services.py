@@ -313,8 +313,16 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
 
 
 def effective_registration_lifecycle(*, participation, now=None):
-    """Return the read-only lifecycle projection without mutating on GET."""
+    """Return the read-only lifecycle projection without mutating on GET.
+
+    Event cancellation is an effective lifecycle boundary for every retained
+    participation.  The stored registration lifecycle remains historical, but
+    consumers must not present reconfirmation or other active participation
+    affordances after the Event has been cancelled.
+    """
     now = now or timezone.now()
+    if participation.event.status == Event.Status.CANCELLED:
+        return EventParticipation.RegistrationLifecycle.CANCELLED
     if _participation_expired(participation=participation, now=now):
         return EventParticipation.RegistrationLifecycle.EXPIRED
     return participation.registration_lifecycle
@@ -994,7 +1002,7 @@ def registration_metrics(*, event_id, now=None):
     cancelled = event_status == Event.Status.CANCELLED
     return {
         "total_going": 0 if cancelled else confirmed,
-        "occupied_capacity": confirmed + pending_reconfirmations,
+        "occupied_capacity": 0 if cancelled else confirmed + pending_reconfirmations,
         "pending_reconfirmations": 0 if cancelled else pending_reconfirmations,
     }
 

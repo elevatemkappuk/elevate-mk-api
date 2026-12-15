@@ -428,7 +428,13 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         metrics = registration_metrics(event_id=event.pk)
         config = EventRegistrationConfig.objects.filter(event=event).first()
         occupied = metrics["occupied_capacity"]
-        summary = {**metrics, "capacity": config.capacity if config else None, "remaining_capacity": max(config.capacity - occupied, 0) if config and config.capacity is not None else None}
+        summary = {
+            **metrics,
+            "capacity": config.capacity if config else None,
+            "remaining_capacity": None if event.status == Event.Status.CANCELLED else (
+                max(config.capacity - occupied, 0) if config and config.capacity is not None else None
+            ),
+        }
         response = paginator.get_paginated_response(rows)
         response.data["summary"] = summary
         return response

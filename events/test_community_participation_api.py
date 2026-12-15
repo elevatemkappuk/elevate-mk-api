@@ -137,6 +137,36 @@ class CommunityParticipationApiTests(TestCase):
         self.assertEqual(response.data["participation"]["reconfirmation_version"], 8)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_cancelled_event_overrides_reconfirmation_projection_without_mutating_history(self):
+        participation = EventParticipation.objects.create(
+            event=self.event, person=self.user.person,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            status=EventParticipation.Status.REGISTERED,
+            reconfirmation_deadline=self.now + timedelta(hours=2),
+            reconfirmation_version=9,
+        )
+        Ticket.objects.create(participation=participation)
+        self.event.status = Event.Status.CANCELLED
+        self.event.cancellation_reason = "Venue unavailable"
+        self.event.save(update_fields=["status", "cancellation_reason"])
+        self.community_session()
+
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["participation_state"], "CANCELLED")
+        self.assertEqual(response.data["participation"]["registration_lifecycle"], "CANCELLED")
+        self.assertFalse(response.data["participation"]["reconfirmation_required"])
+        self.assertIsNone(response.data["participation"]["reconfirmation_deadline"])
+        self.assertIsNone(response.data["participation"]["reconfirmation_version"])
+        self.assertFalse(response.data["actions"]["can_reconfirm"])
+        self.assertFalse(response.data["actions"]["can_cancel"])
+        self.assertFalse(response.data["participation"]["ticket"]["effective_valid"])
+        participation.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_participation_is_owner_scoped(self):
         EventParticipation.objects.create(
             event=self.event, person=self.user.person,
