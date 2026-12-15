@@ -54,6 +54,37 @@ were not changed or exercised against staging or production:
   responses, retry behavior and queue ownership in a non-production
   environment before release. No live provider delivery was performed here.
 
+## Phase 3G.4 cross-application acceptance — 2026-12-15
+
+Cross-application source review confirmed that Community personal Event routes
+use Event `public_id` UUIDs, CRM staff routes retain their existing contracts,
+and both Angular clients use credentialed session requests with CSRF handling.
+The API login throttle scopes are consumed by the existing CRM and Community
+authentication services; runtime throttle distribution is still a deployment
+requirement because the repository does not configure a shared cache backend.
+
+The Community external-navigation finding was corrected in the frontend by
+allowing only HTTPS targets for Event resources, profile LinkedIn links, and
+directory LinkedIn links. Community validation after the correction passed 41
+files and 267 tests, application/specification TypeScript checks, and the
+production build. CRM Phase 3G.2 evidence remains 160 files and 1,206 tests,
+with TypeScript and production build passing. API Phase 3G.1 evidence remains
+2,215 PostgreSQL-backed tests passed. These are repository-level results;
+staging/browser acceptance and provider delivery remain separate.
+
+Dependency evidence: CRM and Community `npm audit` reported zero known
+vulnerabilities. An API dependency vulnerability scan was not executed because
+no approved scanner (`pip-audit`, `safety`, `osv-scanner`, or `trivy`) is
+installed; API dependency status is therefore **Unverified**, not clean.
+
+Release blockers and operational prerequisites remain: shared/distributed
+throttle storage, gateway abuse protection, production HSTS at the TLS
+boundary, a configured notification worker, Brevo credentials/templates and
+provider verification, explicit Event feature-flag approval, ReportLab and
+API-owned branding asset verification, and authenticated staging/browser
+acceptance across CRM and Community. AUTH-001 remains an approved Accepted
+Risk and Django Admin remains unchanged and fully capable.
+
 ## Automatic test infrastructure
 
 `config/settings.py` sets `TEST_RUNNER` to
