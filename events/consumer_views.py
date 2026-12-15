@@ -42,7 +42,12 @@ from events.consumer_participation_commands import (
     community_reconfirm,
     community_rejoin,
 )
-from events.consumer_ticket import build_community_ticket_projection, render_community_ticket_qr
+from events.consumer_ticket import (
+    build_community_ticket_projection,
+    render_community_ticket_pdf,
+    render_community_ticket_qr,
+    _safe_ticket_filename,
+)
 from events.credentials import CredentialInfrastructureUnavailable
 
 
@@ -321,6 +326,34 @@ class CommunityEventTicketQrView(ConsumerEventBaseView, generics.GenericAPIView)
         except CredentialInfrastructureUnavailable:
             return Response({"detail": "Ticket rendering is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         response = HttpResponse(rendered, content_type="image/png")
+        return response
+
+
+class CommunityEventTicketDownloadView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only in-memory PDF for the owner's current ticket."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_event_ticket_download",
+        responses={200: OpenApiResponse(description="Current ticket PDF.")},
+        tags=["Community"],
+    )
+    def get(self, request, event_id):
+        try:
+            data = render_community_ticket_pdf(event_id=event_id, user=request.user, request=request)
+            projection = build_community_ticket_projection(event_id=event_id, user=request.user)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_download")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=event_id, operation="community_event_ticket_download")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
+        except CredentialInfrastructureUnavailable:
+            return Response({"detail": "Ticket rendering is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        response = HttpResponse(data, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{_safe_ticket_filename(projection["event"]["name"])}"'
         return response
 
 

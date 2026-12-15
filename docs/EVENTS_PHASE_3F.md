@@ -330,10 +330,12 @@ Personal QR/PDF responses are authenticated, Community-session-only,
 owner-scoped, dynamically revalidated and returned with `Cache-Control:
 private, no-store` and `Referrer-Policy: no-referrer`.
 
-PDF is proposed as an ephemeral API-generated `application/pdf` response with
-safe `Content-Disposition`. ReportLab is the proposed dependency, pending
-approval. `pypdf` is not a layout engine. Branding assets, fonts, timezone,
-accessibility, localization and filename conventions require approval.
+PDF is implemented as an ephemeral API-generated `application/pdf` response
+with a safe `Content-Disposition`. It uses the pinned `reportlab==4.4.4`
+dependency and the API-owned `assets/branding/elevate-mk-logo.png` asset.
+The single-page A5 document wraps long Event, venue and participant fields,
+embeds the existing secure QR image, and is generated entirely in memory.
+`pypdf` remains a validation/document-reading dependency, not a layout engine.
 
 Downloaded files cannot be remotely deleted; only backend validation of their
 embedded credential can reject later use.
@@ -457,7 +459,8 @@ Hardening.
 8. 3F.8 — Community participation mutation endpoints.
 9. 3F.9 — My Events backend.
 10. 3F.10 — Secure QR and current-ticket API.
-11. 3F.11 — Branded PDF generation.
+11. 3F.11 — Branded PDF generation (implemented; runtime and Phase 9
+    verification remain deferred).
 12. 3F.12 — Self-service ticket resend.
 13. 3F.13–3F.16 — Community frontend implementation.
 14. Phase 9 — Final Hardening: regression, security review, browser/UAT and

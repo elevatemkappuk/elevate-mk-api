@@ -1,12 +1,15 @@
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
+from pypdf import PdfReader
 
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
+from events.registration_services import render_opaque_ticket_qr_png
 from memberships.models import Membership
 
 
@@ -140,3 +143,42 @@ class CommunityTicketApiTests(TestCase):
         render_qr.assert_not_called()
         participation.refresh_from_db()
         self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+
+    def test_pdf_download_is_branded_private_and_contains_only_ticket_fields(self):
+        self.event.name = "A Very Long Community Event Name That Must Wrap Safely"
+        self.event.location_name = "A venue with a deliberately long address that must wrap correctly"
+        self.event.save(update_fields=["name", "location_name"])
+        self.community_session()
+        qr_bytes = render_opaque_ticket_qr_png("synthetic-credential-payload")
+        with patch("events.consumer_ticket.render_ticket_qr", return_value=qr_bytes), patch(
+            "events.consumer_ticket.retrieve_ticket_credential", return_value="synthetic-credential"
+        ):
+            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+        self.assertRegex(response["Content-Disposition"], r'^attachment; filename="elevate-mk-[a-z0-9-]+-ticket\.pdf"$')
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+        self.assertIn("EVENT TICKET", text)
+        self.assertIn("A Very Long Community Event Name", text)
+        self.assertIn("FREE ADMISSION", text)
+        self.assertIn(str(self.ticket.public_id), text)
+        self.assertNotIn("synthetic-credential", text)
+
+    def test_pdf_download_preserves_valid_access_when_native_registration_is_disabled(self):
+        self.community_session()
+        qr_bytes = render_opaque_ticket_qr_png("synthetic-credential-payload")
+        with self.settings(EVENTS_NATIVE_REGISTRATION_ENABLED=False), patch(
+            "events.consumer_ticket.render_ticket_qr", return_value=qr_bytes
+        ), patch("events.consumer_ticket.retrieve_ticket_credential", return_value="synthetic-credential"):
+            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+        self.assertEqual(response.status_code, 200)
+
+    def test_pdf_download_is_denied_for_replaced_ticket(self):
+        self.ticket.is_current = False
+        self.ticket.status = Ticket.Status.REPLACED
+        self.ticket.save(update_fields=["is_current", "status"])
+        self.community_session()
+        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+        self.assertEqual(response.status_code, 404)

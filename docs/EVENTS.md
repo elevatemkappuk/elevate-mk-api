@@ -1562,7 +1562,17 @@ restores effective validity without issuing a replacement ticket.
 All commands derive Person from the authenticated User, require the Community
 session boundary and CSRF protection, exclude external/Eventbrite records, and
 preserve existing audit, capacity, notification and transaction guarantees.
-My Events is implemented separately; PDF and resend commands remain deferred.
+My Events is implemented separately. The Community current-ticket PDF download
+is implemented separately; ticket resend remains deferred.
+
+The PDF download is a Community-session-only, owner-scoped
+`GET /api/v1/community/events/<event-id>/ticket/download/` response. It uses
+the API-owned Elevate MK logo and pinned `reportlab==4.4.4` to generate a
+single-page in-memory PDF containing the current ticket metadata and existing
+secure QR. It returns `application/pdf` with private/no-store and no-referrer
+headers, never persists the document or exposes credentials, and revalidates
+the current ticket after rendering. Runtime and Phase 9 verification remain
+outstanding.
 
 ## Phase 3F.9 My Events API
 

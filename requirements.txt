@@ -1,5 +1,6 @@
 Django==6.1
 Pillow==11.3.0
+reportlab==4.4.4
 cryptography==45.0.7
 qrcode==8.2
 pypdf==7.3.0
