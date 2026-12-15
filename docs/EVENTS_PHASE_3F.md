@@ -1,7 +1,7 @@
 # Events Phase 3F — Community Participation and Native Free Ticketing
 
-Status: **Phase 3F.7 implemented / source-inspected; runtime acceptance
-unverified.** This document records the approved Phase 3F requirements, the
+Status: **Phase 3F implementation complete / source-inspected; final functional,
+automated and security acceptance deferred to Phase 9.** This document records the approved Phase 3F requirements, the
 Phase 3F.2/3F.2A architecture corrections, and the implementation sequence.
 Automated tests, browser checks, worker execution, and final security acceptance
 remain deferred until Phase 9 — Final Hardening.
@@ -38,8 +38,10 @@ downloaded files; and AUTH-001 remediation.
 - **Deferred** — intentionally outside the current implementation stage.
 - **Blocked** — security, integrity or compatibility evidence must be resolved first.
 
-Current status: **Approved requirements / Phase 3F.7 implemented in source /
-remaining Phase 3F lifecycle stages not implemented / Unverified at runtime**.
+Current status: **Approved requirements / Phase 3F.4A–3F.16 implemented in the
+API, CRM and Community source / selected local runtime checks completed /
+automated, concurrency, independent security and full browser acceptance
+deferred to Phase 9**.
 
 ### Phase 3F.4A implementation checkpoint
 
@@ -204,8 +206,8 @@ POST /api/v1/community/events/{event_public_id}/participation/reconfirm/
 GET  /api/v1/community/my-events/
 ```
 
-The QR route is implemented; PDF and resend remain **Proposed /
-unimplemented**:
+The current-ticket, QR, PDF and resend routes are **Implemented /
+source-inspected**:
 
 ```text
 GET  /api/v1/community/events/{event_public_id}/ticket/
@@ -525,7 +527,70 @@ Evidence includes `events/registration_services.py`, `memberships/views.py`,
 `docs/AUTHENTICATION.md`, `docs/AUTHORIZATION.md` and
 `docs/MEDIA_DELIVERY.md`.
 
-The Community frontend remains proposed and is not implemented here. The
-backend 3F.4A and 3F.4B checkpoints above are source-inspected but not
-runtime-verified. This document does not remediate AUTH-001 and does not
-authorize code, migration, dependency, deployment or feature-flag changes.
+The Community frontend is implemented in the separate
+`elevate-mk-community` repository. The API remains authoritative for all
+personal projections, lifecycle decisions and authorization. This document
+does not remediate AUTH-001 and does not authorize code, migration, dependency,
+deployment or feature-flag changes.
+
+## 16. Phase 3F completion and acceptance record
+
+The numbered register in section 3 contains all 24 approved stakeholder
+decisions and remains the cross-repository requirements baseline. The
+Phase 3F.4A–3F.16 backend, CRM and Community source changes are implemented
+and source-inspected. The API remains the authoritative boundary for
+eligibility, lifecycle state, effective ticket validity, ownership and
+available actions.
+
+Implemented/source-inspected functionality includes policy-specific
+Membership eligibility; canonical transaction ordering and notification
+validation; governed Staff CRM Membership ending; overdue reconfirmation
+expiry; CRM eligibility-impact preview and confirmation; Community-session
+participation reads and mutations; My Events; current-ticket metadata and
+secure QR; ReportLab PDF generation; and ticket email resend. Staff-created
+native registrations retain their STAFF method/source while an eligible
+Community owner may rejoin them; the Community actor is audited, historical
+tickets remain historical, and only one current ticket/capacity reservation
+is maintained.
+
+Manual verification identified and the implementation corrected the CRM
+eligibility-review bypass and stale-preview feedback, digest consistency,
+CRM status/reason presentation and layout, settings cancel/discard/stale
+warning/date-time validation, publication validation feedback, Community
+button styling, effective ticket labels, Event-cancellation precedence,
+paused wording, Staff-registration rejoin, the PDF `TA_RIGHT` import, and the
+My Events Cancelled empty-current-ticket `IndexError`. These are recorded as
+corrected source findings; a manual scenario is passed only where a
+successful retest was explicitly recorded. No blanket manual acceptance is
+claimed.
+
+Automated regression tests were added across the repositories but were not
+executed under the pre-Phase-9 testing policy. Source inspection, Django
+system checks, TypeScript checks, builds and controlled local requests are
+separate evidence classes and must not be represented as automated test or
+security acceptance. A controlled local request for the affected Cancelled
+My Events path returned HTTP 200 after the empty-ticket correction; this is
+path-specific evidence, not full endpoint acceptance.
+
+Operational requirements remain explicit: `EVENTS_NATIVE_REGISTRATION_ENABLED`
+controls native Join/Rejoin availability without removing access to existing
+eligible participation and valid tickets; `EVENTS_NOTIFICATION_DELIVERY_ENABLED`
+controls delivery, and queued/requested notifications are not proof of
+delivery. The notification worker, Brevo configuration, templates and
+provider responses must be verified before delivery acceptance. ReportLab is
+pinned at 4.4.4 and uses the API-owned `assets/branding/elevate-mk-logo.png`;
+generated sample PDFs and temporary diagnostics are excluded from release
+changes.
+
+Phase 9 — Final Hardening remains required for full API/CRM/Community
+regression suites and browser/UAT; PostgreSQL lock, concurrency, rollback,
+duplicate-side-effect and stale-confirmation verification; an independent
+OWASP security audit and access-control checklist; complete runtime
+authentication, CSRF, ownership, feature-flag, worker, provider, credential,
+cache and resend verification; and outstanding build/system checks. The
+latest CRM production-build attempt remains blocked by environment `spawn
+EPERM`; any manual checks without an explicit successful retest remain
+unconfirmed. AUTH-001 remains unresolved and outside Phase 3F. Django Admin
+Membership-ending governance remains a documented limitation: Admin paths
+were not changed and may bypass the governed ending service. Deployment and
+feature activation require explicit approval.

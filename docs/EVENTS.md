@@ -1611,3 +1611,38 @@ authoritative current version only for pending reconfirmation; otherwise it is
 `null`. Clients must submit that value to the reconfirmation command and must
 surface the existing stale-version response rather than retrying with a derived
 or cached value.
+
+## Phase 3F consolidated acceptance record
+
+The numbered requirements and all 24 approved stakeholder decisions are
+maintained in [EVENTS_PHASE_3F.md](EVENTS_PHASE_3F.md). Phase 3F backend
+source implements policy-specific Membership eligibility, governed
+Membership-ending consequences, reconfirmation expiry correction, CRM
+eligibility-impact preview/confirmation, Community personal participation and
+My Events APIs, current-ticket/QR/PDF delivery and self-service resend.
+
+The Community personal routes use public UUIDs, Community sessions and
+owner-scoped projections. They include Staff-created native registrations and
+exclude Eventbrite/external participation. Effective ticket validity, Event
+cancellation precedence, available actions and reconfirmation versions are
+backend-authoritative. ReportLab 4.4.4 renders PDFs in memory using the
+API-owned branding asset; generated samples and temporary diagnostics are not
+release artifacts. `EVENTS_NATIVE_REGISTRATION_ENABLED` and
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED` remain deployment-controlled and were
+not activated here. The notification worker, Brevo configuration, templates
+and provider responses must be verified before delivery acceptance; queued or
+requested is not delivered.
+
+Manual verification found and source corrections addressed eligibility-impact
+bypass and digest/stale-preview handling, effective status and Event
+cancellation projections, Staff-registration rejoin, the My Events Cancelled
+empty-ticket failure and PDF rendering. These are corrected findings, not a
+blanket manual pass; only explicitly successful retests are accepted. Added
+automated tests were not executed. Phase 9 requires full API/CRM/Community
+regression suites and browser/UAT, PostgreSQL concurrency/rollback and
+duplicate-side-effect verification, independent OWASP review, complete
+authorization/CSRF/ownership/credential/cache/resend/runtime checks, and all
+outstanding build/system checks. AUTH-001 remains unresolved. Django Admin
+Membership-ending governance was not changed and remains a known deferred
+limitation. Deployment, feature activation and final acceptance require
+explicit approval.
