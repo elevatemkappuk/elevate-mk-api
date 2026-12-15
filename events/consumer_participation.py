@@ -94,7 +94,10 @@ def build_community_participation_projection(*, event_id, user, now=None):
     can_join = participation is None and availability == "AVAILABLE" and eligible
     can_rejoin = can_cancel = can_reconfirm = False
     if participation is not None:
-        if lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED and availability == "AVAILABLE" and eligible:
+        if lifecycle in {
+            EventParticipation.RegistrationLifecycle.CANCELLED,
+            EventParticipation.RegistrationLifecycle.EXPIRED,
+        } and availability == "AVAILABLE" and eligible:
             can_rejoin = staff_rejoin_action_eligibility(participation=participation, now=now)["allowed"]
         if lifecycle in {EventParticipation.RegistrationLifecycle.CONFIRMED, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION} and eligible:
             can_cancel = cancellation_action_eligibility(participation=participation, now=now)["ordinary_allowed"]

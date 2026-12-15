@@ -349,14 +349,17 @@ def staff_registration_eligibility(*, participation, now=None):
 
 
 def staff_rejoin_action_eligibility(*, participation, now=None):
-    """Project whether staff may rejoin a cancelled participation.
+    """Project whether an eligible owner may rejoin a cancelled participation.
 
     The projection evaluates the real Person record and deliberately does not
     depend on contact fields included in a privacy-filtered response.
     """
     now = now or timezone.now()
     lifecycle = effective_registration_lifecycle(participation=participation, now=now)
-    if lifecycle != EventParticipation.RegistrationLifecycle.CANCELLED:
+    if lifecycle not in {
+        EventParticipation.RegistrationLifecycle.CANCELLED,
+        EventParticipation.RegistrationLifecycle.EXPIRED,
+    }:
         return {"allowed": False, "message": None}
     if participation.event.status == Event.Status.CANCELLED or participation.event.is_archived:
         return {"allowed": False, "message": None}
@@ -1066,7 +1069,18 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
         eligibility = evaluate_native_registration_eligibility(person=person, user=user, membership=membership, policy=config.eligibility_policy, now=now)
         if not eligibility["eligible"]:
             raise ValidationError({"registration": list(eligibility["reasons"])})
-        if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.NATIVE:
+        if (
+            participation is not None
+            and participation.registration_method != EventParticipation.RegistrationMethod.NATIVE
+            and not (
+                allow_rejoin
+                and participation.registration_method == EventParticipation.RegistrationMethod.STAFF
+                and participation.registration_lifecycle in {
+                    EventParticipation.RegistrationLifecycle.CANCELLED,
+                    EventParticipation.RegistrationLifecycle.EXPIRED,
+                }
+            )
+        ):
             raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
         if participation is not None and participation.registration_lifecycle in {
             EventParticipation.RegistrationLifecycle.CONFIRMED,
@@ -1106,7 +1120,7 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
         if config.first_registration_at is None:
             config.first_registration_at = now
             config.save(update_fields=["first_registration_at", "updated_at"])
-        _audit(action=action, actor=user, participation=participation, metadata={"registration_method": EventParticipation.RegistrationMethod.NATIVE}, request=request)
+        _audit(action=action, actor=user, participation=participation, metadata={"registration_method": participation.registration_method}, request=request)
         enqueue_event_notification(participation=participation, kind="REGISTRATION_CONFIRMED" if action == AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED else "REGISTRATION_REJOINED", ticket=ticket)
         return participation, ticket
 

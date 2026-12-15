@@ -8,9 +8,11 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
+from audit.models import AuditEvent
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.registration_services import TicketCredential
 from memberships.models import Membership
+from notifications.models import TransactionalEmailJob
 
 
 class CommunityParticipationApiTests(TestCase):
@@ -213,6 +215,54 @@ class CommunityParticipationApiTests(TestCase):
         self.assertEqual(response.data["participation"]["registration_method"], "STAFF")
         self.assertIn("reference", response.data["participation"]["ticket"])
         self.assertNotIn("credential", response.data["participation"]["ticket"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    @patch("events.registration_services.SecureTicketCredentialService", FakeCredentialIssuer)
+    def test_staff_registration_can_be_cancelled_and_rejoined_through_community(self):
+        participation = EventParticipation.objects.create(
+            event=self.event,
+            person=self.user.person,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            status=EventParticipation.Status.REGISTERED,
+            registered_at=self.now,
+        )
+        original_ticket = Ticket.objects.create(participation=participation)
+        self.community_session()
+        base_url = f"/api/v1/community/events/{self.event.public_id}/participation/"
+
+        cancel_response = self.client.post(f"{base_url}cancel/", {}, format="json")
+        self.assertEqual(cancel_response.status_code, 200, cancel_response.data)
+        self.assertTrue(cancel_response.data["actions"]["can_rejoin"])
+        participation.refresh_from_db()
+        original_ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CANCELLED)
+        self.assertFalse(original_ticket.is_current)
+
+        rejoin_response = self.client.post(f"{base_url}rejoin/", {}, format="json")
+        self.assertEqual(rejoin_response.status_code, 200, rejoin_response.data)
+        participation.refresh_from_db()
+        current_tickets = list(Ticket.objects.filter(participation=participation, is_current=True))
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        self.assertEqual(participation.registration_method, EventParticipation.RegistrationMethod.STAFF)
+        self.assertEqual(len(current_tickets), 1)
+        self.assertTrue(rejoin_response.data["participation"]["ticket"]["effective_valid"])
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.EVENT_REGISTRATION_REJOINED,
+                actor_user=self.user,
+                entity_type="EventParticipation",
+                entity_id=str(participation.pk),
+                metadata__registration_method=EventParticipation.RegistrationMethod.STAFF,
+            ).exists()
+        )
+        self.assertTrue(
+            TransactionalEmailJob.objects.filter(
+                participation=participation,
+                notification_kind="REGISTRATION_REJOINED",
+                ticket=current_tickets[0],
+            ).exists()
+        )
 
     def test_unpublished_event_is_available_only_when_owned(self):
         self.event.publication_status = Event.PublicationStatus.UNPUBLISHED
