@@ -112,3 +112,22 @@ class CommunityMyEventsApiTests(TestCase):
         response = self.client.get("/api/v1/community/my-events/?category=upcoming")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["results"][0]["event"]["public_id"], str(event_participation.event.public_id))
+
+    def test_my_events_exposes_pending_version_and_null_for_other_lifecycles(self):
+        pending = self.participation(
+            name="Pending version", start_at=self.now + timedelta(days=1),
+            lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        )
+        pending.reconfirmation_deadline = self.now + timedelta(hours=2)
+        pending.reconfirmation_version = 11
+        pending.save(update_fields=["reconfirmation_deadline", "reconfirmation_version"])
+        self.participation(name="Confirmed version", start_at=self.now + timedelta(days=2))
+        self.community_session()
+        response = self.client.get("/api/v1/community/my-events/?category=upcoming")
+        self.assertEqual(response.status_code, 200)
+        versions = {
+            item["event"]["name"]: item["participation"]["reconfirmation_version"]
+            for item in response.data["results"]
+        }
+        self.assertEqual(versions["Pending version"], 11)
+        self.assertIsNone(versions["Confirmed version"])

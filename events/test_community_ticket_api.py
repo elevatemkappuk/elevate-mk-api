@@ -80,6 +80,23 @@ class CommunityTicketApiTests(TestCase):
         self.assertEqual(response.data["participation"]["registration_method"], "STAFF")
         self.assertTrue(response.data["ticket"]["effective_valid"])
 
+    def test_ticket_projection_exposes_current_reconfirmation_version_only_when_required(self):
+        participation = self.ticket.participation
+        participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION
+        participation.reconfirmation_deadline = self.now + timedelta(hours=2)
+        participation.reconfirmation_version = 13
+        participation.save(update_fields=["registration_lifecycle", "reconfirmation_deadline", "reconfirmation_version"])
+        self.community_session()
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["participation"]["reconfirmation_version"], 13)
+
+        participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CONFIRMED
+        participation.save(update_fields=["registration_lifecycle"])
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["participation"]["reconfirmation_version"])
+
     def test_ticket_metadata_is_not_available_to_another_member(self):
         other = get_user_model().objects.create_user(
             email="other-ticket-member@example.com",

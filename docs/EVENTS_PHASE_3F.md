@@ -427,6 +427,22 @@ authorization checks, notification delivery behavior and Phase 9 security
 acceptance remain deferred. My Events, QR, PDF and resend are implemented but
 remain runtime-unverified.
 
+### Phase 3F.15A Reconfirmation version projection contract
+
+The Community participation, My Events and current ticket detail projections
+now expose a consistent nullable `reconfirmation_version` integer inside their
+participation object. It contains the authoritative
+`EventParticipation.reconfirmation_version` only while the current lifecycle
+is `PENDING_RECONFIRMATION`; it is `null` for all other lifecycle states and
+for ticket projections without an active reconfirmation requirement. Community
+reconfirmation continues to require the client to submit this value, and the
+existing locked participant-response service remains authoritative for stale
+version rejection. No credentials, internal identifiers or staff-only metadata
+are exposed by this additive field.
+
+**Unverified:** automated tests and runtime stale-version behavior remain
+deferred to Phase 9 — Final Hardening.
+
 ### Phase 3F.9 My Events checkpoint
 
 **Implemented / source-inspected:** `GET /api/v1/community/my-events/` accepts

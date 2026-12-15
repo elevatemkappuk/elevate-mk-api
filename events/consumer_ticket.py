@@ -64,6 +64,7 @@ def build_community_ticket_projection(*, event_id, user, now=None):
             "registration_method": participation_projection["participation"]["registration_method"],
             "reconfirmation_required": participation_projection["participation"]["reconfirmation_required"],
             "reconfirmation_deadline": participation_projection["participation"]["reconfirmation_deadline"],
+            "reconfirmation_version": participation_projection["participation"]["reconfirmation_version"],
         },
         "ticket": ticket_projection,
     }

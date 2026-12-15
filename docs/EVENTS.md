@@ -1603,3 +1603,11 @@ Past uses timezone-aware completion rules and treats no-end Events as past at
 start; Cancelled includes member/staff cancellation, expired reconfirmation and
 Events cancelled after their scheduled date. Reads do not materialize expiry,
 issue tickets or enqueue notifications.
+### Community reconfirmation version contract
+
+Community participation, My Events and current ticket detail responses include
+`participation.reconfirmation_version` as a nullable integer. The field is the
+authoritative current version only for pending reconfirmation; otherwise it is
+`null`. Clients must submit that value to the reconfirmation command and must
+surface the existing stale-version response rather than retrying with a derived
+or cached value.

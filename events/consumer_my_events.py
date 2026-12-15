@@ -206,6 +206,7 @@ def build_my_events_projection(*, user, category="upcoming", page=1, page_size=2
                 "registration_method": participation.registration_method,
                 "reconfirmation_required": lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
                 "reconfirmation_deadline": participation.reconfirmation_deadline if lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION else None,
+                "reconfirmation_version": participation.reconfirmation_version if lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION else None,
                 "ticket": ticket,
             },
             "registration": {"availability": availability},

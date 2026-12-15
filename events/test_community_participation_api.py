@@ -113,6 +113,28 @@ class CommunityParticipationApiTests(TestCase):
         self.assertIn("Authorization", response["Vary"])
         self.assertIn("Cookie", response["Vary"])
         self.assertEqual(set(response.data["participation"]["ticket"]), {"reference", "status", "effective_valid"})
+        self.assertIsNone(response.data["participation"]["reconfirmation_version"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_pending_reconfirmation_exposes_authoritative_version(self):
+        participation = EventParticipation.objects.create(
+            event=self.event, person=self.user.person,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            status=EventParticipation.Status.REGISTERED,
+            reconfirmation_deadline=self.now + timedelta(hours=2),
+            reconfirmation_version=7,
+        )
+        self.community_session()
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["participation"]["reconfirmation_version"], 7)
+
+        participation.reconfirmation_version = 8
+        participation.save(update_fields=["reconfirmation_version"])
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["participation"]["reconfirmation_version"], 8)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_participation_is_owner_scoped(self):
