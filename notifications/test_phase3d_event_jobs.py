@@ -1,9 +1,10 @@
 from datetime import timedelta
+import threading
 from uuid import uuid4
 from unittest.mock import patch
 
-from django.db import IntegrityError
-from django.test import TestCase, override_settings
+from django.db import IntegrityError, connection
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnless
 from django.utils import timezone
 
 from events.credentials import SecureTicketCredentialService
@@ -351,3 +352,48 @@ class Phase3DEventNotificationTests(TestCase):
         self.participation.save(update_fields=["registration_lifecycle", "status", "updated_at"])
         job = enqueue_event_notification(participation=self.participation, kind="REGISTRATION_CANCELLED")
         self.assertIsNone(_event_notification_eligibility_error(job=job, participation=self.participation, ticket=None))
+
+
+@skipUnless(connection.vendor == "postgresql", "Row-lock ordering requires PostgreSQL")
+class Phase3FNotificationConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_concurrent_final_validation_uses_one_deterministic_lock_order(self):
+        person = Person.objects.create(first_name="Concurrent", last_name="Member", primary_email="concurrent@example.com")
+        event = Event.objects.create(name="Concurrent Event", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London")
+        EventRegistrationConfig.objects.create(event=event, eligibility_policy={"require_active_membership": False})
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=2),
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+        )
+        job = enqueue_event_notification(participation=participation, kind="EVENT_CHANGED")
+        job.status = TransactionalEmailJob.Status.PROCESSING
+        job.save(update_fields=["status", "updated_at"])
+
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def validate_in_worker_connection():
+            connection.close()
+            try:
+                barrier.wait(timeout=5)
+                results.append(_revalidate_event_before_provider(job.pk))
+            except Exception as exc:  # pragma: no cover - asserted by the parent thread
+                errors.append(exc)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=validate_in_worker_connection) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results), [True, True])

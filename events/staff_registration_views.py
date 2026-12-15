@@ -17,6 +17,7 @@ from events.registration_services import (
     cancel_registration, cancel_staff_participation, evaluate_ticket_validity, override_registration_lifecycle,
     register_staff_participation, replace_ticket, request_reconfirmation,
     resend_ticket_notification, registration_metrics, staff_reconfirm_contact, update_registration_config,
+    preview_eligibility_policy_impact, confirm_eligibility_policy_impact,
     effective_registration_lifecycle,
     staff_registration_eligibility, staff_rejoin_action_eligibility,
     staff_reconfirmation_action_eligibility,
@@ -24,7 +25,7 @@ from events.registration_services import (
     override_registration_config,
 )
 from events.staff_registration_serializers import (
-    EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer,
+    EligibilityImpactConfirmSerializer, EligibilityImpactPreviewSerializer, EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer,
     ParticipationProjectionSerializer, StaffParticipationCreateSerializer,
 )
 from events.views import EventsBaseView, permitted
@@ -123,7 +124,7 @@ def _attach_bounded_notification_history(participations, *, limit=NOTIFICATION_H
 
 def _validation(exc):
     detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
-    stale = isinstance(detail, dict) and any(key in detail for key in ("revision", "registration_version", "reconfirmation_version"))
+    stale = isinstance(detail, dict) and any(key in detail for key in ("revision", "registration_version", "reconfirmation_version", "eligibility_impact"))
     return Response(detail, status=status.HTTP_409_CONFLICT if stale else status.HTTP_400_BAD_REQUEST)
 
 
@@ -257,6 +258,42 @@ class StaffRegistrationConfigView(EventsBaseView, APIView):
         except DjangoValidationError as exc:
             return _validation(exc)
         return Response({"event_id": int(pk), "config": _config_payload(config)})
+
+
+class StaffEligibilityImpactPreviewView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        serializer = EligibilityImpactPreviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = preview_eligibility_policy_impact(
+                event_id=pk,
+                actor=request.user,
+                request=request,
+                **serializer.validated_data,
+            )
+        except DjangoPermissionDenied as exc:
+            return _participation_denial(request, operation="eligibility_impact_preview", entity_id=pk)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        return Response(result)
+
+
+class StaffEligibilityImpactConfirmView(EventsBaseView, APIView):
+    def post(self, request, pk):
+        serializer = EligibilityImpactConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = confirm_eligibility_policy_impact(
+                event_id=pk,
+                actor=request.user,
+                request=request,
+                **serializer.validated_data,
+            )
+        except DjangoPermissionDenied as exc:
+            return _participation_denial(request, operation="eligibility_impact_confirm", entity_id=pk)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        return Response(result)
 
 
 class StaffRegistrationPersonSearchView(EventsBaseView, APIView):

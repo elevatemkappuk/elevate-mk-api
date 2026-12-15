@@ -1,6 +1,6 @@
 # Events Phase 3F — Community Participation and Native Free Ticketing
 
-Status: **Phase 3F.4A implemented / source-inspected; runtime acceptance
+Status: **Phase 3F.5B implemented / source-inspected; runtime acceptance
 unverified.** This document records the approved Phase 3F requirements, the
 Phase 3F.2/3F.2A architecture corrections, and the implementation sequence.
 Automated tests, browser checks, worker execution, and final security acceptance
@@ -38,7 +38,7 @@ downloaded files; and AUTH-001 remediation.
 - **Deferred** — intentionally outside the current implementation stage.
 - **Blocked** — security, integrity or compatibility evidence must be resolved first.
 
-Current status: **Approved requirements / Phase 3F.4A implemented in source /
+Current status: **Approved requirements / Phase 3F.5B implemented in source /
 remaining Phase 3F lifecycle stages not implemented / Unverified at runtime**.
 
 ### Phase 3F.4A implementation checkpoint
@@ -55,10 +55,57 @@ suppressed solely by ticket invalidity. Owner ticket/reconfirmation denials also
 use the existing privacy-safe authorization-denial audit path, and archived
 Persons cannot enter owner reconfirmation.
 
-**Still outstanding:** Membership-ending mutations, Django Admin governance,
-notification lock-order standardisation, overdue reconfirmation remediation,
-eligibility impact review, Community endpoints, and Phase 9 validation. The
+**Still outstanding:** eligibility impact review, Community endpoints, and
+Phase 9 validation. The
 broader Membership lifecycle security finding is therefore not resolved.
+
+### Phase 3F.4B implementation checkpoint
+
+**Implemented / source-inspected:** lifecycle, credential and notification
+transactions follow the documented lock-order matrix. Notification preparation
+and final validation no longer acquire NotificationJob before the Event
+resource rows. A PostgreSQL-aware concurrent final-validation regression test
+was added but not executed.
+
+**Unverified:** runtime deadlock prevention, lock wait behavior, concurrent
+ticket replacement/cancellation interactions and provider-boundary acceptance.
+
+### Phase 3F.4C implementation checkpoint
+
+**Implemented / source-inspected:** `memberships.services.end_membership()` and
+`end_memberships()` are the shared governed Membership-ending service used by
+the Staff CRM API. Django Admin was explicitly excluded from this phase and
+remains an existing, ungoverned Membership mutation path; no Admin files or
+behaviour were changed.
+
+The service locks `User → Person → Membership → Event →
+EventRegistrationConfig → EventParticipation → Ticket → NotificationJob`,
+revalidates the Membership policy under lock, and atomically persists the
+Membership transition, members-only participation cancellation, ticket
+revocation, derived capacity release, cancellation notification and audit
+events. Non-member-eligible and external/Eventbrite participation is preserved.
+Existing cancellation jobs are locked and checked by current registration
+version to prevent duplicate side effects. Reactivation does not restore
+cancelled participation or revoked tickets.
+
+**Known limitation / unverified:** Django Admin can bypass the governed service
+and its lifecycle side effects until a separately approved Admin-governance
+phase. PostgreSQL concurrency and rollback execution, provider delivery
+behavior, and final security acceptance remain unverified.
+
+### Phase 3F.4D implementation checkpoint
+
+**Implemented / source-inspected:** significant Event-change reconfirmation
+now materializes overdue pending participation expiry while holding the Event,
+Participation and current Ticket locks before considering a new deadline. The
+existing expiry path revokes the ticket, releases derived capacity, records the
+expiry audit, and prevents a new Event-change notification. Expired rows are
+excluded from later changes, while non-expired pending rows retain the existing
+deadline behavior. No new deadline-extension policy was introduced.
+
+**Unverified:** PostgreSQL lock-wait behavior, concurrent reconfirmation versus
+Event-change execution, notification-provider behavior, and runtime duplicate
+side-effect prevention. Tests were added but not executed.
 
 ## 3. Approved stakeholder decisions
 
@@ -194,35 +241,49 @@ no alternative former-member self-service ticket retrieval channel.
 
 ## 7. Governed Membership ending
 
-The API endpoint and Django Admin must delegate to one governed Membership-ending
-service. It locks Person and Membership, identifies applicable native active
-participations, locks affected Event/config/participation/ticket rows in
-deterministic order, re-evaluates the current policy, and transactionally
-cancels, revokes, releases capacity, queues cancellation notifications and
-audits the result. Imports, migrations and historical reconciliation must not
-acquire these side effects implicitly.
+The CRM API delegates to one governed Membership-ending service. It locks
+identity and affected Event rows in deterministic order,
+re-evaluates the current policy, transactionally cancels applicable native
+participations, revokes tickets, releases derived capacity, queues one
+cancellation notification and audits the result. Imports, migrations and
+historical reconciliation do not acquire these side effects implicitly.
+Django Admin integration is explicitly excluded: its existing direct mutation
+path remains a known deferred lifecycle-governance limitation.
 
 ## 8. Transactions and lock ordering
 
-The proposed canonical order is:
+The canonical order is:
 
 ```text
 User → Person → Membership → Event → RegistrationConfig
 → Participation → CurrentTicket → NotificationJob
 ```
 
-When multiple Events or participants are affected, acquire rows in ascending
-primary-key order. Do not hold locks during PDF rendering, storage access or
-provider calls. The notification worker currently has an inversion: preparation
-locks Participation/Ticket before Job, while final validation locks Job before
-Participation/Ticket. Phase 3F.4B must standardize both paths.
+**Phase 3F.4B implemented / source-inspected:** Event lifecycle mutations use
+the canonical relative order, with genuinely unused identity rows skipped.
+Affected rows are acquired in ascending primary-key order for ordered
+querysets. Credential retrieval and verification lock identity and Event
+context before Participation and Ticket. Ticket resend cooldown checks lock
+matching NotificationJob rows after Ticket and before creating a new job.
+
+Notification preparation and final validation both acquire identity/context,
+Participation, Ticket, then NotificationJob. Final validation initially reads
+the job without a lock only to identify its resource, then re-locks and
+revalidates the job after the resource locks; ownership, status and resource
+identity are checked again before rendering. Provider calls remain outside the
+transaction, and provider uncertainty/retry semantics are unchanged.
+
+This is source evidence only. Runtime deadlock prevention, PostgreSQL lock
+behavior and concurrent delivery acceptance remain unverified until Phase 9.
 
 ## 9. Reconfirmation correction
 
 `reconfirm_registration()` is the participant-response operation. Staff
 `request_reconfirmation()` is not exposed to Community. Repeated Event changes
 must never revive an expired reconfirmation requirement: overdue pending rows
-must be expired before a new Event-change window is issued.
+are expired before a new Event-change window is issued. Expiry uses the shared
+locked path, so ticket invalidation, derived-capacity release, audit, and
+duplicate-safe lifecycle state are persisted atomically.
 
 Whether a still-active pending deadline may be extended by a later Event change
 remains an explicit product decision; either choice must preserve expiry and be
@@ -230,14 +291,31 @@ version/audit protected.
 
 ## 10. Staff eligibility impact review
 
-Current configuration updates require `EVENTS_EDIT` and revision checks but have
-no impact preview. Phase 3F.5 must define whether a dedicated
-eligibility-impact capability is approved; no check-in capability is introduced.
+**Implemented / source-inspected:** eligibility-policy changes use the existing
+`EVENTS_EDIT` capability and require `EVENTS_PARTICIPATION_READ` for the
+privacy-safe affected-participant projection. No new capability or role-default
+change was introduced. The preview and confirmation endpoints are:
+
+```text
+POST /events/{event_id}/registration/eligibility-impact/preview/
+POST /events/{event_id}/registration/eligibility-impact/confirm/
+```
 
 The proposed workflow is preview → safe affected-participant projection →
 explicit confirmation with expected revision and impact digest → locked
 revalidation → atomic cancellation/revocation/capacity/notification/audit.
 Changing Event eligibility must not grant unrestricted Person disclosure.
+The implemented endpoints issue a server-signed 15-minute token containing no
+personal information or ticket credentials. The token is bound to the actor,
+Event, configuration revision and proposed policy. Zero-impact changes remain
+ordinary updates; impacted changes require explicit confirmation and locked
+atomic cancellation, ticket revocation, capacity release, notification and
+audit persistence. Replay and stale confirmations are rejected without
+mutation.
+
+**Unverified:** PostgreSQL lock-wait behavior, provider delivery, runtime token
+expiry/replay behavior and complete concurrency acceptance. Tests were added but
+not executed.
 
 ## 11. QR and branded PDF
 
@@ -273,9 +351,7 @@ The following remain **Blocked / Unverified** until implementation and Phase 9:
 
 - policy-specific Membership enforcement in future PDF and personal endpoint
   paths, plus runtime verification of the implemented ticket/QR/notification
-  checks;
-- governed Django Admin Membership ending;
-- notification lock-order inversion;
+  and lock-order checks;
 - overdue reconfirmation revival;
 - horizontal identifier-substitution protection;
 - least-privilege impact-review authorization;
@@ -292,7 +368,8 @@ Hardening.
 
 1. 3F.4A — Shared policy-specific ticket eligibility.
 2. 3F.4B — Transaction lock-order standardisation and notification inversion.
-3. 3F.4C — Governed Membership-ending service and Django Admin integration.
+3. 3F.4C — Governed Membership-ending service through the Staff CRM API;
+   Django Admin governance remains explicitly deferred.
 4. 3F.4D — Overdue reconfirmation remediation.
 5. 3F.5 — Registration eligibility impact-review backend.
 6. 3F.6 — CRM eligibility impact-review UI.
@@ -314,6 +391,7 @@ Evidence includes `events/registration_services.py`, `memberships/views.py`,
 `docs/AUTHENTICATION.md`, `docs/AUTHORIZATION.md` and
 `docs/MEDIA_DELIVERY.md`.
 
-Phase 3F behavior is not implemented or runtime-verified. This document does
-not remediate AUTH-001 and does not authorize code, migration, dependency,
-deployment or feature-flag changes.
+The Community API and frontend behavior remain proposed and are not
+implemented. The backend 3F.4A and 3F.4B checkpoints above are source-inspected
+but not runtime-verified. This document does not remediate AUTH-001 and does
+not authorize code, migration, dependency, deployment or feature-flag changes.

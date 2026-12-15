@@ -60,6 +60,19 @@ Current backend rule:
 - the separately approved eligible Django superuser exception remains narrow
   and does not convert the technical identity into a Staff identity
 
+### Governed Membership ending
+
+Membership ending requires an active `CRM_ADMIN` or `CRM_MANAGER` role and is
+backend-authoritative through `memberships.services.end_membership()` and
+`end_memberships()` for the Staff CRM API. Django Admin is explicitly excluded
+from this phase and remains an existing direct mutation path that can bypass
+the governed lifecycle effects and auditing; no Admin files or behavior were
+changed.
+The service preserves the existing actor in Membership, participation, ticket
+and cancellation audit records and applies members-only Event consequences in
+one transaction. Authorization, lock behavior and rollback tests are added but
+runtime verification remains deferred until Phase 9.
+
 ### Phase 2.1 consumer Event audience policy
 
 The consumer Event selector is backend-authoritative and separate from CRM
@@ -996,6 +1009,26 @@ horizontal/vertical escalation, response exposure, and executed functional
 regression evidence remain **Unverified** because Phase 3C adds no routes and
 tests are intentionally not executed. Exact stakeholder 124-criterion numbered
 traceability remains outstanding; no numbered coverage is claimed.
+
+## Phase 3F.4D reconfirmation expiry authorization
+
+Significant Event changes materialize overdue pending reconfirmations through
+the existing locked expiry service before evaluating a new reconfirmation
+window. This preserves ticket revocation, derived-capacity release and audit
+attribution; expired participation cannot be revived by Event configuration
+changes. Runtime concurrency and end-to-end authorization verification remain
+unverified until Phase 9.
+
+## Phase 3F.5B eligibility impact authorization
+
+Eligibility-impact preview and confirmation reuse `EVENTS_EDIT` and require
+`EVENTS_PARTICIPATION_READ` for affected-participant projections. No new
+capability or role-default change was introduced. The backend binds signed
+15-minute confirmation tokens to the actor, Event, configuration revision and
+proposed policy. Contact details and ticket credentials are excluded. Ordinary
+configuration updates are rejected when they would invalidate existing native
+participation without explicit impact confirmation. Runtime authorization,
+concurrency and token replay verification remain unverified until Phase 9.
 
 ## Phase 3D credential and notification authorization
 
