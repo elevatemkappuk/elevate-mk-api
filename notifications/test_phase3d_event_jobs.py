@@ -13,11 +13,13 @@ from notifications.jobs import (
     _claim_next_job,
     _prepare_send,
     _process_claimed_transactional_email_job,
+    _event_notification_eligibility_error,
     _revalidate_event_before_provider,
     process_next_transactional_email_job,
 )
 from notifications.models import TransactionalEmailJob
 from django.core.exceptions import ValidationError
+from memberships.models import Membership
 from people.models import Person
 
 
@@ -25,7 +27,10 @@ class Phase3DEventNotificationTests(TestCase):
     def setUp(self):
         self.person = Person.objects.create(first_name="Notify", last_name="Member", primary_email="notify@example.com")
         self.event = Event.objects.create(name="Notification Event", start_at=timezone.now() + timedelta(days=2), timezone="Europe/London")
-        EventRegistrationConfig.objects.create(event=self.event)
+        EventRegistrationConfig.objects.create(
+            event=self.event,
+            eligibility_policy={"require_active_membership": False},
+        )
         self.participation = EventParticipation.objects.create(
             event=self.event,
             person=self.person,
@@ -309,3 +314,40 @@ class Phase3DEventNotificationTests(TestCase):
         _claim_next_job()
         _prepare_send(job.id)
         self.assertTrue(_revalidate_event_before_provider(job.id))
+
+    @override_settings(EVENTS_NOTIFICATION_DELIVERY_ENABLED=True)
+    def test_ticket_notification_is_suppressed_when_required_membership_ends(self):
+        config = self.event.registration_config
+        config.eligibility_policy = {"require_active_membership": True}
+        config.save(update_fields=["eligibility_policy", "updated_at"])
+        membership = Membership.objects.create(
+            person=self.person,
+            status=Membership.Status.ACTIVE,
+            joined_at=timezone.localdate(),
+            membership_source=Membership.Source.STAFF,
+        )
+        ticket_id = uuid4()
+        material = SecureTicketCredentialService().issue(participation=self.participation, ticket_public_id=ticket_id)
+        ticket = Ticket.objects.create(
+            participation=self.participation,
+            public_id=ticket_id,
+            credential_digest=material.credential_digest,
+            credential_ciphertext=material.credential_ciphertext,
+            credential_nonce=material.credential_nonce,
+            credential_key_version=material.credential_key_version,
+        )
+        job = enqueue_event_notification(participation=self.participation, kind="TICKET_RESEND", ticket=ticket)
+        membership.status = Membership.Status.FORMER
+        membership.ended_at = timezone.localdate()
+        membership.save(update_fields=["status", "ended_at", "updated_at"])
+        self.assertEqual(
+            _event_notification_eligibility_error(job=job, participation=self.participation, ticket=ticket),
+            "EVENT_NOTIFICATION_TICKET_NOT_CURRENT",
+        )
+
+    def test_cancellation_notification_remains_eligible_when_ticket_is_invalid(self):
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+        self.participation.status = EventParticipation.Status.CANCELLED
+        self.participation.save(update_fields=["registration_lifecycle", "status", "updated_at"])
+        job = enqueue_event_notification(participation=self.participation, kind="REGISTRATION_CANCELLED")
+        self.assertIsNone(_event_notification_eligibility_error(job=job, participation=self.participation, ticket=None))

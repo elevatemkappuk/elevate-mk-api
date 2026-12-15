@@ -200,6 +200,70 @@ def _participation_expired(*, participation, now):
     )
 
 
+def evaluate_policy_membership_eligibility(*, membership, policy=None, now=None):
+    """Evaluate only the Event-policy Membership requirement.
+
+    Community access, account state, Person state, and email usability are
+    intentionally evaluated by their owning predicates.  This helper keeps
+    the Event-specific Membership rule reusable for existing registrations,
+    tickets, owner actions, and notification workers without turning ticket
+    validity into an unconditional membership check.
+    """
+    now = now or timezone.now()
+    policy = policy or {}
+    if not isinstance(policy, dict):
+        raise ValidationError({"eligibility_policy": "Eligibility policy must be an object."})
+    if policy.get("require_active_membership", True) and (
+        membership is None or membership.status != Membership.Status.ACTIVE
+    ):
+        return {
+            "eligible": False,
+            "reasons": ("ACTIVE_MEMBERSHIP_REQUIRED",),
+            "evaluated_at": now,
+        }
+    return {"eligible": True, "reasons": (), "evaluated_at": now}
+
+
+def evaluate_event_membership_eligibility(*, participation, membership=None, policy=None, now=None):
+    """Evaluate the current Event policy against an existing participation."""
+    now = now or timezone.now()
+    if policy is None:
+        config = EventRegistrationConfig.objects.filter(event_id=participation.event_id).first()
+        policy = config.eligibility_policy if config is not None else None
+    if membership is None:
+        membership = Membership.objects.filter(person_id=participation.person_id).first()
+    return evaluate_policy_membership_eligibility(membership=membership, policy=policy, now=now)
+
+
+def _owner_event_eligibility_error(*, participation, actor, membership=None, policy=None, now=None):
+    """Return a safe owner denial reason for personal Event operations."""
+    if actor is None or getattr(actor, "person_id", None) != participation.person_id:
+        return None
+    if not actor.is_active or actor.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+        return "ACCOUNT_INACTIVE"
+    if participation.person.archived_at is not None:
+        return "PERSON_ARCHIVED"
+    if not evaluate_event_membership_eligibility(
+        participation=participation,
+        membership=membership,
+        policy=policy,
+        now=now,
+    )["eligible"]:
+        return "ACTIVE_MEMBERSHIP_REQUIRED"
+    return None
+
+
+def _raise_owner_event_denial(*, participation, actor, request=None, operation):
+    record_authorization_denial(
+        actor=actor,
+        request=request,
+        entity_type="EventParticipation",
+        entity_id=participation.pk,
+        operation=operation,
+    )
+    raise PermissionDenied("The authenticated account is not eligible for this Event operation.")
+
+
 def evaluate_native_registration_eligibility(*, person, user, membership, policy=None, now=None):
     """Centralized, backend-authoritative eligibility projection."""
     now = now or timezone.now()
@@ -222,8 +286,12 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
             reasons.append("ACCOUNT_INACTIVE")
         if user.person_id != person.pk:
             reasons.append("IDENTITY_MISMATCH")
-    if policy.get("require_active_membership", True) and (membership is None or membership.status != Membership.Status.ACTIVE):
-        reasons.append("ACTIVE_MEMBERSHIP_REQUIRED")
+    membership_eligibility = evaluate_policy_membership_eligibility(
+        membership=membership,
+        policy=policy,
+        now=now,
+    )
+    reasons.extend(membership_eligibility["reasons"])
     if policy.get("require_usable_email", True) and not person.primary_email:
         reasons.append("USABLE_EMAIL_REQUIRED")
     elif policy.get("require_usable_email", True):
@@ -860,16 +928,39 @@ def request_reconfirmation(*, participation_id, expected_registration_version=No
         # transaction so a direct-service denial audit cannot be rolled back
         # with the rejected operation.
         _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request, entity_id=participation_id, operation="request_reconfirmation")
+    else:
+        denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=identity, actor=actor, request=request, operation="request_reconfirmation")
     expired = False
     with transaction.atomic():
         if owner_request:
             locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
             if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-                raise PermissionDenied("The authenticated account is not active.")
+                _raise_owner_event_denial(
+                    participation=identity,
+                    actor=actor,
+                    request=request,
+                    operation="request_reconfirmation",
+                )
         event = Event.objects.select_for_update().get(pk=identity.event_id)
         _ensure_event_registration_actionable(event=event)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
         ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        if owner_request and (
+            participation.person.archived_at is not None
+            or not evaluate_event_membership_eligibility(
+                participation=participation,
+                membership=_membership,
+                now=now,
+            )["eligible"]
+        ):
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="request_reconfirmation",
+            )
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
         if expired:
             pass
@@ -888,12 +979,21 @@ def reconfirm_registration(*, participation_id, expected_reconfirmation_version,
     owner_request = actor is not None and getattr(actor, "person_id", None) == identity.person_id
     if actor is None:
         raise PermissionDenied("An authenticated owner or authorized staff actor is required.")
+    if owner_request:
+        denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=identity, actor=actor, request=request, operation="reconfirm_registration")
     expired = False
     with transaction.atomic():
         if owner_request:
             locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
             if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-                raise PermissionDenied("The authenticated account is not active.")
+                _raise_owner_event_denial(
+                    participation=identity,
+                    actor=actor,
+                    request=request,
+                    operation="reconfirm_registration",
+                )
         event = Event.objects.select_for_update().get(pk=identity.event_id)
         _ensure_event_registration_actionable(event=event)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
@@ -902,6 +1002,20 @@ def reconfirm_registration(*, participation_id, expected_reconfirmation_version,
             raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
         if getattr(actor, "person_id", None) != participation.person_id:
             _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+        elif (
+            participation.person.archived_at is not None
+            or not evaluate_event_membership_eligibility(
+                participation=participation,
+                membership=_membership,
+                now=now,
+            )["eligible"]
+        ):
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="reconfirm_registration",
+            )
         if int(expected_reconfirmation_version) != participation.reconfirmation_version:
             raise ValidationError({"reconfirmation_version": "The reconfirmation changed; refresh and retry."})
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
@@ -959,6 +1073,11 @@ def evaluate_ticket_validity(*, ticket, now=None):
     user = User.objects.filter(person_id=person.pk).first()
     if user is not None and (not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE):
         reasons.append("ACCOUNT_INACTIVE")
+    membership_eligibility = evaluate_event_membership_eligibility(
+        participation=participation,
+        now=now,
+    )
+    reasons.extend(membership_eligibility["reasons"])
     return {"valid": not reasons, "reasons": tuple(dict.fromkeys(reasons)), "evaluated_at": now}
 
 
@@ -966,8 +1085,14 @@ def _authorize_ticket_access(*, participation, actor, request=None, mutation=Fal
     if actor is None:
         raise PermissionDenied("An authenticated actor is required.")
     if getattr(actor, "person_id", None) == participation.person_id:
-        if not actor.is_active or actor.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-            raise PermissionDenied("The authenticated account is not active.")
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor)
+        if denial_reason:
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="authorize_ticket_access",
+            )
         return
     capability = CapabilityDefinition.EVENTS_TICKET_REPLACE if mutation else CapabilityDefinition.EVENTS_PARTICIPATION_READ
     _require_capability(actor, capability, request=request)
@@ -995,6 +1120,11 @@ def _retrieve_ticket_credential_locked(*, ticket_public_id, actor, request=None,
 def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None):
     now = now or timezone.now()
     identity = Ticket.objects.select_related("participation").get(public_id=ticket_public_id)
+    participation = identity.participation
+    if getattr(actor, "person_id", None) == participation.person_id:
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=participation, actor=actor, request=request, operation="retrieve_ticket_credential")
     enforce_effective_expiry(participation_id=identity.participation_id, actor=actor, request=request, now=now)
     return _retrieve_ticket_credential_locked(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
 
@@ -1010,6 +1140,11 @@ def verify_presented_ticket_credential(*, credential, actor, request=None, now=N
     identity = Ticket.objects.select_related("participation").filter(credential_digest=digest).first()
     if identity is None:
         raise PermissionDenied("The ticket credential is not valid.")
+    participation = identity.participation
+    if getattr(actor, "person_id", None) == participation.person_id:
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=participation, actor=actor, request=request, operation="verify_presented_ticket_credential")
     _event, participation, ticket = _locked_ticket_by_public_id(public_id=identity.public_id)
     _authorize_ticket_access(participation=participation, actor=actor, request=request)
     if not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:

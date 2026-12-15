@@ -43,6 +43,16 @@ bearer credential is rejected as a conflicting identity; unrelated cookies do
 not create a recognized session. CRM authentication is never treated as
 consumer membership authorization.
 
+The Community web client remains session-cookie based and does not store or use
+JWTs. This client statement must not be read as a restriction on shared
+Community member APIs: those APIs may accept either a Community Django session
+or a valid revocation-aware Mobile JWT. CRM endpoints remain Django-session-only.
+
+Phase 3F personal participation, My Events, QR, PDF and ticket-resend endpoints
+are a narrower Community-session-only contract. They do not accept Mobile JWT
+credentials in Phase 3F, do not reuse CRM routes, and derive Person ownership
+from the authenticated session.
+
 ## Authentication Identifier
 Current behavior:
 
