@@ -3,6 +3,7 @@
 import logging
 
 from django.utils import timezone
+from django.http import HttpResponse
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import BaseAuthentication
@@ -41,6 +42,7 @@ from events.consumer_participation_commands import (
     community_reconfirm,
     community_rejoin,
 )
+from events.consumer_ticket import build_community_ticket_projection, render_community_ticket_qr
 from events.credentials import CredentialInfrastructureUnavailable
 
 
@@ -139,6 +141,7 @@ class ConsumerEventBaseView:
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
         response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
         response["Vary"] = "Authorization, Cookie"
         return response
 
@@ -269,6 +272,56 @@ class CommunityMyEventsView(ConsumerEventBaseView, generics.GenericAPIView):
             "page_size": payload["page_size"],
             "results": CommunityMyEventsSerializer(payload["results"], many=True).data,
         })
+
+
+class CommunityEventTicketView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only metadata for the owner's current ticket."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_event_ticket",
+        responses={200: OpenApiResponse(description="Current ticket metadata.")},
+        tags=["Community"],
+    )
+    def get(self, request, event_id):
+        try:
+            data = build_community_ticket_projection(event_id=event_id, user=request.user)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket")
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=event_id, operation="community_event_ticket")
+            return Response({"detail": "The ticket is not available."}, status=status.HTTP_404_NOT_FOUND)
+        response = Response(data)
+        return response
+
+
+class CommunityEventTicketQrView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only in-memory QR rendering for the current ticket."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_event_ticket_qr",
+        responses={200: OpenApiResponse(description="Current ticket QR PNG.")},
+        tags=["Community"],
+    )
+    def get(self, request, event_id):
+        try:
+            rendered = render_community_ticket_qr(event_id=event_id, user=request.user, request=request)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_qr")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=event_id, operation="community_event_ticket_qr")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
+        except CredentialInfrastructureUnavailable:
+            return Response({"detail": "Ticket rendering is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        response = HttpResponse(rendered, content_type="image/png")
+        return response
 
 
 class ConsumerEventPagination(PageNumberPagination):

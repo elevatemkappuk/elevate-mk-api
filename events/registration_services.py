@@ -1511,7 +1511,7 @@ def _retrieve_ticket_credential_locked(*, ticket_public_id, actor, request=None,
     return SecureTicketCredentialService().decrypt(ticket=ticket)
 
 
-def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None):
+def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None, materialize_expiry=True):
     now = now or timezone.now()
     identity = Ticket.objects.select_related("participation").get(public_id=ticket_public_id)
     participation = identity.participation
@@ -1519,7 +1519,8 @@ def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=Non
         denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor, now=now)
         if denial_reason:
             _raise_owner_event_denial(participation=participation, actor=actor, request=request, operation="retrieve_ticket_credential")
-    enforce_effective_expiry(participation_id=identity.participation_id, actor=actor, request=request, now=now)
+    if materialize_expiry:
+        enforce_effective_expiry(participation_id=identity.participation_id, actor=actor, request=request, now=now)
     return _retrieve_ticket_credential_locked(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
 
 
@@ -1549,14 +1550,20 @@ def verify_presented_ticket_credential(*, credential, actor, request=None, now=N
     return ticket
 
 
-def render_ticket_qr(*, ticket_public_id, actor, renderer=None, request=None, now=None):
+def render_ticket_qr(*, ticket_public_id, actor, renderer=None, request=None, now=None, materialize_expiry=True):
     """Render an opaque QR payload through an approved renderer boundary.
 
     QR dependencies are intentionally not added here. The renderer receives no
     personal data and must return a presentation artifact without logging the
     credential.
     """
-    credential = retrieve_ticket_credential(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
+    credential = retrieve_ticket_credential(
+        ticket_public_id=ticket_public_id,
+        actor=actor,
+        request=request,
+        now=now,
+        materialize_expiry=materialize_expiry,
+    )
     payload = f"EMK-TICKET-1.{ticket_public_id}.{credential}"
     if renderer is None:
         renderer = render_opaque_ticket_qr_png

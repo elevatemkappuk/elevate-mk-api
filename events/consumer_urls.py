@@ -4,6 +4,8 @@ from events.consumer_views import (
     CommunityEventParticipationView,
     CommunityEventParticipationCommandView,
     CommunityMyEventsView,
+    CommunityEventTicketView,
+    CommunityEventTicketQrView,
     ConsumerEventDetailView,
     ConsumerEventListView,
     ConsumerSeriesDetailView,
@@ -19,6 +21,8 @@ from events.consumer_utilities import ConsumerEventCalendarView
 
 urlpatterns = [
     path("my-events/", CommunityMyEventsView.as_view(), name="community-my-events"),
+    path("events/<int:event_id>/ticket/qr/", CommunityEventTicketQrView.as_view(), name="community-event-ticket-qr"),
+    path("events/<int:event_id>/ticket/", CommunityEventTicketView.as_view(), name="community-event-ticket"),
     path("events/<int:event_id>/participation/reconfirm/", CommunityEventParticipationCommandView.as_view(action="reconfirm"), name="community-event-participation-reconfirm"),
     path("events/<int:event_id>/participation/rejoin/", CommunityEventParticipationCommandView.as_view(action="rejoin"), name="community-event-participation-rejoin"),
     path("events/<int:event_id>/participation/cancel/", CommunityEventParticipationCommandView.as_view(action="cancel"), name="community-event-participation-cancel"),

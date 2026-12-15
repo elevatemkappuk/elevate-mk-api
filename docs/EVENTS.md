@@ -1544,8 +1544,8 @@ no-participation, reconfirmation state, registration availability, an opaque
 current ticket reference, effective ticket validity and backend action flags.
 It excludes numeric identifiers, other participants, contact details, capacity
 counts, historical tickets and credentials. Responses are private and no-store;
-the endpoint is read-only. Mutation, My Events, QR, PDF and resend endpoints
-remain deferred to later Phase 3F stages.
+the endpoint is read-only. Mutation and My Events are implemented separately;
+PDF and resend remain deferred.
 
 ## Phase 3F.8 Community participation commands
 
@@ -1562,7 +1562,7 @@ restores effective validity without issuing a replacement ticket.
 All commands derive Person from the authenticated User, require the Community
 session boundary and CSRF protection, exclude external/Eventbrite records, and
 preserve existing audit, capacity, notification and transaction guarantees.
-My Events, QR, PDF and resend commands remain deferred.
+My Events is implemented separately; PDF and resend commands remain deferred.
 
 ## Phase 3F.9 My Events API
 

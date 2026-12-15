@@ -204,7 +204,7 @@ POST /api/v1/community/events/{event_id}/participation/reconfirm/
 GET  /api/v1/community/my-events/
 ```
 
-The remaining QR, PDF and resend routes remain **Proposed /
+The QR route is implemented; PDF and resend remain **Proposed /
 unimplemented**:
 
 ```text
@@ -434,7 +434,8 @@ Join/Rejoin actions remain flag-governed.
 
 **Unverified:** automated tests, query-count assertions, runtime owner isolation,
 timezone-boundary behavior, PostgreSQL behavior and Phase 9 security acceptance
-remain deferred. QR, PDF and resend actions remain unimplemented.
+remain deferred. PDF and resend actions remain unimplemented; the secure
+current-ticket and QR API is implemented in the Phase 3F.10 checkpoint below.
 
 Required acceptance includes positive and negative authorization, membership
 revocation, nonmember-eligible tickets, account deactivation, archival,
@@ -463,6 +464,30 @@ Hardening.
     acceptance.
 15. Deployment and feature activation only after explicit approval.
 
+## 10A. Secure current-ticket and QR API
+
+The implemented Community-session-only routes are:
+
+```text
+GET /api/v1/community/events/{event_id}/ticket/
+GET /api/v1/community/events/{event_id}/ticket/qr/
+```
+
+The ticket route returns only the authenticated owner's current native or
+Staff-created ticket metadata, effective validity, and essential Event and
+participation fields. Person identity is derived from the authenticated User;
+credentials, digests, encrypted material, historical ticket rows, contact
+details and internal identifiers are excluded. The QR route revalidates the
+same current ticket through the existing locked credential service and renders
+the opaque QR payload in memory as `image/png`. Cancelled, revoked, replaced,
+expired and pending-reconfirmation tickets are denied. Both responses are
+private, no-store and set `Referrer-Policy: no-referrer`; reads do not create
+tickets, notifications or lifecycle state.
+
+Automated, runtime lock, cache, credential non-disclosure and concurrency
+verification remain outstanding until Phase 9. Regression tests are added but
+not executed.
+
 ## 15. Evidence and related documentation
 
 Evidence includes `events/registration_services.py`, `memberships/views.py`,
@@ -470,7 +495,7 @@ Evidence includes `events/registration_services.py`, `memberships/views.py`,
 `docs/AUTHENTICATION.md`, `docs/AUTHORIZATION.md` and
 `docs/MEDIA_DELIVERY.md`.
 
-The Community API and frontend behavior remain proposed and are not
-implemented. The backend 3F.4A and 3F.4B checkpoints above are source-inspected
-but not runtime-verified. This document does not remediate AUTH-001 and does
-not authorize code, migration, dependency, deployment or feature-flag changes.
+The Community frontend remains proposed and is not implemented here. The
+backend 3F.4A and 3F.4B checkpoints above are source-inspected but not
+runtime-verified. This document does not remediate AUTH-001 and does not
+authorize code, migration, dependency, deployment or feature-flag changes.
