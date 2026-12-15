@@ -1642,7 +1642,10 @@ automated tests were not executed. Phase 9 requires full API/CRM/Community
 regression suites and browser/UAT, PostgreSQL concurrency/rollback and
 duplicate-side-effect verification, independent OWASP review, complete
 authorization/CSRF/ownership/credential/cache/resend/runtime checks, and all
-outstanding build/system checks. AUTH-001 remains unresolved. Django Admin
-Membership-ending governance was not changed and remains a known deferred
-limitation. Deployment, feature activation and final acceptance require
-explicit approval.
+outstanding build/system checks. AUTH-001 is an approved Accepted Risk, not a
+Phase 9 remediation item. The existing Django superuser bypass and
+unrestricted Django Admin functionality remain unchanged; privileged Admin
+operations may bypass governed lifecycle, notification and audit workflows.
+This consequence is recorded for release acceptance, while all non-superuser
+authorization and database-integrity controls remain required. Deployment,
+feature activation and final acceptance require explicit approval.

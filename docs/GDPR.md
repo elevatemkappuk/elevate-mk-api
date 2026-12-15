@@ -7,6 +7,22 @@ Final-hardening evidence and limitations are recorded at the end of this guide.
 Public activation, production/staging behavior and deployment remain
 unverified.
 
+## Approved security decision: AUTH-001 risk acceptance
+
+AUTH-001 is an explicit stakeholder **Accepted Risk**, not a remediated
+finding. The existing Django superuser capability bypass and unrestricted
+privileged Django Admin functionality are preserved. A privileged operation
+may bypass governed lifecycle, notification and audit workflows, with
+corresponding risk of inconsistent state or missing business side effects.
+
+This decision does not alter non-superuser staff authorization, capability,
+ownership, audit or governance controls, and does not alter database integrity
+constraints. AUTH-001 remediation and Django Admin lifecycle governance are
+removed from the Phase 9 remediation backlog. Historical findings and prior
+status statements remain below for traceability only and are superseded by
+this current disposition. Release acceptance must record this accepted risk
+and verify the unchanged non-superuser controls and constraints.
+
 ## Scope and authority
 
 The Django API remains authoritative for privacy authorization and data
@@ -275,8 +291,9 @@ but all privileged operational writers are not yet covered. GOV-005's actorless
 invocation condition is rejected by the service, while caller coverage and
 operational scheduling remain unverified. These remain activation gates, not
 resolved security findings.
-AUTH-001 and AUTH-002 remain open and are not resolved by this local validation
-or documentation update. The capability-foundation verification gate is
+AUTH-001 is the approved Accepted Risk recorded at the start of this guide;
+AUTH-002 remains open and is not resolved by this local validation. The
+capability-foundation verification gate is
 complete for the isolated local scope; operational governance activation
 remains blocked by the documented activation gates.
 
@@ -832,10 +849,12 @@ corrections under review; schema generation is not claimed clean, and no broad
 schema cleanup was performed. Remaining final-hardening obligations include
 migration application in an authorized non-production environment, targeted
 security verification, export and audit-failure runtime checks, cross-repository
-compatibility, and independent final security/QA acceptance. AUTH-001,
-AUTH-002, GOV-003, GOV-005, uncovered GOV-006 paths, and trusted-provenance
-runtime/deployment verification remain open or activation dependencies; no risk is accepted here. The
-targeted remediation now requires attributable actors and mandatory audit
+compatibility, and independent final security/QA acceptance. AUTH-002, GOV-003,
+GOV-005, uncovered GOV-006 paths, and trusted-provenance runtime/deployment
+verification remain open or activation dependencies. AUTH-001 is an approved
+Accepted Risk and is not a Phase 9 remediation or release blocker; the
+accepted-risk consequences and unchanged Admin boundary are recorded above.
+The targeted remediation now requires attributable actors and mandatory audit
 persistence for application role mutations, and rejects caller-constructed
 trusted provenance. These corrections have focused test evidence but do not
 supersede the established complete-suite baseline.

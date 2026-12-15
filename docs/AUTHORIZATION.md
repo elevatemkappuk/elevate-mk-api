@@ -1,6 +1,29 @@
 # Elevate MK Authorization
 Status: Living Documentation
 
+## Approved security decision: AUTH-001 risk acceptance
+
+**Decision status: Approved / Accepted Risk.** AUTH-001 is intentionally not
+remediated. The existing Django superuser capability bypass and Django
+Admin's unrestricted privileged-administration functionality are preserved as
+explicit stakeholder decisions. This does not weaken authorization for
+non-superuser staff: active roles, capabilities, restrictions, ownership
+scope, backend enforcement, audit requirements and failure handling remain
+unchanged. Existing database integrity constraints also remain unchanged.
+
+The accepted risk is that a privileged Django Admin or superuser operation
+may bypass governed application workflows, including lifecycle transitions,
+notification preparation/delivery and mandatory business audit side effects.
+Those consequences can produce lifecycle, notification or audit
+inconsistencies and remain the responsibility of the authorized administrator.
+This risk acceptance removes AUTH-001 remediation and Django Admin
+Membership-ending lifecycle governance from the Phase 9 remediation backlog;
+it does not remove historical findings or their evidence. Historical status
+statements below are retained for traceability and are superseded by this
+decision. Release acceptance must record the accepted risk, preserve the
+superuser/Admin boundary, and confirm that all non-superuser controls and
+database constraints remain intact.
+
 ## Phase 2.4 consumer related-content authorization
 
 Consumer content reuses the existing authentication and Event eligibility
@@ -515,7 +538,8 @@ privileged-writer verification is preserved below. GOV-004 is superseded by the
 approved superuser authority decision. GOV-003 residual trusted-writer/operational
 verification, the uncovered privileged-writer portion of GOV-006, and
 operational coverage for GOV-005 block operational governance activation.
-`AUTH-001` and `AUTH-002` also remain open.
+`AUTH-001` is the approved Accepted Risk recorded above; `AUTH-002` remains
+open.
 
 Active Django superusers receive the approved full privacy-capability evaluation
 bypass. Each requested bypass is recorded transactionally as
@@ -543,8 +567,9 @@ activation, production/staging behavior, and deployment remain unverified.
 The former controlled-recovery finding is superseded by the approved direct
 superuser authority decision; runtime validation of the replacement path is
 complete in isolation. Mandatory transactional audit, before/after recording,
-and rollback on audit failure remain required. GOV-003, GOV-005, uncovered GOV-006 writer paths,
-AUTH-001, and AUTH-002 remain open.
+and rollback on audit failure remain required. GOV-003, GOV-005, uncovered
+GOV-006 writer paths, and AUTH-002 remain open; AUTH-001 is the approved
+Accepted Risk recorded above.
 
 Source and validation evidence: the catalog and defaults are defined in
 `staff_access/models.py` and seeded by

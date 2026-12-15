@@ -479,7 +479,8 @@ Hardening.
 1. 3F.4A — Shared policy-specific ticket eligibility.
 2. 3F.4B — Transaction lock-order standardisation and notification inversion.
 3. 3F.4C — Governed Membership-ending service through the Staff CRM API;
-   Django Admin governance remains explicitly deferred.
+   Django Admin governance is an approved risk acceptance and is not a Phase 9
+   remediation item.
 4. 3F.4D — Overdue reconfirmation remediation.
 5. 3F.5 — Registration eligibility impact-review backend.
 6. 3F.6 — CRM eligibility impact-review UI.
@@ -590,7 +591,9 @@ authentication, CSRF, ownership, feature-flag, worker, provider, credential,
 cache and resend verification; and outstanding build/system checks. The
 latest CRM production-build attempt remains blocked by environment `spawn
 EPERM`; any manual checks without an explicit successful retest remain
-unconfirmed. AUTH-001 remains unresolved and outside Phase 3F. Django Admin
-Membership-ending governance remains a documented limitation: Admin paths
-were not changed and may bypass the governed ending service. Deployment and
-feature activation require explicit approval.
+unconfirmed. AUTH-001 is an approved Accepted Risk, not a Phase 3F or Phase 9
+remediation item. The existing Django superuser bypass and unrestricted
+Django Admin functionality are preserved; Admin paths were not changed and
+may bypass governed lifecycle, notification and audit workflows. This
+document records the consequence without treating it as an implementation
+blocker. Deployment and feature activation require explicit approval.
