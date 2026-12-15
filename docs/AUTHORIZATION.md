@@ -1045,3 +1045,19 @@ notification jobs revalidate recipient and resource state after claim, detect
 obsolete versions, and never perform provider network calls while holding
 database locks. Runtime endpoint verification and executed security tests remain
 **Unverified** because no endpoints are activated and tests are deferred.
+
+## Phase 3F.7 personal participation authorization
+
+The Community participation read endpoint uses an explicit
+`CommunitySessionAuthentication` boundary and `IsAuthenticated`. It derives
+Person identity only from the authenticated User, requires active account,
+active Membership and eligible non-archived Person state, and rejects CRM
+sessions and Mobile JWT credentials. It returns only the caller's NATIVE/STAFF
+native participation; Event discovery and owner-scoped access to unpublished or
+subsequently hidden Events remain separate concerns.
+
+The projection is privacy-safe and read-only: no numeric identifiers, contact
+details, other participants, capacity counts, historical tickets, credentials
+or cryptographic metadata are returned. Authorization denials use the existing
+privacy-safe audit path. Runtime endpoint and executed regression verification
+remain **Unverified** because tests are deferred.

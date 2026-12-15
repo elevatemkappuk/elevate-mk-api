@@ -3,12 +3,14 @@
 import logging
 
 from django.utils import timezone
-from rest_framework import generics
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from rest_framework import generics, permissions, status
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed, NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from django.db.models import Prefetch
+from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from events.consumer_access import consumer_event_queryset_with_related, consumer_next_event_queryset, is_active_consumer_member
 from events.models import EventAgendaItem, EventAgendaItemSpeaker, EventMedia, EventSpeaker
@@ -26,6 +28,10 @@ from events.consumer_content import (
     sponsor_content_projection,
 )
 from events.consumer_access import consumer_series_queryset
+from accounts.authentication import CommunitySessionAuthentication
+from audit.services import record_authorization_denial
+from events.consumer_participation import CommunityParticipationUnavailable, build_community_participation_projection
+from events.consumer_participation_serializers import CommunityParticipationProjectionSerializer
 
 
 logger = logging.getLogger(__name__)
@@ -125,6 +131,34 @@ class ConsumerEventBaseView:
         response["Cache-Control"] = "private, no-store"
         response["Vary"] = "Authorization, Cookie"
         return response
+
+
+class CommunityEventParticipationView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only owner projection for one Event participation."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        operation_id="community_event_participation",
+        responses={
+            200: CommunityParticipationProjectionSerializer,
+            401: OpenApiResponse(description="A valid Community session is required."),
+            403: OpenApiResponse(description="Community access is unavailable."),
+            404: OpenApiResponse(description="The Event is not available in this personal scope."),
+        },
+        tags=["Community"],
+    )
+    def get(self, request, event_id):
+        try:
+            data = build_community_participation_projection(event_id=event_id, user=request.user)
+        except DjangoPermissionDenied:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=None, operation="community_event_participation")
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        except CommunityParticipationUnavailable:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=event_id, operation="community_event_participation")
+            return Response({"detail": "The Event is not available."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(CommunityParticipationProjectionSerializer(data).data)
 
 
 class ConsumerEventPagination(PageNumberPagination):

@@ -1528,3 +1528,21 @@ the job. It is an operational history marker, not the stale-lease authority;
 field is retained when a job completes, is cancelled, or becomes uncertain so
 operators can distinguish the most recent processing claim without introducing
 another database field.
+
+## Phase 3F.7 Community participation read
+
+`GET /api/v1/community/events/<event-id>/participation/` is a
+Community-session-only personal projection. It requires an active User, active
+Membership and eligible non-archived Person derived from the authenticated
+session; CRM sessions and Mobile JWTs are rejected. Existing NATIVE/STAFF native
+participation is owner-scoped and remains readable after publication or
+visibility changes without widening Event discovery. External and Eventbrite
+participation is excluded.
+
+The response exposes essential Event lifecycle data, explicit
+no-participation, reconfirmation state, registration availability, an opaque
+current ticket reference, effective ticket validity and backend action flags.
+It excludes numeric identifiers, other participants, contact details, capacity
+counts, historical tickets and credentials. Responses are private and no-store;
+the endpoint is read-only. Mutation, My Events, QR, PDF and resend endpoints
+remain deferred to later Phase 3F stages.

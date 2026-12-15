@@ -1,6 +1,7 @@
 from django.urls import path
 
 from events.consumer_views import (
+    CommunityEventParticipationView,
     ConsumerEventDetailView,
     ConsumerEventListView,
     ConsumerSeriesDetailView,
@@ -15,6 +16,7 @@ from events.consumer_utilities import ConsumerEventCalendarView
 
 
 urlpatterns = [
+    path("events/<int:event_id>/participation/", CommunityEventParticipationView.as_view(), name="community-event-participation"),
     path("events/", ConsumerEventListView.as_view(), name="consumer-event-list"),
     path("events/<uuid:event_public_id>/", ConsumerEventDetailView.as_view(), name="consumer-event-detail"),
     path("events/<uuid:event_public_id>/calendar/", ConsumerEventCalendarView.as_view(), name="consumer-event-calendar"),

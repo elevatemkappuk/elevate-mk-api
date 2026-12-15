@@ -618,3 +618,12 @@ Former Staff reactivation does not reset passwords or change login emails. It
 requires an already activated eligible account and invalidates the CRM session
 version so fresh authentication is required. Pending-activation and globally
 disabled accounts cannot use immediate reactivation.
+
+### Phase 3F.7 implementation checkpoint
+
+The Community participation read route explicitly configures
+`CommunitySessionAuthentication`; it accepts the Community session boundary
+only and rejects CRM sessions and Mobile JWTs. It derives the eligible Person
+from that authenticated session and applies the existing authentication version
+and account-state checks. Consumer Event discovery retains its existing
+authentication contract and is not broadened by the personal route.

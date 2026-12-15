@@ -1,6 +1,6 @@
 # Events Phase 3F — Community Participation and Native Free Ticketing
 
-Status: **Phase 3F.5B implemented / source-inspected; runtime acceptance
+Status: **Phase 3F.7 implemented / source-inspected; runtime acceptance
 unverified.** This document records the approved Phase 3F requirements, the
 Phase 3F.2/3F.2A architecture corrections, and the implementation sequence.
 Automated tests, browser checks, worker execution, and final security acceptance
@@ -38,7 +38,7 @@ downloaded files; and AUTH-001 remediation.
 - **Deferred** — intentionally outside the current implementation stage.
 - **Blocked** — security, integrity or compatibility evidence must be resolved first.
 
-Current status: **Approved requirements / Phase 3F.5B implemented in source /
+Current status: **Approved requirements / Phase 3F.7 implemented in source /
 remaining Phase 3F lifecycle stages not implemented / Unverified at runtime**.
 
 ### Phase 3F.4A implementation checkpoint
@@ -193,10 +193,16 @@ Angular guards and signals do not constitute authorization.
 
 ## 5. Proposed Community API
 
-These routes are **Proposed**, not implemented:
+The personal participation read route is **Implemented / source-inspected**:
 
 ```text
 GET  /api/v1/community/events/{event_id}/participation/
+```
+
+The remaining participation mutation, My Events, QR, PDF and resend routes
+remain **Proposed / unimplemented**:
+
+```text
 POST /api/v1/community/events/{event_id}/participation/
 POST /api/v1/community/events/{event_id}/participation/cancel/
 POST /api/v1/community/events/{event_id}/participation/rejoin/
@@ -356,6 +362,30 @@ The following remain **Blocked / Unverified** until implementation and Phase 9:
 - horizontal identifier-substitution protection;
 - least-privilege impact-review authorization;
 - safe binary delivery and cache behavior.
+
+### Phase 3F.7 Community participation read checkpoint
+
+**Implemented / source-inspected:** `GET /api/v1/community/events/{event_id}/participation/`
+uses an explicit Community Django-session authenticator. CRM sessions and
+Mobile JWTs are rejected, the Person is derived only from the authenticated
+User, and active Membership, active account, Community Person and archive
+eligibility are revalidated before projection. The endpoint allows limited
+owner-scoped reads for existing native or Staff-created native participation
+when publication or visibility later changes, without widening discovery.
+
+The response contains opaque Event and current-ticket references, essential
+Event lifecycle data, explicit `NONE` participation state, native/staff-native
+status, reconfirmation state, registration availability, effective ticket
+validity and backend-derived action flags. External/Eventbrite participation,
+capacity counts, contact details, numeric database IDs, ticket history and all
+credential material are excluded. Responses use the existing private
+no-store consumer headers. The read path creates no registrations, tickets,
+notifications or lifecycle mutations. Join, cancel, rejoin, reconfirm, My
+Events, QR, PDF and resend endpoints remain unimplemented.
+
+**Unverified:** automated tests, runtime authentication rejection, owner-scope
+checks, feature-flag behavior, PostgreSQL behavior and Phase 9 security
+acceptance remain deferred.
 
 Required acceptance includes positive and negative authorization, membership
 revocation, nonmember-eligible tickets, account deactivation, archival,
