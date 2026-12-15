@@ -233,6 +233,34 @@ class Phase3F4APolicySpecificTicketEligibilityTests(TestCase):
         self.assertEqual(participation.registration_method, EventParticipation.RegistrationMethod.STAFF)
         self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
 
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_staff_contact_ticket_remains_valid_when_optional_policy_flags_are_unchecked(self, _has_capability):
+        contact = Person.objects.create(
+            first_name="Staff Contact",
+            last_name="No Account",
+            primary_email="staff-contact-no-account@example.com",
+        )
+        participation, ticket = register_staff_participation(
+            event_id=self.event.pk,
+            person_id=contact.pk,
+            actor=self.user,
+            justification="Staff registration for a Contact without Community access.",
+            credential_issuer=SecureTicketCredentialService(),
+        )
+
+        self.assertFalse(User.objects.filter(person=contact).exists())
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        validity = evaluate_ticket_validity(ticket=ticket)
+        self.assertTrue(validity["valid"], validity["reasons"])
+        self.assertNotIn("COMMUNITY_ACCESS_REQUIRED", validity["reasons"])
+        self.assertNotIn("ACTIVE_MEMBERSHIP_REQUIRED", validity["reasons"])
+
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_archived_person_cannot_complete_owner_reconfirmation(self):
         participation, _ticket = self._register(require_active_membership=True)

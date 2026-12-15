@@ -223,7 +223,7 @@ def evaluate_policy_membership_eligibility(*, membership, policy=None, now=None)
     policy = policy or {}
     if not isinstance(policy, dict):
         raise ValidationError({"eligibility_policy": "Eligibility policy must be an object."})
-    if policy.get("require_active_membership", True) and (
+    if policy.get("require_active_membership", False) and (
         membership is None or membership.status != Membership.Status.ACTIVE
     ):
         return {
@@ -289,7 +289,7 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
         reasons.append("PERSON_TYPE")
     if person.archived_at is not None:
         reasons.append("PERSON_ARCHIVED")
-    if policy.get("require_community_access", True) and user is None:
+    if policy.get("require_community_access", False) and user is None:
         reasons.append("COMMUNITY_ACCESS_REQUIRED")
     elif user is not None:
         if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
@@ -302,9 +302,9 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
         now=now,
     )
     reasons.extend(membership_eligibility["reasons"])
-    if policy.get("require_usable_email", True) and not person.primary_email:
+    if policy.get("require_usable_email", False) and not person.primary_email:
         reasons.append("USABLE_EMAIL_REQUIRED")
-    elif policy.get("require_usable_email", True):
+    elif policy.get("require_usable_email", False):
         try:
             validate_email(person.primary_email)
         except ValidationError:
@@ -488,11 +488,20 @@ def _policy_participation_state(*, participation, policy, now, user=None, member
         user = User.objects.filter(person_id=participation.person_id).first()
     if membership is None:
         membership = Membership.objects.filter(person_id=participation.person_id).first()
+    # Staff-created registrations are governed native participation, but they
+    # may intentionally belong to Contacts without Community accounts.  The
+    # staff registration workflow does not require Community access, so impact
+    # evaluation must not treat that existing participation as already
+    # ineligible under the current policy.  Event-specific Membership and
+    # other policy rules remain authoritative.
+    evaluation_policy = dict(policy or {})
+    if participation.registration_method == EventParticipation.RegistrationMethod.STAFF:
+        evaluation_policy["require_community_access"] = False
     return evaluate_native_registration_eligibility(
         person=participation.person,
         user=user,
         membership=membership,
-        policy=policy,
+        policy=evaluation_policy,
         now=now,
     )
 

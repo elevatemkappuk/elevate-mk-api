@@ -222,9 +222,7 @@ class EligibilityImpactServiceTests(TestCase):
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_staff_created_native_registration_is_included(self, _has_capability):
         self.config.eligibility_policy = {
-            "require_community_access": False,
             "require_active_membership": False,
-            "require_usable_email": False,
         }
         self.config.save(update_fields=["eligibility_policy", "updated_at"])
         staff_person = Person.objects.create(first_name="Staff", last_name="Contact", primary_email="staff-contact@example.com")
@@ -237,9 +235,7 @@ class EligibilityImpactServiceTests(TestCase):
         )
         Ticket.objects.create(participation=staff_participation)
         proposed = {
-            "require_community_access": False,
             "require_active_membership": True,
-            "require_usable_email": False,
         }
         self.config.refresh_from_db()
         result = preview_eligibility_policy_impact(
@@ -249,6 +245,53 @@ class EligibilityImpactServiceTests(TestCase):
             eligibility_policy=proposed,
         )
         self.assertEqual(result["affected_count"], 2)
+
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_contact_without_membership_requires_impact_confirmation_before_policy_update(self, _has_capability):
+        self.participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+        self.participation.status = EventParticipation.Status.CANCELLED
+        self.participation.save(update_fields=["registration_lifecycle", "status", "updated_at"])
+        contact = Person.objects.create(
+            first_name="Contact",
+            last_name="Without Membership",
+            primary_email="contact-without-membership@example.com",
+        )
+        participation = EventParticipation.objects.create(
+            event=self.event,
+            person=contact,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+        )
+        Ticket.objects.create(participation=participation)
+        self.config.eligibility_policy = {
+            "require_active_membership": False,
+        }
+        self.config.save(update_fields=["eligibility_policy", "updated_at"])
+        proposed = {
+            "require_active_membership": True,
+        }
+
+        preview = preview_eligibility_policy_impact(
+            event_id=self.event.pk,
+            actor=self.actor,
+            expected_revision=self.config.revision,
+            eligibility_policy=proposed,
+        )
+
+        self.assertEqual(preview["affected_count"], 1)
+        self.assertEqual(preview["affected"][0]["participation_id"], participation.pk)
+        self.assertEqual(preview["affected"][0]["cancellation_reasons"], ["ACTIVE_MEMBERSHIP_REQUIRED"])
+        with self.assertRaisesMessage(ValidationError, "eligibility_impact_confirmation_required"):
+            update_registration_config(
+                event_id=self.event.pk,
+                actor=self.actor,
+                expected_revision=self.config.revision,
+                eligibility_policy=proposed,
+            )
+        self.config.refresh_from_db()
+        participation.refresh_from_db()
+        self.assertFalse(self.config.eligibility_policy["require_active_membership"])
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_persistence_failure_rolls_back_policy_and_participation(self, _has_capability):
