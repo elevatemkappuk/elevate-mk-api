@@ -255,6 +255,7 @@ class EligibilityImpactServiceTests(TestCase):
             first_name="Contact",
             last_name="Without Membership",
             primary_email="contact-without-membership@example.com",
+            record_type=Person.RecordType.STAFF,
         )
         participation = EventParticipation.objects.create(
             event=self.event,
@@ -271,16 +272,6 @@ class EligibilityImpactServiceTests(TestCase):
             "require_active_membership": True,
         }
 
-        preview = preview_eligibility_policy_impact(
-            event_id=self.event.pk,
-            actor=self.actor,
-            expected_revision=self.config.revision,
-            eligibility_policy=proposed,
-        )
-
-        self.assertEqual(preview["affected_count"], 1)
-        self.assertEqual(preview["affected"][0]["participation_id"], participation.pk)
-        self.assertEqual(preview["affected"][0]["cancellation_reasons"], ["ACTIVE_MEMBERSHIP_REQUIRED"])
         with self.assertRaisesMessage(ValidationError, "eligibility_impact_confirmation_required"):
             update_registration_config(
                 event_id=self.event.pk,
@@ -292,6 +283,28 @@ class EligibilityImpactServiceTests(TestCase):
         participation.refresh_from_db()
         self.assertFalse(self.config.eligibility_policy["require_active_membership"])
         self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+
+        preview = preview_eligibility_policy_impact(
+            event_id=self.event.pk,
+            actor=self.actor,
+            expected_revision=self.config.revision,
+            eligibility_policy=proposed,
+        )
+        self.assertEqual(preview["affected_count"], 1)
+        self.assertEqual(preview["affected"][0]["participation_id"], participation.pk)
+        self.assertEqual(preview["affected"][0]["cancellation_reasons"], ["ACTIVE_MEMBERSHIP_REQUIRED"])
+
+        result = confirm_eligibility_policy_impact(
+            event_id=self.event.pk,
+            actor=self.actor,
+            expected_revision=self.config.revision,
+            eligibility_policy=proposed,
+            impact_token=preview["impact_token"],
+            confirm=True,
+        )
+        self.assertEqual(result["cancelled_count"], 1)
+        participation.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CANCELLED)
 
     @patch("events.registration_services.user_has_capability", return_value=True)
     def test_persistence_failure_rolls_back_policy_and_participation(self, _has_capability):

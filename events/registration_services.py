@@ -497,13 +497,17 @@ def _policy_participation_state(*, participation, policy, now, user=None, member
     evaluation_policy = dict(policy or {})
     if participation.registration_method == EventParticipation.RegistrationMethod.STAFF:
         evaluation_policy["require_community_access"] = False
-    return evaluate_native_registration_eligibility(
+    eligibility = evaluate_native_registration_eligibility(
         person=participation.person,
         user=user,
         membership=membership,
         policy=evaluation_policy,
         now=now,
     )
+    if participation.registration_method == EventParticipation.RegistrationMethod.STAFF and "PERSON_TYPE" in eligibility["reasons"]:
+        eligibility = {**eligibility, "reasons": tuple(reason for reason in eligibility["reasons"] if reason != "PERSON_TYPE")}
+        eligibility["eligible"] = not eligibility["reasons"]
+    return eligibility
 
 
 def _eligibility_impact_entries(*, event_id, current_policy, proposed_policy, now=None, participations=None, users=None, memberships=None, tickets=None):
@@ -530,7 +534,7 @@ def _eligibility_impact_entries(*, event_id, current_policy, proposed_policy, no
             user=users.get(participation.person_id),
             membership=memberships.get(participation.person_id),
         )
-        if current is None or proposed is None or current["eligible"] or proposed["eligible"]:
+        if current is None or proposed is None or not current["eligible"] or proposed["eligible"]:
             continue
         ticket = tickets.get(participation.pk)
         entries.append({
@@ -609,17 +613,18 @@ def preview_eligibility_policy_impact(*, event_id, actor, expected_revision, eli
     if int(expected_revision) != config.revision:
         raise ValidationError({"revision": "The registration configuration changed; refresh and retry."})
     participations = list(_policy_participation_queryset(event_id=event.pk))
+    tickets = {
+        ticket.participation_id: ticket
+        for ticket in Ticket.objects.filter(participation_id__in=[participation.pk for participation in participations], is_current=True).order_by("pk")
+    }
     entries = _eligibility_impact_entries(
         event_id=event.pk,
         current_policy=config.eligibility_policy,
         proposed_policy=proposed_policy,
         now=now,
         participations=participations,
+        tickets=tickets,
     )
-    tickets = {
-        ticket.participation_id: ticket
-        for ticket in Ticket.objects.filter(participation_id__in=[entry["participation_id"] for entry in entries], is_current=True).order_by("pk")
-    }
     token = signing.dumps(
         _impact_token_payload(actor=actor, event=event, config=config, proposed_policy=proposed_policy, entries=entries, now=now),
         salt=ELIGIBILITY_IMPACT_TOKEN_SALT,
