@@ -14,6 +14,77 @@ duration, failures, skips and limitations. Keep implementation completion,
 focused verification, local regression verification and GitHub CI verification
 as separate statuses.
 
+## Phase 3G.1 hardening evidence — 2026-12-15
+
+The complete backend suite was run against a fresh disposable PostgreSQL
+database, never against the ordinary development database. The final run
+discovered and passed all 2,215 tests. The three notification-preview tests
+were corrected to use the repository-owned preview workspace with explicit
+per-test generated-file cleanup; this avoids a Windows sandbox restriction on
+newly created temporary directories without weakening their assertions. The
+preview command generated all 16 previews successfully during the focused and
+full-suite runs.
+
+Focused authorization, Event lifecycle, eligibility-impact, ticket,
+Membership, concurrency, speaker-media and login-throttling groups passed after
+fixture and isolation corrections. Runtime PostgreSQL concurrency coverage was
+executed within the suite; external S3, Brevo and worker calls remained mocked
+or unavailable by design.
+
+The independent OWASP review confirmed the login-throttling wiring and found no
+additional code-level blocker. Shared-cache enforcement across the deployed
+topology, HSTS headers, provider and worker behavior, and full Phase 9
+deployment verification remain outstanding. AUTH-001 remains an approved
+Accepted Risk; Django Admin behavior was not changed.
+
+### Phase 3G.1 deployment acceptance requirements
+
+These controls are separate from the application-code acceptance above and
+were not changed or exercised against staging or production:
+
+- Configure a shared cache, or an equivalent centrally enforced store, for the
+  `crm_login` and `mobile_login` throttle scopes across all workers and
+  instances.
+- Verify gateway or platform-level request protection, including distributed
+  abuse controls and any account-level credential-stuffing protection required
+  by the deployment threat model.
+- Configure and verify production HSTS at the TLS-terminating deployment
+  boundary, including the approved host and preload policy where applicable.
+- Verify the notification worker, Brevo credentials/templates, provider
+  responses, retry behavior and queue ownership in a non-production
+  environment before release. No live provider delivery was performed here.
+
+## Phase 3G.4 cross-application acceptance — 2026-12-15
+
+Cross-application source review confirmed that Community personal Event routes
+use Event `public_id` UUIDs, CRM staff routes retain their existing contracts,
+and both Angular clients use credentialed session requests with CSRF handling.
+The API login throttle scopes are consumed by the existing CRM and Community
+authentication services; runtime throttle distribution is still a deployment
+requirement because the repository does not configure a shared cache backend.
+
+The Community external-navigation finding was corrected in the frontend by
+allowing only HTTPS targets for Event resources, profile LinkedIn links, and
+directory LinkedIn links. Community validation after the correction passed 41
+files and 267 tests, application/specification TypeScript checks, and the
+production build. CRM Phase 3G.2 evidence remains 160 files and 1,206 tests,
+with TypeScript and production build passing. API Phase 3G.1 evidence remains
+2,215 PostgreSQL-backed tests passed. These are repository-level results;
+staging/browser acceptance and provider delivery remain separate.
+
+Dependency evidence: CRM and Community `npm audit` reported zero known
+vulnerabilities. An API dependency vulnerability scan was not executed because
+no approved scanner (`pip-audit`, `safety`, `osv-scanner`, or `trivy`) is
+installed; API dependency status is therefore **Unverified**, not clean.
+
+Release blockers and operational prerequisites remain: shared/distributed
+throttle storage, gateway abuse protection, production HSTS at the TLS
+boundary, a configured notification worker, Brevo credentials/templates and
+provider verification, explicit Event feature-flag approval, ReportLab and
+API-owned branding asset verification, and authenticated staging/browser
+acceptance across CRM and Community. AUTH-001 remains an approved Accepted
+Risk and Django Admin remains unchanged and fully capable.
+
 ## Automatic test infrastructure
 
 `config/settings.py` sets `TEST_RUNNER` to

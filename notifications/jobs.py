@@ -21,13 +21,14 @@ from notifications.email_change import (
     verification_template_params,
 )
 from accounts.views import build_password_reset_url
+from accounts.models import User
 from accounts.email_change import email_change_token_digest, generate_email_change_token
 from notifications.exceptions import TransactionalEmailConfigurationError, TransactionalEmailError
 from notifications.models import TransactionalEmailJob
 from notifications.services import send_transactional_email, send_transactional_html_email
 from people.models import Person
 from memberships.models import Membership
-from events.models import EventParticipation, Ticket
+from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 
 
 logger = logging.getLogger(__name__)
@@ -280,7 +281,7 @@ def _prepare_send(job_id):
 
 
 def _prepare_event_send(job):
-    """Prepare an Event job while locked; provider calls happen after commit."""
+    """Prepare an Event job under ordered resource locks; provider calls happen after commit."""
     if not settings.EVENTS_NOTIFICATION_DELIVERY_ENABLED:
         locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
         locked_job.status = TransactionalEmailJob.Status.PENDING
@@ -294,12 +295,29 @@ def _prepare_event_send(job):
         locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
         _cancel_job(locked_job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
         return None
+    participation_identity = EventParticipation.objects.only("event_id", "person_id").get(pk=job.participation_id)
+    User.objects.select_for_update().filter(person_id=participation_identity.person_id).first()
+    person = Person.objects.select_for_update().get(pk=participation_identity.person_id)
+    membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+    event = Event.objects.select_for_update().get(pk=participation_identity.event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     participation = EventParticipation.objects.select_for_update().select_related("event", "person").get(pk=job.participation_id)
     ticket = None
     if job.ticket_id is not None:
         ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id)
     locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job.pk)
-    error_code = _event_notification_eligibility_error(job=locked_job, participation=participation, ticket=ticket)
+    if locked_job.status != TransactionalEmailJob.Status.PROCESSING:
+        return None
+    if locked_job.participation_id != participation.pk or locked_job.ticket_id != getattr(ticket, "pk", None):
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_OBSOLETE")
+        return None
+    error_code = _event_notification_eligibility_error(
+        job=locked_job,
+        participation=participation,
+        ticket=ticket,
+        membership=membership,
+        policy=config.eligibility_policy if config is not None else None,
+    )
     if error_code:
         _cancel_job(locked_job, error_code)
         return None
@@ -357,7 +375,7 @@ def _prepare_event_html_send(*, locked_job, participation, ticket):
     }
 
 
-def _event_notification_eligibility_error(*, job, participation, ticket, now=None):
+def _event_notification_eligibility_error(*, job, participation, ticket, membership=None, policy=None, now=None):
     """Return a safe cancellation code for the current notification state."""
     now = now or timezone.now()
     if job.resource_version != participation.registration_version:
@@ -392,7 +410,12 @@ def _event_notification_eligibility_error(*, job, participation, ticket, now=Non
         if ticket is None or ticket.participation_id != participation.pk:
             return "EVENT_NOTIFICATION_TICKET_NOT_CURRENT"
         from events.registration_services import evaluate_ticket_validity
-        if ticket.is_current is False or not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
+        if ticket.is_current is False or not evaluate_ticket_validity(
+            ticket=ticket,
+            membership=membership,
+            policy=policy,
+            now=now,
+        )["valid"]:
             return "EVENT_NOTIFICATION_TICKET_NOT_CURRENT"
     return None
 
@@ -422,19 +445,41 @@ def _revalidate_event_before_provider(job_id, *, prepared_recipient_email=None):
             _cancel_job(job, "EVENT_NOTIFICATION_NOT_ACTIVE")
         return False
 
-    job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
+    job = TransactionalEmailJob.objects.get(pk=job_id)
     if job.job_type not in {
         TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
         TransactionalEmailJob.JobType.EVENT_TICKET,
     } or job.status != TransactionalEmailJob.Status.PROCESSING:
         return False
     if job.participation_id is None:
-        _cancel_job(job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
+        locked_job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
+        _cancel_job(locked_job, "EVENT_NOTIFICATION_RESOURCE_MISSING")
         return False
 
+    participation_identity = EventParticipation.objects.only("event_id", "person_id").get(pk=job.participation_id)
+    User.objects.select_for_update().filter(person_id=participation_identity.person_id).first()
+    person = Person.objects.select_for_update().get(pk=participation_identity.person_id)
+    membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+    event = Event.objects.select_for_update().get(pk=participation_identity.event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     participation = EventParticipation.objects.select_for_update().select_related("event", "person").get(pk=job.participation_id)
     ticket = Ticket.objects.select_for_update().get(pk=job.ticket_id) if job.ticket_id is not None else None
-    error_code = _event_notification_eligibility_error(job=job, participation=participation, ticket=ticket)
+    job = TransactionalEmailJob.objects.select_for_update().get(pk=job_id)
+    if job.job_type not in {
+        TransactionalEmailJob.JobType.EVENT_PARTICIPATION,
+        TransactionalEmailJob.JobType.EVENT_TICKET,
+    } or job.status != TransactionalEmailJob.Status.PROCESSING:
+        return False
+    if job.participation_id != participation.pk or job.ticket_id != getattr(ticket, "pk", None):
+        _cancel_job(job, "EVENT_NOTIFICATION_OBSOLETE")
+        return False
+    error_code = _event_notification_eligibility_error(
+        job=job,
+        participation=participation,
+        ticket=ticket,
+        membership=membership,
+        policy=config.eligibility_policy if config is not None else None,
+    )
     if error_code:
         _cancel_job(job, error_code)
         return False

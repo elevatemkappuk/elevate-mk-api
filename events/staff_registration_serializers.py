@@ -22,6 +22,18 @@ class EventRegistrationOverrideSerializer(serializers.Serializer):
     justification = serializers.CharField(max_length=4000, allow_blank=False)
 
 
+class EligibilityImpactPreviewSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1)
+    eligibility_policy = serializers.DictField()
+
+
+class EligibilityImpactConfirmSerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1)
+    eligibility_policy = serializers.DictField()
+    impact_token = serializers.CharField(max_length=4096, allow_blank=False)
+    confirm = serializers.BooleanField()
+
+
 class StaffParticipationCreateSerializer(serializers.Serializer):
     person_id = serializers.IntegerField(min_value=1)
     justification = serializers.CharField(max_length=4000, allow_blank=False)

@@ -7,6 +7,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from accounts.models import User
+from audit.models import AuditEvent
 from events.credentials import CredentialInfrastructureUnavailable, SecureTicketCredentialService
 from events.models import Event, EventParticipation, EventRegistrationConfig, Ticket
 from events.registration_services import (
@@ -14,6 +15,9 @@ from events.registration_services import (
     evaluate_ticket_validity,
     render_opaque_ticket_qr_png,
     render_ticket_qr,
+    register_staff_participation,
+    request_reconfirmation,
+    reconfirm_registration,
     replace_ticket,
     retrieve_ticket_credential,
 )
@@ -123,3 +127,151 @@ class Phase3DCredentialTests(TestCase):
         ticket = Ticket.objects.create(participation=participation)
         with self.assertRaises(PermissionDenied):
             retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user)
+
+
+class Phase3F4APolicySpecificTicketEligibilityTests(TestCase):
+    def setUp(self):
+        now = timezone.now()
+        self.person = Person.objects.create(first_name="Policy", last_name="Member", primary_email="policy@example.com")
+        self.user = User.objects.create_user(email="policy@example.com", password="password", person=self.person)
+        self.membership = Membership.objects.create(
+            person=self.person,
+            status=Membership.Status.ACTIVE,
+            joined_at=date.today(),
+            membership_source=Membership.Source.STAFF,
+        )
+        self.event = Event.objects.create(name="Policy Event", start_at=now + timedelta(days=2), timezone="Europe/London")
+        self.config = EventRegistrationConfig.objects.create(
+            event=self.event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            registration_open_at=now - timedelta(hours=1),
+            registration_close_at=now + timedelta(days=1),
+        )
+
+    def _register(self, *, require_active_membership=True):
+        self.config.eligibility_policy = {"require_active_membership": require_active_membership}
+        self.config.save(update_fields=["eligibility_policy", "updated_at"])
+        return register_native(
+            event_id=self.event.pk,
+            user_id=self.user.pk,
+            credential_issuer=SecureTicketCredentialService(),
+        )
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_active_member_ticket_remains_valid_for_members_only_event(self):
+        _participation, ticket = self._register(require_active_membership=True)
+        self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_former_member_ticket_is_invalid_and_cannot_be_retrieved_or_rendered_for_members_only_event(self):
+        _participation, ticket = self._register(require_active_membership=True)
+        self.membership.status = Membership.Status.FORMER
+        self.membership.ended_at = date.today()
+        self.membership.save(update_fields=["status", "ended_at", "updated_at"])
+
+        self.assertIn("ACTIVE_MEMBERSHIP_REQUIRED", evaluate_ticket_validity(ticket=ticket)["reasons"])
+        self.assertFalse(evaluate_ticket_validity(ticket=ticket)["valid"])
+        with self.assertRaises(PermissionDenied):
+            retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user)
+        with self.assertRaises(PermissionDenied):
+            render_ticket_qr(ticket_public_id=ticket.public_id, actor=self.user, renderer=lambda payload: payload)
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action=AuditEvent.Action.CAPABILITY_PERMISSION_MUTATED,
+                entity_type="EventParticipationAuthorization",
+            ).exists()
+        )
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_former_member_ticket_remains_valid_for_nonmember_event(self):
+        _participation, ticket = self._register(require_active_membership=False)
+        self.membership.status = Membership.Status.FORMER
+        self.membership.ended_at = date.today()
+        self.membership.save(update_fields=["status", "ended_at", "updated_at"])
+        self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    def test_contact_without_membership_remains_valid_for_nonmember_event(self):
+        _participation, ticket = self._register(require_active_membership=False)
+        self.membership.delete()
+        self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_staff_registration_with_active_member_remains_ticket_compatible(self, _has_capability):
+        participation, ticket = register_staff_participation(
+            event_id=self.event.pk,
+            person_id=self.person.pk,
+            actor=self.user,
+            justification="Staff-created registration for approved member.",
+            credential_issuer=SecureTicketCredentialService(),
+        )
+        self.assertEqual(participation.registration_method, EventParticipation.RegistrationMethod.STAFF)
+        self.assertTrue(evaluate_ticket_validity(ticket=ticket)["valid"])
+
+    @override_settings(
+        EVENTS_NATIVE_REGISTRATION_ENABLED=True,
+        EVENTS_TICKET_ACTIVE_KEY_VERSION="v1",
+        EVENTS_TICKET_ACTIVE_KEY=encoded_key(1),
+        EVENTS_TICKET_PREVIOUS_KEYS="{}",
+    )
+    @patch("events.registration_services.user_has_capability", return_value=True)
+    def test_staff_contact_ticket_remains_valid_when_optional_policy_flags_are_unchecked(self, _has_capability):
+        contact = Person.objects.create(
+            first_name="Staff Contact",
+            last_name="No Account",
+            primary_email="staff-contact-no-account@example.com",
+        )
+        participation, ticket = register_staff_participation(
+            event_id=self.event.pk,
+            person_id=contact.pk,
+            actor=self.user,
+            justification="Staff registration for a Contact without Community access.",
+            credential_issuer=SecureTicketCredentialService(),
+        )
+
+        self.assertFalse(User.objects.filter(person=contact).exists())
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.CONFIRMED)
+        validity = evaluate_ticket_validity(ticket=ticket)
+        self.assertTrue(validity["valid"], validity["reasons"])
+        self.assertNotIn("COMMUNITY_ACCESS_REQUIRED", validity["reasons"])
+        self.assertNotIn("ACTIVE_MEMBERSHIP_REQUIRED", validity["reasons"])
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_archived_person_cannot_complete_owner_reconfirmation(self):
+        participation, _ticket = self._register(require_active_membership=True)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        self.person.archived_at = timezone.now()
+        self.person.save(update_fields=["archived_at", "updated_at"])
+        participation.refresh_from_db()
+        with self.assertRaises(PermissionDenied):
+            reconfirm_registration(
+                participation_id=participation.pk,
+                expected_reconfirmation_version=participation.reconfirmation_version,
+                actor=self.user,
+            )

@@ -14,6 +14,19 @@ configuration exception. This boundary does not change CRM session, mobile
 JWT, or Community authentication contracts.
 
 ## Current Authentication Architecture
+
+### Password-login throttling (Phase 3G.1)
+
+The CRM session login (`POST /api/v1/auth/login/`) and Mobile JWT login
+(`POST /api/v1/auth/token/`) use separate, configurable DRF throttle scopes:
+`crm_login` and `mobile_login`. The default application rate is 100 attempts per
+hour per source address and normalized login identity; deployments may override
+`CRM_LOGIN_THROTTLE_RATE` and `MOBILE_LOGIN_THROTTLE_RATE`. Generic invalid-
+credential responses and existing authentication auditing are preserved.
+
+Application throttling still requires a shared production cache or equivalent
+gateway control across workers and instances. That deployment verification is a
+Phase 9 release requirement.
 Elevate currently separates human identity from authentication account data:
 
 - `people.Person` is the human/person record.
@@ -42,6 +55,16 @@ anonymous request. A recognized Community or CRM session combined with a
 bearer credential is rejected as a conflicting identity; unrelated cookies do
 not create a recognized session. CRM authentication is never treated as
 consumer membership authorization.
+
+The Community web client remains session-cookie based and does not store or use
+JWTs. This client statement must not be read as a restriction on shared
+Community member APIs: those APIs may accept either a Community Django session
+or a valid revocation-aware Mobile JWT. CRM endpoints remain Django-session-only.
+
+Phase 3F personal participation, My Events, QR, PDF and ticket-resend endpoints
+are a narrower Community-session-only contract. They do not accept Mobile JWT
+credentials in Phase 3F, do not reuse CRM routes, and derive Person ownership
+from the authenticated session.
 
 ## Authentication Identifier
 Current behavior:
@@ -608,3 +631,26 @@ Former Staff reactivation does not reset passwords or change login emails. It
 requires an already activated eligible account and invalidates the CRM session
 version so fresh authentication is required. Pending-activation and globally
 disabled accounts cannot use immediate reactivation.
+
+### Phase 3F.7 implementation checkpoint
+
+The Community participation read route explicitly configures
+`CommunitySessionAuthentication`; it accepts the Community session boundary
+only and rejects CRM sessions and Mobile JWTs. It derives the eligible Person
+from that authenticated session and applies the existing authentication version
+and account-state checks. Consumer Event discovery retains its existing
+authentication contract and is not broadened by the personal route.
+
+### Phase 3F.8 mutation checkpoint
+
+Community participation POST commands use the same Community Django-session
+authentication class and therefore retain session authentication-version
+validation and Django CSRF enforcement. Mobile JWT and CRM-session requests are
+not accepted by the mutation boundary.
+
+### Phase 3F.9 My Events checkpoint
+
+The My Events GET route uses the same explicit Community Django-session
+authentication boundary as personal participation reads and mutations. Its
+pagination and category query parameters do not alter authentication or owner
+resolution, and response caching remains private and no-store.

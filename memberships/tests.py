@@ -1221,7 +1221,7 @@ class EndMembershipApiTests(TestCase):
     def test_end_membership_rolls_back_when_audit_write_fails(self):
         self.authenticate(self.admin_user)
 
-        with mock.patch("memberships.views.record_audit_event", side_effect=RuntimeError("audit down")):
+        with mock.patch("memberships.services.record_audit_event", side_effect=RuntimeError("audit down")):
             response = self.client.post(
                 self.get_url(self.business_person.id),
                 data={"ended_at": "2026-08-30"},

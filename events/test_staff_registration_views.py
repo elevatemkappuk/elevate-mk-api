@@ -36,6 +36,33 @@ def test_staff_registration_returns_safe_503_when_ticket_credentials_are_unavail
 
 
 class StaffParticipantFilterTests(TestCase):
+    def test_cancelled_event_projects_retained_pending_registration_as_cancelled(self):
+        event = Event.objects.create(
+            name="Cancelled projection event",
+            start_at=timezone.now() + timedelta(days=2),
+            timezone="UTC",
+            status=Event.Status.CANCELLED,
+            cancellation_reason="Venue unavailable",
+        )
+        person = Person.objects.create(first_name="Retained", last_name="Participant", primary_email="retained@example.test")
+        EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            registration_method=EventParticipation.RegistrationMethod.STAFF,
+            reconfirmation_deadline=timezone.now() + timedelta(hours=24),
+            reconfirmation_version=3,
+        )
+        request = APIRequestFactory().get(f"/api/v1/events/{event.pk}/participants/")
+        request.user = object()
+        with patch("events.staff_registration_views.permitted", return_value=True):
+            response = StaffEventParticipantsView().get(request, event.pk)
+
+        row = response.data["results"][0]
+        assert row["registration_lifecycle"] == "CANCELLED"
+        assert row["reconfirmation_deadline"] is None
+        assert row["action_eligibility"]["staff_reconfirmation"] == {"allowed": False, "message": None}
+
     def test_rejoin_projection_uses_authoritative_email_when_contact_data_is_redacted(self):
         event = Event.objects.create(
             name="Rejoin projection event",

@@ -82,6 +82,26 @@ class AuthenticationAuditTests(TestCase):
         self.assertIsNone(event.ip_address)
         self.assertNotIn(self.password, str({"metadata": event.metadata, "changes": event.changes}))
 
+    def test_crm_login_is_throttled_without_changing_invalid_credential_feedback(self):
+        payload = {"email": self.user.email, "password": self.password + "wrong"}
+        responses = [
+            self.client.post("/api/v1/auth/login/", payload, format="json", REMOTE_ADDR="192.0.2.31")
+            for _ in range(101)
+        ]
+
+        self.assertEqual(responses[0].status_code, 400)
+        self.assertEqual(responses[-1].status_code, 429)
+
+    def test_mobile_login_is_throttled_without_changing_invalid_credential_feedback(self):
+        payload = {"email": self.user.email, "password": self.password + "wrong"}
+        responses = [
+            self.client.post("/api/v1/auth/token/", payload, format="json", REMOTE_ADDR="192.0.2.32")
+            for _ in range(101)
+        ]
+
+        self.assertEqual(responses[0].status_code, 400)
+        self.assertEqual(responses[-1].status_code, 429)
+
     def test_mobile_logout_audit_contains_only_an_opaque_session_reference(self):
         login_response = self.client.post(
             "/api/v1/auth/token/",

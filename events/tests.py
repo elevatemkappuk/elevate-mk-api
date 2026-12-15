@@ -438,12 +438,17 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertTrue(response.data["ticket"]["effective_valid"])
         self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, ticket=ticket, notification_kind="RECONFIRMED").exists())
 
-    def test_cancelled_event_metrics_retain_capacity_without_actionable_going(self):
+    def test_cancelled_event_metrics_have_no_effective_capacity_without_actionable_going(self):
         event = Event.objects.create(
             name="Cancelled metrics event",
             start_at=timezone.now() + timedelta(days=3),
             timezone="Europe/London",
             status=Event.Status.CANCELLED,
+        )
+        EventRegistrationConfig.objects.create(
+            event=event,
+            registration_method=EventRegistrationConfig.RegistrationMethod.NATIVE,
+            capacity=5,
         )
         confirmed = Person.objects.create(first_name="Confirmed", last_name="Cancelled")
         pending = Person.objects.create(first_name="Pending", last_name="Cancelled")
@@ -468,7 +473,9 @@ class EventLocationContractEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["summary"]["total_going"], 0)
         self.assertEqual(response.data["summary"]["pending_reconfirmations"], 0)
-        self.assertEqual(response.data["summary"]["occupied_capacity"], 2)
+        self.assertEqual(response.data["summary"]["occupied_capacity"], 0)
+        self.assertIsNone(response.data["summary"]["remaining_capacity"])
+        self.assertEqual(response.data["summary"]["capacity"], 5)
 
     def test_reinstate_endpoint_reopens_active_participation_for_reconfirmation(self):
         event = Event.objects.create(

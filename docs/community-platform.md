@@ -39,10 +39,17 @@ Community production origin is `https://community.elevatemk.org`.
 
 ## 2. Authentication, sessions, and CSRF
 
-The implementation uses Django server-side session/cookie authentication. It
-does not use JWT. Angular sends requests with `withCredentials: true`; the API
-session cookie is HttpOnly and remains scoped to the API host. The applications
-do not intentionally share an SSO session.
+The Community web implementation uses Django server-side session/cookie
+authentication and does not store or use JWTs. Shared Community member APIs may
+also accept a valid revocation-aware Mobile JWT for Mobile clients; this does
+not grant CRM access. Angular sends requests with `withCredentials: true`; the
+API session cookie is HttpOnly and remains scoped to the API host. The
+applications do not intentionally share an SSO session.
+
+Phase 3F personal participation, My Events, QR, PDF and ticket-resend endpoints
+are narrower and Community-session-only. They do not accept Mobile JWT
+credentials in Phase 3F, do not reuse CRM routes, and derive Person ownership
+from the authenticated session. See [Events Phase 3F](EVENTS_PHASE_3F.md).
 
 The CSRF flow is:
 

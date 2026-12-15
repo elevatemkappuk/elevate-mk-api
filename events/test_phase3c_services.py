@@ -1,9 +1,12 @@
 from datetime import date, timedelta, timezone as datetime_timezone
+import threading
+from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase, override_settings
+from django.db import connection, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from accounts.models import User
@@ -12,6 +15,7 @@ from events.models import Event, EventParticipation, EventRegistrationConfig, Ti
 from events.registration_services import (
     CredentialInfrastructureUnavailable,
     TicketCredential,
+    apply_significant_event_change_reconfirmation,
     cancel_registration,
     cancel_staff_participation,
     evaluate_ticket_validity,
@@ -492,6 +496,65 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.assertTrue(TransactionalEmailJob.objects.filter(participation=participation, notification_kind="EVENT_CHANGED").exists())
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_significant_event_change_materializes_overdue_reconfirmation_without_reviving_it(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        participation.refresh_from_db()
+        overdue_at = participation.reconfirmation_deadline
+
+        with transaction.atomic():
+            locked_event = type(self.event).objects.select_for_update().get(pk=self.event.pk)
+            apply_significant_event_change_reconfirmation(
+                event=locked_event,
+                actor=self.user,
+                now=overdue_at,
+                changed_fields={"start_at"},
+            )
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.EXPIRED)
+        self.assertIsNone(participation.reconfirmation_deadline)
+        self.assertFalse(ticket.is_current)
+        self.assertEqual(ticket.status, Ticket.Status.REVOKED)
+        self.assertEqual(AuditEvent.objects.filter(
+            action=AuditEvent.Action.EVENT_REGISTRATION_EXPIRED,
+            entity_id=participation.pk,
+        ).count(), 1)
+        self.assertFalse(TransactionalEmailJob.objects.filter(
+            participation=participation,
+            notification_kind="EVENT_CHANGED",
+        ).exists())
+
+        with transaction.atomic():
+            locked_event = type(self.event).objects.select_for_update().get(pk=self.event.pk)
+            self.assertEqual(apply_significant_event_change_reconfirmation(
+                event=locked_event,
+                actor=self.user,
+                now=overdue_at + timedelta(minutes=1),
+                changed_fields={"start_at"},
+            ), 0)
+        self.assertEqual(AuditEvent.objects.filter(
+            action=AuditEvent.Action.EVENT_REGISTRATION_EXPIRED,
+            entity_id=participation.pk,
+        ).count(), 1)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
+    def test_significant_event_change_preserves_non_expired_deadline_behavior(self):
+        participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
+        request_reconfirmation(participation_id=participation.pk, actor=self.user)
+        participation.refresh_from_db()
+        original_deadline = participation.reconfirmation_deadline
+
+        update_event(event=self.event, actor=self.user, start_at=self.event.start_at + timedelta(hours=1))
+
+        participation.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(participation.registration_lifecycle, EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION)
+        self.assertGreater(participation.reconfirmation_deadline, original_deadline)
+        self.assertTrue(ticket.is_current)
+
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_expired_reconfirmation_is_persisted_when_reconfirmation_is_rejected(self):
         participation, ticket = register_native(event_id=self.event.pk, user_id=self.user.pk, credential_issuer=self.issuer)
         request_reconfirmation(participation_id=participation.pk, actor=self.user)
@@ -616,3 +679,75 @@ class Phase3CLifecycleServiceTests(TestCase):
         self.person.save(update_fields=["primary_email"])
         with self.assertRaises(ValidationError):
             validate_contact_email(person=self.person)
+
+
+@skipUnless(connection.vendor == "postgresql", "Row-lock ordering requires PostgreSQL")
+class ReconfirmationConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    @patch("events.registration_services.record_audit_event")
+    def test_reconfirmation_and_event_change_serialize_on_event_then_participation(self, _record_audit_event):
+        now = timezone.now()
+        person = Person.objects.create(first_name="Concurrent", last_name="Reconfirm", primary_email="concurrent-reconfirm@example.com")
+        user = User.objects.create_user(email="concurrent-reconfirm@example.com", password="password", person=person)
+        Membership.objects.create(person=person, status=Membership.Status.ACTIVE, joined_at=date.today(), membership_source=Membership.Source.STAFF)
+        event = Event.objects.create(name="Concurrent Reconfirmation Event", start_at=now + timedelta(days=3), timezone="Europe/London")
+        EventRegistrationConfig.objects.create(event=event, capacity=1, eligibility_policy={"require_active_membership": True})
+        participation = EventParticipation.objects.create(
+            event=event,
+            person=person,
+            registration_method=EventParticipation.RegistrationMethod.NATIVE,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+            reconfirmation_deadline=now + timedelta(hours=2),
+            reconfirmation_version=1,
+        )
+        Ticket.objects.create(participation=participation)
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def reconfirm_worker():
+            connection.close()
+            try:
+                barrier.wait(timeout=5)
+                reconfirm_registration(
+                    participation_id=participation.pk,
+                    expected_reconfirmation_version=1,
+                    actor=user,
+                    now=now,
+                )
+                outcomes.append("reconfirmed")
+            except ValidationError:
+                outcomes.append("stale")
+            finally:
+                connection.close()
+
+        def event_change_worker():
+            connection.close()
+            try:
+                barrier.wait(timeout=5)
+                with transaction.atomic():
+                    locked_event = Event.objects.select_for_update().get(pk=event.pk)
+                    apply_significant_event_change_reconfirmation(
+                        event=locked_event,
+                        actor=user,
+                        now=now,
+                        changed_fields={"start_at"},
+                    )
+                outcomes.append("event_changed")
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=reconfirm_worker), threading.Thread(target=event_change_worker)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len(outcomes), 2)
+        participation.refresh_from_db()
+        self.assertIn(participation.registration_lifecycle, {
+            EventParticipation.RegistrationLifecycle.CONFIRMED,
+            EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        })
+        if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION:
+            self.assertGreater(participation.reconfirmation_deadline, now)
