@@ -14,7 +14,7 @@ from django.db.models import Prefetch
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from events.consumer_access import consumer_event_queryset_with_related, consumer_next_event_queryset, is_active_consumer_member
-from events.models import EventAgendaItem, EventAgendaItemSpeaker, EventMedia, EventSpeaker
+from events.models import Event, EventAgendaItem, EventAgendaItemSpeaker, EventMedia, EventSpeaker
 from events.consumer_serializers import ConsumerEventDiscoverySerializer, ConsumerEventQuerySerializer, ConsumerEventSerializer
 from events.consumer_content import (
     ConsumerEventDetailSerializer,
@@ -53,6 +53,10 @@ from events.credentials import CredentialInfrastructureUnavailable
 
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_community_event_id(event_public_id):
+    return Event.objects.filter(public_id=event_public_id).values_list("pk", flat=True).first()
 
 
 def _authentication_failure(request, detail):
@@ -168,7 +172,11 @@ class CommunityEventParticipationView(ConsumerEventBaseView, generics.GenericAPI
         },
         tags=["Community"],
     )
-    def get(self, request, event_id):
+    def get(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=None, operation="community_event_participation")
+            return Response({"detail": "The Event is not available."}, status=status.HTTP_404_NOT_FOUND)
         try:
             data = build_community_participation_projection(event_id=event_id, user=request.user)
         except DjangoPermissionDenied:
@@ -200,7 +208,11 @@ class CommunityEventParticipationCommandView(CommunityEventParticipationView):
         },
         tags=["Community"],
     )
-    def post(self, request, event_id):
+    def post(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=None, operation=f"community_participation_{self.action}")
+            return Response({"detail": "The Event is not available.", "code": "event_unavailable"}, status=status.HTTP_404_NOT_FOUND)
         values = {}
         if self.action == "reconfirm":
             serializer = CommunityReconfirmSerializer(data=request.data)
@@ -291,7 +303,11 @@ class CommunityEventTicketView(ConsumerEventBaseView, generics.GenericAPIView):
         responses={200: OpenApiResponse(description="Current ticket metadata.")},
         tags=["Community"],
     )
-    def get(self, request, event_id):
+    def get(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket")
+            return Response({"detail": "The ticket is not available."}, status=status.HTTP_404_NOT_FOUND)
         try:
             data = build_community_ticket_projection(event_id=event_id, user=request.user)
         except DjangoPermissionDenied:
@@ -315,7 +331,11 @@ class CommunityEventTicketQrView(ConsumerEventBaseView, generics.GenericAPIView)
         responses={200: OpenApiResponse(description="Current ticket QR PNG.")},
         tags=["Community"],
     )
-    def get(self, request, event_id):
+    def get(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_qr")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
         try:
             rendered = render_community_ticket_qr(event_id=event_id, user=request.user, request=request)
         except DjangoPermissionDenied:
@@ -341,7 +361,11 @@ class CommunityEventTicketDownloadView(ConsumerEventBaseView, generics.GenericAP
         responses={200: OpenApiResponse(description="Current ticket PDF.")},
         tags=["Community"],
     )
-    def get(self, request, event_id):
+    def get(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_download")
+            return Response({"detail": "The ticket is not currently available."}, status=status.HTTP_404_NOT_FOUND)
         try:
             data = render_community_ticket_pdf(event_id=event_id, user=request.user, request=request)
             projection = build_community_ticket_projection(event_id=event_id, user=request.user)
@@ -369,7 +393,11 @@ class CommunityEventTicketResendView(ConsumerEventBaseView, generics.GenericAPIV
         responses={202: OpenApiResponse(description="Ticket delivery request queued.")},
         tags=["Community"],
     )
-    def post(self, request, event_id):
+    def post(self, request, event_public_id):
+        event_id = _resolve_community_event_id(event_public_id)
+        if event_id is None:
+            record_authorization_denial(request=request, actor=request.user, entity_type="Ticket", entity_id=None, operation="community_event_ticket_resend")
+            return Response({"detail": "The ticket is not available."}, status=status.HTTP_404_NOT_FOUND)
         try:
             queue_community_ticket_resend(event_id=event_id, user=request.user, request=request)
         except DjangoPermissionDenied:

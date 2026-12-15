@@ -47,7 +47,7 @@ class CommunityParticipationApiTests(TestCase):
     @patch("events.registration_services.SecureTicketCredentialService", FakeCredentialIssuer)
     def test_join_returns_authoritative_projection_and_duplicate_is_conflict(self):
         self.community_session()
-        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        url = f"/api/v1/community/events/{self.event.public_id}/participation/"
         response = self.client.post(url, {}, format="json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["participation_state"], "CONFIRMED")
@@ -61,7 +61,7 @@ class CommunityParticipationApiTests(TestCase):
         self.event.registration_config.registration_close_at = self.now - timedelta(hours=1)
         self.event.registration_config.save(update_fields=["registration_close_at"])
         self.community_session()
-        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        url = f"/api/v1/community/events/{self.event.public_id}/participation/"
         self.assertEqual(self.client.post(url, {}, format="json").status_code, 201)
         response = self.client.post(f"{url}cancel/", {}, format="json")
         self.assertEqual(response.status_code, 200)
@@ -81,19 +81,19 @@ class CommunityParticipationApiTests(TestCase):
         csrf_client = APIClient(enforce_csrf_checks=True)
         csrf_client.cookies.update(self.client.cookies)
         response = csrf_client.post(
-            f"/api/v1/community/events/{self.event.pk}/participation/reconfirm/",
+            f"/api/v1/community/events/{self.event.public_id}/participation/reconfirm/",
             {"reconfirmation_version": participation.reconfirmation_version},
             format="json",
         )
         self.assertEqual(response.status_code, 403)
 
     def test_mutations_reject_mobile_jwt_and_anonymous_requests(self):
-        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        url = f"/api/v1/community/events/{self.event.public_id}/participation/"
         self.assertEqual(self.client.post(url, {}, format="json").status_code, 401)
         self.assertEqual(self.client.post(url, {}, format="json", HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
 
     def test_anonymous_and_mobile_credentials_cannot_read_personal_participation(self):
-        url = f"/api/v1/community/events/{self.event.pk}/participation/"
+        url = f"/api/v1/community/events/{self.event.public_id}/participation/"
         self.assertEqual(self.client.get(url).status_code, 401)
         self.assertEqual(self.client.get(url, HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
 
@@ -107,7 +107,7 @@ class CommunityParticipationApiTests(TestCase):
         )
         Ticket.objects.create(participation=participation)
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "private, no-store")
         self.assertIn("Authorization", response["Vary"])
@@ -131,7 +131,7 @@ class CommunityParticipationApiTests(TestCase):
         self.event.publication_status = Event.PublicationStatus.DRAFT
         self.event.save(update_fields=["publication_status"])
         self.community_session(other)
-        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/").status_code, 404)
 
     def test_crm_session_is_rejected_by_session_only_boundary(self):
         self.client.force_login(self.user)
@@ -139,12 +139,12 @@ class CommunityParticipationApiTests(TestCase):
         session["elevate_auth_context"] = "crm"
         session["elevate_auth_version"] = self.user.auth_version
         session.save()
-        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/").status_code, 401)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/").status_code, 401)
 
     @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_valid_session_receives_explicit_no_participation_and_actions(self):
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["participation_state"], "NONE")
         self.assertIsNone(response.data["participation"])
@@ -156,7 +156,7 @@ class CommunityParticipationApiTests(TestCase):
         participation = EventParticipation.objects.create(event=self.event, person=self.user.person, registration_method=EventParticipation.RegistrationMethod.STAFF, registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED, status=EventParticipation.Status.REGISTERED, registered_at=self.now)
         Ticket.objects.create(participation=participation)
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["participation"]["registration_method"], "STAFF")
         self.assertIn("reference", response.data["participation"]["ticket"])
@@ -167,14 +167,21 @@ class CommunityParticipationApiTests(TestCase):
         self.event.save(update_fields=["publication_status"])
         participation = EventParticipation.objects.create(event=self.event, person=self.user.person, registration_method=EventParticipation.RegistrationMethod.NATIVE, registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED, status=EventParticipation.Status.REGISTERED)
         self.community_session()
-        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/").status_code, 200)
         participation.delete()
-        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/").status_code, 404)
 
     def test_ineligible_account_is_denied_without_participant_projection(self):
         self.user.is_active = False
         self.user.save(update_fields=["is_active"])
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/participation/")
         self.assertEqual(response.status_code, 403)
         self.assertNotIn("participation", response.data)
+
+    def test_personal_participation_requires_a_known_public_event_uuid(self):
+        self.community_session()
+        self.assertEqual(self.client.get("/api/v1/community/events/not-a-uuid/participation/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{uuid4()}/participation/").status_code, 404)
+        # Internal numeric Event IDs are no longer valid Community identifiers.
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/participation/").status_code, 404)

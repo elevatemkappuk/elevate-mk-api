@@ -105,3 +105,10 @@ class CommunityMyEventsApiTests(TestCase):
         self.community_session()
         self.assertEqual(self.client.get("/api/v1/community/my-events/?category=unknown").status_code, 400)
         self.assertEqual(self.client.get("/api/v1/community/my-events/?page=0&page_size=100").status_code, 200)
+
+    def test_my_events_uses_the_same_public_event_identifier_as_personal_routes(self):
+        event_participation = self.participation(name="Identifier compatible", start_at=self.now + timedelta(days=1))
+        self.community_session()
+        response = self.client.get("/api/v1/community/my-events/?category=upcoming")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"][0]["event"]["public_id"], str(event_participation.event.public_id))

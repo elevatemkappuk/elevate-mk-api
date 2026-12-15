@@ -62,7 +62,7 @@ class CommunityTicketApiTests(TestCase):
 
     def test_ticket_metadata_is_owner_scoped_and_never_contains_credentials(self):
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "private, no-store")
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
@@ -75,7 +75,7 @@ class CommunityTicketApiTests(TestCase):
         self.ticket.participation.save(update_fields=["registration_method"])
         self.community_session()
         with self.settings(EVENTS_NATIVE_REGISTRATION_ENABLED=False):
-            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/")
+            response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["participation"]["registration_method"], "STAFF")
         self.assertTrue(response.data["ticket"]["effective_valid"])
@@ -99,12 +99,12 @@ class CommunityTicketApiTests(TestCase):
         session["elevate_auth_context"] = "community"
         session["elevate_auth_version"] = other.auth_version
         session.save()
-        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/").status_code, 404)
 
     @patch("events.consumer_ticket.render_ticket_qr", return_value=b"png-bytes")
     def test_qr_is_png_private_and_rendered_without_json_credentials(self, render_qr):
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/qr/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/qr/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "image/png")
         self.assertEqual(response["Cache-Control"], "private, no-store")
@@ -113,7 +113,7 @@ class CommunityTicketApiTests(TestCase):
         render_qr.assert_called_once()
 
     def test_anonymous_mobile_and_crm_sessions_cannot_access_ticket(self):
-        url = f"/api/v1/community/events/{self.event.pk}/ticket/"
+        url = f"/api/v1/community/events/{self.event.public_id}/ticket/"
         self.assertEqual(self.client.get(url).status_code, 401)
         self.assertEqual(self.client.get(url, HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
         self.client.force_login(self.user)
@@ -128,7 +128,7 @@ class CommunityTicketApiTests(TestCase):
         self.ticket.status = Ticket.Status.REPLACED
         self.ticket.save(update_fields=["is_current", "status"])
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/qr/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/qr/")
         self.assertEqual(response.status_code, 404)
         self.assertNotIn("credential", response.content.decode())
 
@@ -139,7 +139,7 @@ class CommunityTicketApiTests(TestCase):
         participation.save(update_fields=["registration_lifecycle", "reconfirmation_deadline"])
         self.community_session()
         with patch("events.consumer_ticket.render_ticket_qr") as render_qr:
-            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/qr/")
+            response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/qr/")
         self.assertEqual(response.status_code, 404)
         render_qr.assert_not_called()
         participation.refresh_from_db()
@@ -154,7 +154,7 @@ class CommunityTicketApiTests(TestCase):
         with patch("events.consumer_ticket.render_ticket_qr", return_value=qr_bytes), patch(
             "events.consumer_ticket.retrieve_ticket_credential", return_value="synthetic-credential"
         ):
-            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+            response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/download/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
         self.assertEqual(response["Cache-Control"], "private, no-store")
@@ -173,7 +173,7 @@ class CommunityTicketApiTests(TestCase):
         with self.settings(EVENTS_NATIVE_REGISTRATION_ENABLED=False), patch(
             "events.consumer_ticket.render_ticket_qr", return_value=qr_bytes
         ), patch("events.consumer_ticket.retrieve_ticket_credential", return_value="synthetic-credential"):
-            response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+            response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/download/")
         self.assertEqual(response.status_code, 200)
 
     def test_pdf_download_is_denied_for_replaced_ticket(self):
@@ -181,14 +181,14 @@ class CommunityTicketApiTests(TestCase):
         self.ticket.status = Ticket.Status.REPLACED
         self.ticket.save(update_fields=["is_current", "status"])
         self.community_session()
-        response = self.client.get(f"/api/v1/community/events/{self.event.pk}/ticket/download/")
+        response = self.client.get(f"/api/v1/community/events/{self.event.public_id}/ticket/download/")
         self.assertEqual(response.status_code, 404)
 
     def test_ticket_resend_queues_without_accepting_client_recipient(self):
         self.community_session()
         with patch("events.consumer_ticket.resend_community_ticket_notification") as resend:
             response = self.client.post(
-                f"/api/v1/community/events/{self.event.pk}/ticket/resend/",
+                f"/api/v1/community/events/{self.event.public_id}/ticket/resend/",
                 {"email": "attacker@example.test"},
                 format="json",
             )
@@ -198,7 +198,7 @@ class CommunityTicketApiTests(TestCase):
         self.assertEqual(resend.call_args.kwargs["actor"], self.user)
 
     def test_ticket_resend_rejects_anonymous_and_mobile_requests(self):
-        url = f"/api/v1/community/events/{self.event.pk}/ticket/resend/"
+        url = f"/api/v1/community/events/{self.event.public_id}/ticket/resend/"
         self.assertEqual(self.client.post(url, {}, format="json").status_code, 401)
         self.assertEqual(self.client.post(url, {}, format="json", HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.user)}").status_code, 401)
 
@@ -206,7 +206,7 @@ class CommunityTicketApiTests(TestCase):
         self.community_session()
         csrf_client = APIClient(enforce_csrf_checks=True)
         csrf_client.cookies.update(self.client.cookies)
-        response = csrf_client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
+        response = csrf_client.post(f"/api/v1/community/events/{self.event.public_id}/ticket/resend/", {}, format="json")
         self.assertEqual(response.status_code, 403)
 
     def test_ticket_resend_maps_existing_cooldown(self):
@@ -215,7 +215,7 @@ class CommunityTicketApiTests(TestCase):
             "events.consumer_ticket.resend_community_ticket_notification",
             side_effect=DjangoValidationError({"notification": "Ticket resend is temporarily rate limited."}),
         ):
-            response = self.client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
+            response = self.client.post(f"/api/v1/community/events/{self.event.public_id}/ticket/resend/", {}, format="json")
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.data["code"], "ticket_resend_rate_limited")
 
@@ -224,5 +224,5 @@ class CommunityTicketApiTests(TestCase):
         self.ticket.status = Ticket.Status.REPLACED
         self.ticket.save(update_fields=["is_current", "status"])
         self.community_session()
-        response = self.client.post(f"/api/v1/community/events/{self.event.pk}/ticket/resend/", {}, format="json")
+        response = self.client.post(f"/api/v1/community/events/{self.event.public_id}/ticket/resend/", {}, format="json")
         self.assertEqual(response.status_code, 404)

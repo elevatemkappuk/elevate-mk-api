@@ -1531,7 +1531,7 @@ another database field.
 
 ## Phase 3F.7 Community participation read
 
-`GET /api/v1/community/events/<event-id>/participation/` is a
+`GET /api/v1/community/events/<event-public-id>/participation/` is a
 Community-session-only personal projection. It requires an active User, active
 Membership and eligible non-archived Person derived from the authenticated
 session; CRM sessions and Mobile JWTs are rejected. Existing NATIVE/STAFF native
@@ -1546,10 +1546,15 @@ It excludes numeric identifiers, other participants, contact details, capacity
 counts, historical tickets and credentials. Responses are private and no-store;
 the endpoint is read-only. Mutation and My Events are implemented separately;
 PDF and resend are implemented separately; delivery runtime verification remains deferred.
+The `<event-public-id>` is the stable Event `public_id` UUID returned by Event
+discovery and My Events. Personal routes do not accept internal numeric Event
+primary keys; malformed or unknown UUIDs return a controlled not-found response.
 
 ## Phase 3F.8 Community participation commands
 
-Community-session-only POST commands now reuse the native registration and
+Community-session-only POST commands at
+`/api/v1/community/events/<event-public-id>/participation/` and its command
+subroutes reuse the native registration and
 participation lifecycle services. Join creates only a new native registration,
 requires current eligibility, registration availability and capacity, and
 returns the same privacy-safe projection as the read endpoint. Cancel is owner
@@ -1566,7 +1571,7 @@ My Events is implemented separately. The Community current-ticket PDF download
 and self-service ticket resend are implemented separately.
 
 The PDF download is a Community-session-only, owner-scoped
-`GET /api/v1/community/events/<event-id>/ticket/download/` response. It uses
+`GET /api/v1/community/events/<event-public-id>/ticket/download/` response. It uses
 the API-owned Elevate MK logo and pinned `reportlab==4.4.4` to generate a
 single-page in-memory PDF containing the current ticket metadata and existing
 secure QR. It returns `application/pdf` with private/no-store and no-referrer
@@ -1575,7 +1580,7 @@ the current ticket after rendering. Runtime and Phase 9 verification remain
 outstanding.
 
 Community self-service resend is available at
-`POST /api/v1/community/events/<event-id>/ticket/resend/`. It reuses the
+`POST /api/v1/community/events/<event-public-id>/ticket/resend/`. It reuses the
 current ticket, server-resolves the owner's email, preserves the existing
 cooldown and duplicate-job protections, and records the existing resend audit
 event. It returns a queued/requested status only; provider delivery remains

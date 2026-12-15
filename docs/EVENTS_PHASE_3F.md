@@ -196,11 +196,11 @@ Angular guards and signals do not constitute authorization.
 The personal participation read, mutation and My Events routes are **Implemented / source-inspected**:
 
 ```text
-GET  /api/v1/community/events/{event_id}/participation/
-POST /api/v1/community/events/{event_id}/participation/
-POST /api/v1/community/events/{event_id}/participation/cancel/
-POST /api/v1/community/events/{event_id}/participation/rejoin/
-POST /api/v1/community/events/{event_id}/participation/reconfirm/
+GET  /api/v1/community/events/{event_public_id}/participation/
+POST /api/v1/community/events/{event_public_id}/participation/
+POST /api/v1/community/events/{event_public_id}/participation/cancel/
+POST /api/v1/community/events/{event_public_id}/participation/rejoin/
+POST /api/v1/community/events/{event_public_id}/participation/reconfirm/
 GET  /api/v1/community/my-events/
 ```
 
@@ -208,10 +208,10 @@ The QR route is implemented; PDF and resend remain **Proposed /
 unimplemented**:
 
 ```text
-GET  /api/v1/community/events/{event_id}/ticket/
-GET  /api/v1/community/events/{event_id}/ticket/qr/
-GET  /api/v1/community/events/{event_id}/ticket/download/
-POST /api/v1/community/events/{event_id}/ticket/resend/
+GET  /api/v1/community/events/{event_public_id}/ticket/
+GET  /api/v1/community/events/{event_public_id}/ticket/qr/
+GET  /api/v1/community/events/{event_public_id}/ticket/download/
+POST /api/v1/community/events/{event_public_id}/ticket/resend/
 ```
 
 The participation projection provides explicit no-participation, `can_join`,
@@ -341,7 +341,7 @@ Downloaded files cannot be remotely deleted; only backend validation of their
 embedded credential can reject later use.
 
 Community self-service resend is implemented at
-`POST /api/v1/community/events/<event-id>/ticket/resend/`. It derives the
+`POST /api/v1/community/events/<event-public-id>/ticket/resend/`. It derives the
 recipient from the authenticated owner's authoritative Person record and calls
 the existing locked resend notification service. Existing cooldown,
 idempotency, audit, notification-control and provider-uncertainty behavior is
@@ -375,7 +375,7 @@ The following remain **Blocked / Unverified** until implementation and Phase 9:
 
 ### Phase 3F.7 Community participation read checkpoint
 
-**Implemented / source-inspected:** `GET /api/v1/community/events/{event_id}/participation/`
+**Implemented / source-inspected:** `GET /api/v1/community/events/{event_public_id}/participation/`
 uses an explicit Community Django-session authenticator. CRM sessions and
 Mobile JWTs are rejected, the Person is derived only from the authenticated
 User, and active Membership, active account, Community Person and archive
@@ -483,8 +483,8 @@ Hardening.
 The implemented Community-session-only routes are:
 
 ```text
-GET /api/v1/community/events/{event_id}/ticket/
-GET /api/v1/community/events/{event_id}/ticket/qr/
+GET /api/v1/community/events/{event_public_id}/ticket/
+GET /api/v1/community/events/{event_public_id}/ticket/qr/
 ```
 
 The ticket route returns only the authenticated owner's current native or
