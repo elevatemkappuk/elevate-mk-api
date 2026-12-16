@@ -1,6 +1,6 @@
 # Events Phase 3H - Community Attendee Discovery
 
-Status: **Phase 3H.7 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
+Status: **Phase 3H.8 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
 privacy, authorization, counts, projections, auditing and transaction
 behavior. Phase 3F behavior remains unchanged.
 
@@ -142,6 +142,27 @@ The following numbering is authoritative and must not be renumbered.
    revision-aware and audited. Disabling discovery changes only Community
    attendee projections: participation, capacity, tickets, member preferences
    and administrative restrictions remain unchanged.
+42. **Restriction authorization:** attendance visibility restrictions are
+   limited to active CRM Admin role holders; no dedicated capability is
+   introduced.
+43. **Restriction resource:** restriction management uses person-centric
+   endpoints and existing CRM integer identifiers.
+44. **Restriction scope:** a nullable `event_id` determines scope; `null` is
+   global and an integer identifies an Event-specific restriction.
+45. **Restriction history:** CRM Admin reads support active, removed and all
+   historical restriction records.
+46. **Duplicate restrictions:** a duplicate active global or Event-specific
+   restriction returns HTTP 409 and does not create a second record.
+47. **Repeated removal:** removing an already removed restriction returns HTTP
+   409; the historical record is never deleted.
+48. **Preventive Event restrictions:** authorized CRM Admins may impose an
+   Event-specific restriction before participation exists.
+49. **Existing Community profiles:** restriction targets include existing
+   Community profiles, including profiles for former Members.
+50. **Restriction responses:** reads are paginated newest-first with
+   deterministic ordering, and creation/removal return complete restriction
+   records including scope, reasons, administrators, timestamps and active
+   state.
 
 Additional approved constraints:
 
@@ -163,6 +184,26 @@ GET  /api/v1/community/profile/attendance-visibility/
 PATCH /api/v1/community/profile/attendance-visibility/
 GET  /api/v1/community/events/{public_id}/attendance-visibility/
 PATCH /api/v1/community/events/{public_id}/attendance-visibility/
+
+CRM Admin-only person-centric restriction routes use integer Person and Event
+identifiers:
+
+GET  /api/v1/people/{person_id}/attendance-restrictions/
+POST /api/v1/people/{person_id}/attendance-restrictions/
+POST /api/v1/people/{person_id}/attendance-restrictions/{restriction_id}/remove/
+
+Restriction creation accepts exactly `{"event_id": null|<integer>,
+"reason": "<non-empty reason>"}`. Removal accepts exactly
+`{"reason": "<non-empty reason>"}`. List filtering supports `status=active`,
+`status=removed` or `status=all`, with the existing CRM `page` and `page_size`
+pagination conventions. Successful creation returns 201; reads and removals
+return 200; invalid requests return 400; non-Admin callers return 403;
+unknown/unavailable targets return 404; duplicate active restrictions and
+repeated removals return 409. Restriction mutations lock the Person and any
+referenced Event in canonical order, persist the restriction and audit event
+atomically, and never modify participation, capacity, tickets or member
+preferences. Community projections consume the shared policy and never expose
+restriction metadata.
 ```
 
 The preview response contains `discovery_enabled`, nullable
@@ -319,7 +360,7 @@ opting the member in.
 3. Community preview and attendee-list API with UUID routing.
 4. Member global and per-Event visibility controls.
 5. CRM Event-level configuration using `EVENTS_EDIT` (Phase 3H.7).
-6. CRM Admin individual restriction workflows.
+6. CRM Admin individual restriction workflows (Phase 3H.8).
 7. Community Event-detail preview and dedicated attendee page.
 8. Search, pagination, cache, throttle and audit integration.
 9. Authorization, privacy, PostgreSQL concurrency and rollback verification.
@@ -336,9 +377,11 @@ Community preview and attendee-list API with public UUID routing, Phase 3H.6
 implements the member preference routes, and Phase 3H.7 implements the CRM
 Event-level discovery configuration endpoint. The focused
 Phase 3H.5 regression suite was executed against an isolated PostgreSQL test
-database and passed (13 tests). Migrations remain generated for review and are
-not applied to the development database; broader concurrency, security and
-browser acceptance remain deferred.
+database and passed (13 tests). Phase 3H.7 implementation and focused
+validation are complete. Phase 3H.8 restriction endpoints and transactional
+services are implemented; focused tests are added but not executed. Migrations
+remain generated for review and are not applied to the development database;
+broader concurrency, security and browser acceptance remain deferred.
 
 Phase 3F remains the authoritative implemented personal participation and
 ticketing baseline. AUTH-001 is an accepted risk; the existing Django

@@ -156,6 +156,54 @@ class CommunityEventAttendanceVisibilityResponseSerializer(serializers.Serialize
     effective_attendance_visible = serializers.BooleanField()
 
 
+class AttendanceRestrictionCreateSerializer(serializers.Serializer):
+    event_id = serializers.IntegerField(required=True, allow_null=True)
+    reason = serializers.CharField(required=True, allow_blank=False, max_length=1000, trim_whitespace=True)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data) - {"event_id", "reason"}
+        if unknown_fields:
+            raise serializers.ValidationError({"detail": "Only event_id and reason are accepted."})
+        if not attrs.get("reason", "").strip():
+            raise serializers.ValidationError({"reason": "A non-empty restriction reason is required."})
+        return attrs
+
+
+class AttendanceRestrictionRemovalSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True, allow_blank=False, max_length=1000, trim_whitespace=True)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data) - {"reason"}
+        if unknown_fields:
+            raise serializers.ValidationError({"detail": "Only reason is accepted."})
+        if not attrs.get("reason", "").strip():
+            raise serializers.ValidationError({"reason": "A non-empty removal reason is required."})
+        return attrs
+
+
+class AttendanceRestrictionQuerySerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=("active", "removed", "all"), default="active")
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data) - {"status"}
+        if unknown_fields:
+            raise serializers.ValidationError({"detail": "Only status is accepted."})
+        return attrs
+
+
+class AttendanceRestrictionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    person_id = serializers.IntegerField()
+    event_id = serializers.IntegerField(allow_null=True)
+    active = serializers.BooleanField()
+    reason = serializers.CharField()
+    imposed_by = serializers.DictField(allow_null=True)
+    imposed_at = serializers.DateTimeField()
+    removal_reason = serializers.CharField(allow_blank=True)
+    removed_by = serializers.DictField(allow_null=True)
+    removed_at = serializers.DateTimeField(allow_null=True)
+
+
 class CommunityAccountMarketingSerializer(serializers.Serializer):
     state = serializers.ChoiceField(choices=("UNKNOWN", "OPTED_IN", "OPTED_OUT"))
 

@@ -13,11 +13,12 @@ from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from accounts.authentication import CRM_SESSION_AUTHENTICATION_CLASSES
 from audit.models import AuditEvent
 from audit.policies import build_person_audit_scope_q, filter_person_audit_visibility_for_user
-from audit.services import record_audit_event
+from audit.services import record_audit_event, record_authorization_denial
 from brevo_marketing.jobs import PERSON_EMAIL_MIGRATION_SYNC, PERSON_PROFILE_SYNC
 from brevo_marketing.inspection import inspect_person_brevo_integration
 from audit.serializers import (
@@ -47,6 +48,19 @@ from people.querying import PeopleDirectoryQuery
 from people.privacy import person_privacy_capabilities, record_person_privacy_disclosure
 from memberships.models import Membership
 from community.models import CommunityAccountInvitation
+from community.serializers import (
+    AttendanceRestrictionCreateSerializer,
+    AttendanceRestrictionQuerySerializer,
+    AttendanceRestrictionRemovalSerializer,
+    AttendanceRestrictionSerializer,
+)
+from community.services import (
+    AttendanceRestrictionConflict,
+    attendance_restriction_payload,
+    create_attendance_restriction,
+    get_attendance_restrictions,
+    remove_attendance_restriction,
+)
 from staff_access.models import CapabilityDefinition, StaffRole
 from staff_access.permissions import HasActiveStaffRoleCodes, get_effective_capability_codes_for_user, user_has_any_active_staff_role
 from skills.models import PersonSkill
@@ -920,6 +934,96 @@ class PersonBrevoIntegrationView(BusinessPersonQuerysetMixin, generics.GenericAP
             "marketing_preference": inspection.marketing_preference,
             "integration": inspection.integration,
         }).data)
+
+
+def _attendance_restriction_denial(request, person_id, operation):
+    record_authorization_denial(
+        request=request,
+        actor=getattr(request, "user", None),
+        entity_type="CommunityAttendanceVisibilityRestriction",
+        entity_id=person_id,
+        operation=operation,
+    )
+    return Response({"detail": "You do not have the required CRM Admin authorization."}, status=status.HTTP_403_FORBIDDEN)
+
+
+def _attendance_restriction_person(person_id):
+    person = Person.objects.filter(pk=person_id, community_profile__isnull=False).first()
+    if person is None:
+        raise NotFound("Person not found.")
+    return person
+
+
+class AttendanceRestrictionPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class PersonAttendanceRestrictionView(APIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [IsAuthenticated]
+
+    def _is_admin(self, request):
+        return user_has_any_active_staff_role(request.user, (StaffRole.CRM_ADMIN,))
+
+    def get(self, request, person_id):
+        if not self._is_admin(request):
+            return _attendance_restriction_denial(request, person_id, "attendance_restrictions_read")
+        _attendance_restriction_person(person_id)
+        query_serializer = AttendanceRestrictionQuerySerializer(data=request.query_params)
+        query_serializer.is_valid(raise_exception=True)
+        paginator = AttendanceRestrictionPagination()
+        page = paginator.paginate_queryset(
+            get_attendance_restrictions(person_id=person_id, status=query_serializer.validated_data["status"]),
+            request,
+            view=self,
+        )
+        data = [attendance_restriction_payload(item) for item in page]
+        return paginator.get_paginated_response(AttendanceRestrictionSerializer(data, many=True).data)
+
+    def post(self, request, person_id):
+        if not self._is_admin(request):
+            return _attendance_restriction_denial(request, person_id, "attendance_restriction_create")
+        serializer = AttendanceRestrictionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            restriction = create_attendance_restriction(
+                person_id=person_id,
+                event_id=serializer.validated_data["event_id"],
+                reason=serializer.validated_data["reason"],
+                actor=request.user,
+                request=request,
+            )
+        except AttendanceRestrictionConflict as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        if restriction is None:
+            raise NotFound("Person or Event not found.")
+        return Response(AttendanceRestrictionSerializer(attendance_restriction_payload(restriction)).data, status=status.HTTP_201_CREATED)
+
+
+class PersonAttendanceRestrictionRemovalView(APIView):
+    authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, person_id, restriction_id):
+        if not user_has_any_active_staff_role(request.user, (StaffRole.CRM_ADMIN,)):
+            return _attendance_restriction_denial(request, person_id, "attendance_restriction_remove")
+        serializer = AttendanceRestrictionRemovalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            restriction = remove_attendance_restriction(
+                person_id=person_id,
+                restriction_id=restriction_id,
+                reason=serializer.validated_data["reason"],
+                actor=request.user,
+                request=request,
+            )
+        except AttendanceRestrictionConflict as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        if restriction is None:
+            raise NotFound("Restriction not found.")
+        return Response(AttendanceRestrictionSerializer(attendance_restriction_payload(restriction)).data, status=status.HTTP_200_OK)
 
 
 class PersonAuditHistoryPagination(PageNumberPagination):

@@ -1660,4 +1660,7 @@ implemented; runtime acceptance remains pending. Phase 3F personal
 participation and ticket contracts remain authoritative.
 Phase 3H.6 member global and per-Event attendance visibility preference APIs
 are implemented; Phase 3H.7 CRM Event-level attendee discovery configuration
-is implemented; Community preference UI remains pending.
+is implemented; Phase 3H.8 CRM Admin person-centric attendance restriction
+workflows are implemented. Focused Phase 3H.8 tests remain unexecuted under
+the pre-Phase-9 testing policy; Community and CRM frontend workflows remain
+pending.

@@ -25,7 +25,13 @@ from brevo_marketing.jobs import PERSON_EMAIL_MIGRATION_SYNC, PERSON_PROFILE_SYN
 from brevo_marketing.routing import BREVO_PROVIDER
 from external_references.services import enqueue_coalesced_person_sync_job, enqueue_person_sync_job
 
-from community.models import CommunityAccountInvitation, CommunityEmailChangeRequest, CommunityProfile, JoinSubmissionReceipt
+from community.models import (
+    CommunityAccountInvitation,
+    CommunityAttendanceVisibilityRestriction,
+    CommunityEmailChangeRequest,
+    CommunityProfile,
+    JoinSubmissionReceipt,
+)
 from accounts.email_change import (
     email_change_token_matches,
     invalidate_other_email_change_requests,
@@ -122,6 +128,126 @@ def update_community_event_attendance_visibility(*, person_id, event_public_id, 
             participation.save(update_fields=["attendance_visible", "updated_at"])
             _audit_self_service(action=AuditEvent.Action.PERSON_UPDATED, entity_type="EventParticipation", entity_id=participation.id, changed_fields=["attendance_visible"], request=request)
         return _attendance_visibility_response(participation=participation, global_visible=global_visible)
+
+
+class AttendanceRestrictionConflict(Exception):
+    """The requested restriction lifecycle state already exists."""
+
+
+def _restriction_actor_payload(actor):
+    if actor is None:
+        return None
+    return {
+        "id": actor.pk,
+        "email": actor.email,
+        "name": f"{actor.first_name} {actor.last_name}".strip(),
+    }
+
+
+def attendance_restriction_payload(restriction):
+    return {
+        "id": restriction.pk,
+        "person_id": restriction.person_id,
+        "event_id": restriction.event_id,
+        "active": restriction.removed_at is None,
+        "reason": restriction.reason,
+        "imposed_by": _restriction_actor_payload(restriction.imposed_by),
+        "imposed_at": restriction.imposed_at,
+        "removal_reason": restriction.removal_reason,
+        "removed_by": _restriction_actor_payload(restriction.removed_by),
+        "removed_at": restriction.removed_at,
+    }
+
+
+def get_attendance_restrictions(*, person_id, status="active"):
+    queryset = CommunityAttendanceVisibilityRestriction.objects.filter(person_id=person_id).select_related(
+        "imposed_by", "removed_by", "event"
+    )
+    if status == "active":
+        queryset = queryset.filter(removed_at__isnull=True)
+    elif status == "removed":
+        queryset = queryset.filter(removed_at__isnull=False)
+    return queryset.order_by("-created_at", "-pk")
+
+
+def create_attendance_restriction(*, person_id, event_id, reason, actor, request=None):
+    from events.models import Event
+
+    reason = reason.strip()
+    with transaction.atomic():
+        person = Person.objects.select_for_update().filter(pk=person_id, community_profile__isnull=False).first()
+        if person is None:
+            return None
+        event = None
+        if event_id is not None:
+            event = Event.objects.select_for_update().filter(pk=event_id).first()
+            if event is None:
+                return None
+        active = CommunityAttendanceVisibilityRestriction.objects.select_for_update().filter(
+            person_id=person.pk,
+            event_id=event_id,
+            removed_at__isnull=True,
+        ).first()
+        if active is not None:
+            raise AttendanceRestrictionConflict("An active attendance restriction already exists.")
+        restriction = CommunityAttendanceVisibilityRestriction.objects.create(
+            person=person,
+            event=event,
+            reason=reason,
+            imposed_by=actor,
+        )
+        record_audit_event(
+            action=AuditEvent.Action.PERSON_UPDATED,
+            actor_user=actor,
+            entity_type="CommunityAttendanceVisibilityRestriction",
+            entity_id=restriction.pk,
+            subject_person=person,
+            metadata={
+                "operation": "ATTENDANCE_RESTRICTION_IMPOSED",
+                "person_id": person.pk,
+                "event_id": event_id,
+                "reason": reason,
+            },
+            request_id=(request.headers.get("X-Request-ID") if request else None),
+            ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+        )
+        return restriction
+
+
+def remove_attendance_restriction(*, person_id, restriction_id, reason, actor, request=None):
+    reason = reason.strip()
+    with transaction.atomic():
+        person = Person.objects.select_for_update().filter(pk=person_id, community_profile__isnull=False).first()
+        if person is None:
+            return None
+        restriction = CommunityAttendanceVisibilityRestriction.objects.select_for_update().filter(
+            pk=restriction_id,
+            person_id=person.pk,
+        ).first()
+        if restriction is None:
+            return None
+        if restriction.removed_at is not None:
+            raise AttendanceRestrictionConflict("This attendance restriction has already been removed.")
+        restriction.removed_by = actor
+        restriction.removed_at = timezone.now()
+        restriction.removal_reason = reason
+        restriction.save(update_fields=["removed_by", "removed_at", "removal_reason", "updated_at"])
+        record_audit_event(
+            action=AuditEvent.Action.PERSON_UPDATED,
+            actor_user=actor,
+            entity_type="CommunityAttendanceVisibilityRestriction",
+            entity_id=restriction.pk,
+            subject_person=person,
+            metadata={
+                "operation": "ATTENDANCE_RESTRICTION_REMOVED",
+                "person_id": person.pk,
+                "event_id": restriction.event_id,
+                "removal_reason": reason,
+            },
+            request_id=(request.headers.get("X-Request-ID") if request else None),
+            ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+        )
+        return restriction
 
 
 class CommunityPasswordChangeError(Exception):
