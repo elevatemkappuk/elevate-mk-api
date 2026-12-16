@@ -1,4 +1,4 @@
-from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from django.db.models import Count, Exists, F, OuterRef, Q, Window
 from django.db.models.functions import RowNumber
 from django.shortcuts import get_object_or_404
@@ -232,7 +232,7 @@ def _participation_payload(participation, *, include_contact=False):
     return {
         "id": participation.pk, "event_id": participation.event_id,
         "event": {"id": participation.event_id, "name": participation.event.name, "start_at": participation.event.start_at, "status": participation.event.status},
-        "person": {"id": person.pk, "first_name": person.first_name, "last_name": person.last_name, "primary_email": person.primary_email if include_contact else None},
+        "person": {"id": person.pk, "first_name": person.first_name, "last_name": person.last_name, "primary_email": person.primary_email if include_contact else None, "community_profile_exists": _community_profile_exists(person)},
         "status": participation.status, "registration_lifecycle": effective_registration_lifecycle(participation=participation),
         "registration_method": participation.registration_method,
         "registration_version": participation.registration_version,
@@ -249,6 +249,13 @@ def _participation_payload(participation, *, include_contact=False):
             "rejoin": staff_rejoin_action_eligibility(participation=participation),
         },
     }
+
+
+def _community_profile_exists(person):
+    try:
+        return person.community_profile is not None
+    except ObjectDoesNotExist:
+        return False
 
 
 class StaffRegistrationConfigView(EventsBaseView, APIView):
@@ -352,7 +359,7 @@ class StaffRegistrationPersonSearchView(EventsBaseView, APIView):
             request.query_params = request.GET
         get_object_or_404(Event, pk=pk)
         query = request.query_params.get("q", "").strip()
-        queryset = Person.objects.select_related("membership", "professional_profile", "user").filter(
+        queryset = Person.objects.select_related("membership", "professional_profile", "user", "community_profile").filter(
             archived_at__isnull=True,
         ).exclude(record_type=Person.RecordType.TECHNICAL)
         if query:
@@ -406,7 +413,7 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
         if not hasattr(request, "query_params"):
             request.query_params = request.GET
         event = get_object_or_404(Event, pk=pk)
-        base_queryset = EventParticipation.objects.select_related("person__user").prefetch_related(
+        base_queryset = EventParticipation.objects.select_related("person__user", "person__community_profile").prefetch_related(
             "tickets",
         ).filter(event=event)
         queryset = base_queryset
@@ -492,7 +499,7 @@ class StaffEventParticipantsView(EventsBaseView, APIView):
             return _validation(exc)
         except CredentialInfrastructureUnavailable:
             return _credential_service_unavailable()
-        participation = EventParticipation.objects.select_related("person").prefetch_related(
+        participation = EventParticipation.objects.select_related("person", "person__community_profile").prefetch_related(
             "tickets",
         ).get(pk=participation.pk)
         return Response(_participation_payload(participation, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)), status=201)
@@ -502,7 +509,7 @@ class StaffParticipationCommandView(EventsBaseView, APIView):
     def get(self, request, participation_id):
         if not permitted(request.user, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request):
             return _participation_denial(request, operation="participation_read", entity_id=participation_id)
-        item = get_object_or_404(EventParticipation.objects.select_related("person__user").prefetch_related("tickets"), pk=participation_id)
+        item = get_object_or_404(EventParticipation.objects.select_related("person__user", "person__community_profile").prefetch_related("tickets"), pk=participation_id)
         return Response(_participation_payload(item, include_contact=permitted(request.user, CapabilityDefinition.PERSON_CONTACT_READ, request)))
 
     def post(self, request, participation_id, action):

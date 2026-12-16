@@ -9,7 +9,7 @@ from django.test import TestCase
 
 from accounts.models import User
 from audit.models import AuditEvent
-from community.models import CommunityAccountInvitation
+from community.models import CommunityAccountInvitation, CommunityProfile
 from interests.models import Interest, PersonInterest
 from memberships.models import Membership
 from notifications.models import TransactionalEmailJob
@@ -596,6 +596,7 @@ class PeopleApiTests(TestCase):
                 "created_at",
                 "updated_at",
                 "privacy",
+                "community_profile_exists",
             },
         )
 
@@ -911,6 +912,18 @@ class PersonOverviewApiTests(TestCase):
         self.assertEqual(account["status"], "ACCESS_UNAVAILABLE")
         self.assertEqual(account["account_email"], user.email)
 
+    def test_overview_projects_community_profile_existence(self):
+        self.authenticate(self.admin_user)
+
+        without_profile = self.client.get(self.get_url(self.contact_person.id))
+        self.assertEqual(without_profile.status_code, 200)
+        self.assertFalse(without_profile.data["person"]["community_profile_exists"])
+
+        CommunityProfile.objects.create(person=self.contact_person)
+        with_profile = self.client.get(self.get_url(self.contact_person.id))
+        self.assertEqual(with_profile.status_code, 200)
+        self.assertTrue(with_profile.data["person"]["community_profile_exists"])
+
     def test_skills_are_included_in_deterministic_order_when_present(self):
         PersonSkill.objects.create(person=self.active_member_person, skill=self.software_development_skill)
         PersonSkill.objects.create(person=self.active_member_person, skill=self.accounting_skill)
@@ -1186,6 +1199,7 @@ class PersonOverviewApiTests(TestCase):
                 "created_at",
                 "updated_at",
                 "privacy",
+                "community_profile_exists",
             },
         )
 

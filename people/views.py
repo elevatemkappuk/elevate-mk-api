@@ -328,7 +328,7 @@ class PeopleListView(BusinessPersonQuerysetMixin, generics.ListAPIView):
             params,
             allow_contact_search=CapabilityDefinition.PERSON_CONTACT_READ in person_privacy_capabilities(request=self.request),
         ).apply().select_related(
-            "user", "professional_profile", "membership",
+            "user", "professional_profile", "membership", "community_profile",
         ).prefetch_related(
             Prefetch(
                 "community_account_invitations",
@@ -896,6 +896,7 @@ class PersonOverviewDetailView(BusinessPersonQuerysetMixin, generics.RetrieveAPI
             "membership",
             "professional_profile",
             "professional_profile__industry",
+            "community_profile",
         ).prefetch_related(
             Prefetch(
                 "community_account_invitations",
