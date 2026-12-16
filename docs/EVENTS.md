@@ -1659,4 +1659,5 @@ foundation plus the Phase 3H.5 read-only preview and attendee-list API are
 implemented; runtime acceptance remains pending. Phase 3F personal
 participation and ticket contracts remain authoritative.
 Phase 3H.6 member global and per-Event attendance visibility preference APIs
-are implemented; Community preference UI remains pending.
+are implemented; Phase 3H.7 CRM Event-level attendee discovery configuration
+is implemented; Community preference UI remains pending.

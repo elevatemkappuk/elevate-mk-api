@@ -13,6 +13,30 @@ class EventRegistrationConfigSerializer(serializers.Serializer):
     revision = serializers.IntegerField(read_only=True)
 
 
+class EventAttendeeDiscoveryConfigSerializer(serializers.Serializer):
+    is_enabled = serializers.BooleanField(required=True)
+    revision = serializers.IntegerField(required=True, min_value=1)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data.keys()) - {"is_enabled", "revision"}
+        if unknown_fields:
+            raise serializers.ValidationError(
+                {field: ["This field is not allowed."] for field in sorted(unknown_fields)}
+            )
+        if type(self.initial_data.get("is_enabled")) is not bool:
+            raise serializers.ValidationError({"is_enabled": ["This field must be a boolean."]})
+        if type(self.initial_data.get("revision")) is not int:
+            raise serializers.ValidationError({"revision": ["This field must be an integer."]})
+        return attrs
+
+
+class EventAttendeeDiscoveryConfigResponseSerializer(serializers.Serializer):
+    event_id = serializers.IntegerField()
+    is_enabled = serializers.BooleanField()
+    revision = serializers.IntegerField()
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
 class EventRegistrationOverrideSerializer(serializers.Serializer):
     expected_revision = serializers.IntegerField(required=False, min_value=1, write_only=True)
     registration_open_at = serializers.DateTimeField(required=False, allow_null=True)

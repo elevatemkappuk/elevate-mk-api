@@ -16,10 +16,11 @@ from events.agenda_views import (
     EventAgendaItemCreateView, EventAgendaItemDetailView, EventAgendaItemRemoveView,
     EventAgendaPublishView, EventAgendaUnpublishView, EventAgendaView, EventReschedulePreviewView,
 )
-from events.staff_registration_views import StaffEligibilityImpactConfirmView, StaffEligibilityImpactPreviewView, StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationActionView, StaffParticipationDetailView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView, StaffRegistrationPersonSearchView
+from events.staff_registration_views import StaffEligibilityImpactConfirmView, StaffEligibilityImpactPreviewView, StaffEventAttendeeDiscoveryConfigView, StaffEventParticipantsView, StaffPersonEventParticipationView, StaffParticipationActionView, StaffParticipationDetailView, StaffRegistrationConfigOverrideView, StaffRegistrationConfigView, StaffRegistrationPersonSearchView
 
 urlpatterns = [
     path("events/<int:pk>/registration/", StaffRegistrationConfigView.as_view(), name="event-registration-config"),
+    path("events/<int:pk>/attendee-discovery/", StaffEventAttendeeDiscoveryConfigView.as_view(), name="event-attendee-discovery-config"),
     path("events/<int:pk>/registration/eligibility-impact/preview/", StaffEligibilityImpactPreviewView.as_view(), name="event-registration-eligibility-impact-preview"),
     path("events/<int:pk>/registration/eligibility-impact/confirm/", StaffEligibilityImpactConfirmView.as_view(), name="event-registration-eligibility-impact-confirm"),
     path("events/<int:pk>/registration/people/", StaffRegistrationPersonSearchView.as_view(), name="event-registration-person-search"),

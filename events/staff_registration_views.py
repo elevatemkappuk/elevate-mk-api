@@ -24,8 +24,9 @@ from events.registration_services import (
     cancellation_action_eligibility,
     override_registration_config,
 )
+from events.services import event_attendee_discovery_config_payload, update_event_attendee_discovery_config
 from events.staff_registration_serializers import (
-    EligibilityImpactConfirmSerializer, EligibilityImpactPreviewSerializer, EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer,
+    EligibilityImpactConfirmSerializer, EligibilityImpactPreviewSerializer, EventAttendeeDiscoveryConfigResponseSerializer, EventAttendeeDiscoveryConfigSerializer, EventRegistrationConfigSerializer, EventRegistrationOverrideSerializer, ParticipationCommandSerializer,
     ParticipationProjectionSerializer, StaffParticipationCreateSerializer,
 )
 from events.views import EventsBaseView, permitted
@@ -150,6 +151,17 @@ def _participation_denial(request, *, operation, entity_id=None):
     return Response({"detail": "You do not have the required capability."}, status=403)
 
 
+def _attendee_discovery_denial(request, *, entity_id):
+    record_authorization_denial(
+        request=request,
+        actor=getattr(request, "user", None),
+        entity_type="EventAttendeeDiscoveryConfig",
+        entity_id=entity_id,
+        operation="attendee_discovery_config",
+    )
+    return Response({"detail": "You do not have the required capability."}, status=403)
+
+
 def _config_payload(config):
     if config is None:
         return None
@@ -258,6 +270,35 @@ class StaffRegistrationConfigView(EventsBaseView, APIView):
         except DjangoValidationError as exc:
             return _validation(exc)
         return Response({"event_id": int(pk), "config": _config_payload(config)})
+
+
+class StaffEventAttendeeDiscoveryConfigView(EventsBaseView, APIView):
+    def get(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request):
+            return _attendee_discovery_denial(request, entity_id=pk)
+        event = get_object_or_404(Event, pk=pk)
+        payload = event_attendee_discovery_config_payload(event=event)
+        return Response(EventAttendeeDiscoveryConfigResponseSerializer(payload).data, status=status.HTTP_200_OK)
+
+    def patch(self, request, pk):
+        if not permitted(request.user, CapabilityDefinition.EVENTS_EDIT, request):
+            return _attendee_discovery_denial(request, entity_id=pk)
+        serializer = EventAttendeeDiscoveryConfigSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            event, config = update_event_attendee_discovery_config(
+                event_id=pk,
+                actor=request.user,
+                is_enabled=serializer.validated_data["is_enabled"],
+                expected_revision=serializer.validated_data["revision"],
+                request=request,
+            )
+        except DjangoPermissionDenied:
+            return _attendee_discovery_denial(request, entity_id=pk)
+        except DjangoValidationError as exc:
+            return _validation(exc)
+        payload = event_attendee_discovery_config_payload(event=event, config=config)
+        return Response(EventAttendeeDiscoveryConfigResponseSerializer(payload).data, status=status.HTTP_200_OK)
 
 
 class StaffEligibilityImpactPreviewView(EventsBaseView, APIView):

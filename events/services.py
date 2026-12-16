@@ -410,6 +410,55 @@ def _ensure_event_attendee_discovery_config(event):
     )[0]
 
 
+def event_attendee_discovery_config_payload(*, event, config=None):
+    """Return the CRM-safe Event attendee discovery configuration projection."""
+    config = config or EventAttendeeDiscoveryConfig.objects.filter(event_id=event.pk).first()
+    return {
+        "event_id": event.pk,
+        "is_enabled": config.is_enabled if config is not None else True,
+        "revision": config.revision if config is not None else 1,
+        "updated_at": config.updated_at if config is not None else event.updated_at,
+    }
+
+
+@transaction.atomic
+def update_event_attendee_discovery_config(*, event_id, actor, is_enabled, expected_revision, request=None):
+    """Update Event attendee discovery without affecting participation state."""
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request):
+        raise PermissionDenied("You do not have the required capability.")
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config, _created = EventAttendeeDiscoveryConfig.objects.select_for_update().get_or_create(
+        event_id=event.pk,
+        defaults={"is_enabled": True, "revision": 1},
+    )
+    if expected_revision != config.revision:
+        raise ValidationError({"revision": "The attendee discovery configuration changed; refresh and retry."})
+    if config.is_enabled == is_enabled:
+        return event, config
+    previous_enabled = config.is_enabled
+    config.is_enabled = is_enabled
+    config.revision += 1
+    config.updated_by = actor
+    config.save(update_fields=["is_enabled", "revision", "updated_by", "updated_at"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventAttendeeDiscoveryConfig",
+        entity_id=config.pk,
+        metadata={
+            "operation": "ATTENDEE_DISCOVERY_CONFIG_UPDATED",
+            "event_id": event.pk,
+            "previous_is_enabled": previous_enabled,
+            "is_enabled": config.is_enabled,
+            "revision": config.revision,
+        },
+        subject_person=None,
+        request_id=(request.headers.get("X-Request-ID") if request else None),
+        ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+    )
+    return event, config
+
+
 @transaction.atomic
 def create_event(*, actor, request=None, **values):
     values.pop("expected_updated_at", None)

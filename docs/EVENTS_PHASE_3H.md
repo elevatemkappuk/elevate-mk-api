@@ -1,6 +1,6 @@
 # Events Phase 3H - Community Attendee Discovery
 
-Status: **Phase 3H.5 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
+Status: **Phase 3H.7 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
 privacy, authorization, counts, projections, auditing and transaction
 behavior. Phase 3F behavior remains unchanged.
 
@@ -131,6 +131,17 @@ The following numbering is authoritative and must not be renumbered.
    unknown Events, missing owned participation and external registrations
    return generic 404. Existing Community authentication, authorization,
    CSRF and throttling conventions apply.
+41. **CRM discovery configuration:** `GET` and `PATCH`
+   `/api/v1/events/{event_id}/attendee-discovery/` use the existing CRM
+   session boundary, require `EVENTS_EDIT`, and use the existing integer Event
+   identifier. PATCH accepts exactly `{"is_enabled": true|false,
+   "revision": <positive integer>}`. Successful responses contain
+   `event_id`, `is_enabled`, `revision` and `updated_at`; invalid requests
+   return 400, authorization denials return 403, unknown Events return 404,
+   and stale revisions return 409 without mutation. Changes are atomic,
+   revision-aware and audited. Disabling discovery changes only Community
+   attendee projections: participation, capacity, tickets, member preferences
+   and administrative restrictions remain unchanged.
 
 Additional approved constraints:
 
@@ -307,7 +318,7 @@ opting the member in.
 2. Shared privacy/eligibility query and confirmed-count service.
 3. Community preview and attendee-list API with UUID routing.
 4. Member global and per-Event visibility controls.
-5. CRM Event-level configuration using `EVENTS_EDIT`.
+5. CRM Event-level configuration using `EVENTS_EDIT` (Phase 3H.7).
 6. CRM Admin individual restriction workflows.
 7. Community Event-detail preview and dedicated attendee page.
 8. Search, pagination, cache, throttle and audit integration.
@@ -321,8 +332,9 @@ No independent feature flag or Django Admin integration is planned.
 Phase 3H.2 was a read-only architecture assessment and Phase 3H.3 recorded
 approved requirements. Phase 3H.4 implements the additive schema and shared
 attendee policy/query foundation. Phase 3H.5 implements the read-only
-Community preview and attendee-list API with public UUID routing and the
-Phase 3H.6 member preference routes are implemented. The focused
+Community preview and attendee-list API with public UUID routing, Phase 3H.6
+implements the member preference routes, and Phase 3H.7 implements the CRM
+Event-level discovery configuration endpoint. The focused
 Phase 3H.5 regression suite was executed against an isolated PostgreSQL test
 database and passed (13 tests). Migrations remain generated for review and are
 not applied to the development database; broader concurrency, security and
