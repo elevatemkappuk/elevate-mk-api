@@ -1528,3 +1528,124 @@ the job. It is an operational history marker, not the stale-lease authority;
 field is retained when a job completes, is cancelled, or becomes uncertain so
 operators can distinguish the most recent processing claim without introducing
 another database field.
+
+## Phase 3F.7 Community participation read
+
+`GET /api/v1/community/events/<event-public-id>/participation/` is a
+Community-session-only personal projection. It requires an active User, active
+Membership and eligible non-archived Person derived from the authenticated
+session; CRM sessions and Mobile JWTs are rejected. Existing NATIVE/STAFF native
+participation is owner-scoped and remains readable after publication or
+visibility changes without widening Event discovery. External and Eventbrite
+participation is excluded.
+
+The response exposes essential Event lifecycle data, explicit
+no-participation, reconfirmation state, registration availability, an opaque
+current ticket reference, effective ticket validity and backend action flags.
+It excludes numeric identifiers, other participants, contact details, capacity
+counts, historical tickets and credentials. Responses are private and no-store;
+the endpoint is read-only. Mutation and My Events are implemented separately;
+PDF and resend are implemented separately; delivery runtime verification remains deferred.
+The `<event-public-id>` is the stable Event `public_id` UUID returned by Event
+discovery and My Events. Personal routes do not accept internal numeric Event
+primary keys; malformed or unknown UUIDs return a controlled not-found response.
+
+## Phase 3F.8 Community participation commands
+
+Community-session-only POST commands at
+`/api/v1/community/events/<event-public-id>/participation/` and its command
+subroutes reuse the native registration and
+participation lifecycle services. Join creates only a new native registration,
+requires current eligibility, registration availability and capacity, and
+returns the same privacy-safe projection as the read endpoint. Cancel is owner
+scoped, revokes the current ticket and is available until Event start even when
+registration closing has passed. Rejoin is explicit for cancelled or expired
+registrations and issues a new ticket only after current eligibility and
+capacity checks. Reconfirm requires the current reconfirmation version and
+restores effective validity without issuing a replacement ticket.
+
+All commands derive Person from the authenticated User, require the Community
+session boundary and CSRF protection, exclude external/Eventbrite records, and
+preserve existing audit, capacity, notification and transaction guarantees.
+My Events is implemented separately. The Community current-ticket PDF download
+and self-service ticket resend are implemented separately.
+
+The PDF download is a Community-session-only, owner-scoped
+`GET /api/v1/community/events/<event-public-id>/ticket/download/` response. It uses
+the API-owned Elevate MK logo and pinned `reportlab==4.4.4` to generate a
+single-page in-memory PDF containing the current ticket metadata and existing
+secure QR. It returns `application/pdf` with private/no-store and no-referrer
+headers, never persists the document or exposes credentials, and revalidates
+the current ticket after rendering. Runtime and Phase 9 verification remain
+outstanding.
+
+Community self-service resend is available at
+`POST /api/v1/community/events/<event-public-id>/ticket/resend/`. It reuses the
+current ticket, server-resolves the owner's email, preserves the existing
+cooldown and duplicate-job protections, and records the existing resend audit
+event. It returns a queued/requested status only; provider delivery remains
+independent and unverified. Client-supplied recipient addresses are not used.
+
+## Phase 3F.9 My Events API
+
+`GET /api/v1/community/my-events/` is a Community-session-only, owner-scoped
+read API. It accepts `category=upcoming|past|cancelled`, `page` and
+`page_size` (bounded to 50), and returns `{count, page, page_size, results}`.
+Results contain essential Event lifecycle data, participation lifecycle and
+status, reconfirmation deadline, current ticket status/effective validity and
+backend-authoritative actions. Ticket credentials, historical ticket rows,
+contacts, capacity counts, internal IDs and other participants are excluded.
+
+The endpoint includes native Community and Staff-created native registrations,
+but excludes external/Eventbrite participation. Upcoming includes active
+registrations and Events cancelled by Elevate MK before their scheduled date;
+Past uses timezone-aware completion rules and treats no-end Events as past at
+start; Cancelled includes member/staff cancellation, expired reconfirmation and
+Events cancelled after their scheduled date. Reads do not materialize expiry,
+issue tickets or enqueue notifications.
+### Community reconfirmation version contract
+
+Community participation, My Events and current ticket detail responses include
+`participation.reconfirmation_version` as a nullable integer. The field is the
+authoritative current version only for pending reconfirmation; otherwise it is
+`null`. Clients must submit that value to the reconfirmation command and must
+surface the existing stale-version response rather than retrying with a derived
+or cached value.
+
+## Phase 3F consolidated acceptance record
+
+The numbered requirements and all 24 approved stakeholder decisions are
+maintained in [EVENTS_PHASE_3F.md](EVENTS_PHASE_3F.md). Phase 3F backend
+source implements policy-specific Membership eligibility, governed
+Membership-ending consequences, reconfirmation expiry correction, CRM
+eligibility-impact preview/confirmation, Community personal participation and
+My Events APIs, current-ticket/QR/PDF delivery and self-service resend.
+
+The Community personal routes use public UUIDs, Community sessions and
+owner-scoped projections. They include Staff-created native registrations and
+exclude Eventbrite/external participation. Effective ticket validity, Event
+cancellation precedence, available actions and reconfirmation versions are
+backend-authoritative. ReportLab 4.4.4 renders PDFs in memory using the
+API-owned branding asset; generated samples and temporary diagnostics are not
+release artifacts. `EVENTS_NATIVE_REGISTRATION_ENABLED` and
+`EVENTS_NOTIFICATION_DELIVERY_ENABLED` remain deployment-controlled and were
+not activated here. The notification worker, Brevo configuration, templates
+and provider responses must be verified before delivery acceptance; queued or
+requested is not delivered.
+
+Manual verification found and source corrections addressed eligibility-impact
+bypass and digest/stale-preview handling, effective status and Event
+cancellation projections, Staff-registration rejoin, the My Events Cancelled
+empty-ticket failure and PDF rendering. These are corrected findings, not a
+blanket manual pass; only explicitly successful retests are accepted. Added
+automated tests were not executed. Phase 9 requires full API/CRM/Community
+regression suites and browser/UAT, PostgreSQL concurrency/rollback and
+duplicate-side-effect verification, independent OWASP review, complete
+authorization/CSRF/ownership/credential/cache/resend/runtime checks, and all
+outstanding build/system checks. AUTH-001 is an approved Accepted Risk, not a
+Phase 9 remediation item. The existing Django superuser bypass and
+unrestricted Django Admin functionality remain unchanged; privileged Admin
+operations may bypass governed lifecycle, notification and audit workflows.
+This consequence is recorded for release acceptance, while all non-superuser
+authorization and database-integrity controls remain required. Deployment,
+feature activation and final acceptance require explicit approval.

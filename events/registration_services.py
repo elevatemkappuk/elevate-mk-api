@@ -6,9 +6,12 @@ notification delivery or historical conversion is activated by Phase 3D.1.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone as datetime_timezone
+import hashlib
+import json
 from uuid import uuid4
 
 from django.conf import settings
+from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
@@ -29,6 +32,13 @@ from notifications.models import TransactionalEmailJob
 
 RECONFIRMATION_WINDOW = timedelta(hours=48)
 NATIVE_REGISTRATION_DISABLED = "Native registration is not active."
+ELIGIBILITY_IMPACT_TOKEN_SALT = "events.eligibility-impact-confirmation-v1"
+ELIGIBILITY_IMPACT_TOKEN_MAX_AGE = 900
+SUPPORTED_ELIGIBILITY_POLICY_KEYS = frozenset({
+    "require_community_access",
+    "require_active_membership",
+    "require_usable_email",
+})
 
 
 @dataclass(frozen=True)
@@ -200,6 +210,75 @@ def _participation_expired(*, participation, now):
     )
 
 
+def evaluate_policy_membership_eligibility(*, membership, policy=None, now=None):
+    """Evaluate only the Event-policy Membership requirement.
+
+    Community access, account state, Person state, and email usability are
+    intentionally evaluated by their owning predicates.  This helper keeps
+    the Event-specific Membership rule reusable for existing registrations,
+    tickets, owner actions, and notification workers without turning ticket
+    validity into an unconditional membership check.
+    """
+    now = now or timezone.now()
+    policy = policy or {}
+    if not isinstance(policy, dict):
+        raise ValidationError({"eligibility_policy": "Eligibility policy must be an object."})
+    if policy.get("require_active_membership", False) and (
+        membership is None or membership.status != Membership.Status.ACTIVE
+    ):
+        return {
+            "eligible": False,
+            "reasons": ("ACTIVE_MEMBERSHIP_REQUIRED",),
+            "evaluated_at": now,
+        }
+    return {"eligible": True, "reasons": (), "evaluated_at": now}
+
+
+def evaluate_event_membership_eligibility(*, participation, membership=None, policy=None, now=None):
+    """Evaluate the current Event policy against an existing participation."""
+    now = now or timezone.now()
+    if policy is None:
+        event_id = getattr(participation, "event_id", None)
+        config = (
+            EventRegistrationConfig.objects.filter(event_id=event_id).first()
+            if event_id is not None
+            else None
+        )
+        policy = config.eligibility_policy if config is not None else None
+    if membership is None and getattr(participation, "event_id", None) is not None:
+        membership = Membership.objects.filter(person_id=participation.person_id).first()
+    return evaluate_policy_membership_eligibility(membership=membership, policy=policy, now=now)
+
+
+def _owner_event_eligibility_error(*, participation, actor, membership=None, policy=None, now=None):
+    """Return a safe owner denial reason for personal Event operations."""
+    if actor is None or getattr(actor, "person_id", None) != participation.person_id:
+        return None
+    if not actor.is_active or actor.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
+        return "ACCOUNT_INACTIVE"
+    if participation.person.archived_at is not None:
+        return "PERSON_ARCHIVED"
+    if not evaluate_event_membership_eligibility(
+        participation=participation,
+        membership=membership,
+        policy=policy,
+        now=now,
+    )["eligible"]:
+        return "ACTIVE_MEMBERSHIP_REQUIRED"
+    return None
+
+
+def _raise_owner_event_denial(*, participation, actor, request=None, operation):
+    record_authorization_denial(
+        actor=actor,
+        request=request,
+        entity_type="EventParticipation",
+        entity_id=participation.pk,
+        operation=operation,
+    )
+    raise PermissionDenied("The authenticated account is not eligible for this Event operation.")
+
+
 def evaluate_native_registration_eligibility(*, person, user, membership, policy=None, now=None):
     """Centralized, backend-authoritative eligibility projection."""
     now = now or timezone.now()
@@ -215,18 +294,22 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
         reasons.append("PERSON_TYPE")
     if person.archived_at is not None:
         reasons.append("PERSON_ARCHIVED")
-    if policy.get("require_community_access", True) and user is None:
+    if policy.get("require_community_access", False) and user is None:
         reasons.append("COMMUNITY_ACCESS_REQUIRED")
     elif user is not None:
         if not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
             reasons.append("ACCOUNT_INACTIVE")
         if user.person_id != person.pk:
             reasons.append("IDENTITY_MISMATCH")
-    if policy.get("require_active_membership", True) and (membership is None or membership.status != Membership.Status.ACTIVE):
-        reasons.append("ACTIVE_MEMBERSHIP_REQUIRED")
-    if policy.get("require_usable_email", True) and not person.primary_email:
+    membership_eligibility = evaluate_policy_membership_eligibility(
+        membership=membership,
+        policy=policy,
+        now=now,
+    )
+    reasons.extend(membership_eligibility["reasons"])
+    if policy.get("require_usable_email", False) and not person.primary_email:
         reasons.append("USABLE_EMAIL_REQUIRED")
-    elif policy.get("require_usable_email", True):
+    elif policy.get("require_usable_email", False):
         try:
             validate_email(person.primary_email)
         except ValidationError:
@@ -235,8 +318,16 @@ def evaluate_native_registration_eligibility(*, person, user, membership, policy
 
 
 def effective_registration_lifecycle(*, participation, now=None):
-    """Return the read-only lifecycle projection without mutating on GET."""
+    """Return the read-only lifecycle projection without mutating on GET.
+
+    Event cancellation is an effective lifecycle boundary for every retained
+    participation.  The stored registration lifecycle remains historical, but
+    consumers must not present reconfirmation or other active participation
+    affordances after the Event has been cancelled.
+    """
     now = now or timezone.now()
+    if participation.event.status == Event.Status.CANCELLED:
+        return EventParticipation.RegistrationLifecycle.CANCELLED
     if _participation_expired(participation=participation, now=now):
         return EventParticipation.RegistrationLifecycle.EXPIRED
     return participation.registration_lifecycle
@@ -263,14 +354,17 @@ def staff_registration_eligibility(*, participation, now=None):
 
 
 def staff_rejoin_action_eligibility(*, participation, now=None):
-    """Project whether staff may rejoin a cancelled participation.
+    """Project whether an eligible owner may rejoin a cancelled participation.
 
     The projection evaluates the real Person record and deliberately does not
     depend on contact fields included in a privacy-filtered response.
     """
     now = now or timezone.now()
     lifecycle = effective_registration_lifecycle(participation=participation, now=now)
-    if lifecycle != EventParticipation.RegistrationLifecycle.CANCELLED:
+    if lifecycle not in {
+        EventParticipation.RegistrationLifecycle.CANCELLED,
+        EventParticipation.RegistrationLifecycle.EXPIRED,
+    }:
         return {"allowed": False, "message": None}
     if participation.event.status == Event.Status.CANCELLED or participation.event.is_archived:
         return {"allowed": False, "message": None}
@@ -371,6 +465,356 @@ def validate_contact_email(*, person):
     return person.primary_email.strip().lower()
 
 
+def _normalize_eligibility_policy(policy):
+    if not isinstance(policy, dict):
+        raise ValidationError({"eligibility_policy": "Eligibility policy must be an object."})
+    unknown = set(policy).difference(SUPPORTED_ELIGIBILITY_POLICY_KEYS)
+    if unknown:
+        raise ValidationError({"eligibility_policy": f"Unsupported eligibility rule(s): {', '.join(sorted(unknown))}."})
+    if any(not isinstance(value, bool) for value in policy.values()):
+        raise ValidationError({"eligibility_policy": "Eligibility policy values must be boolean."})
+    return {key: policy[key] for key in sorted(policy)}
+
+
+def _policy_participation_queryset(*, event_id):
+    return EventParticipation.objects.filter(
+        event_id=event_id,
+        registration_method__in=(
+            EventParticipation.RegistrationMethod.NATIVE,
+            EventParticipation.RegistrationMethod.STAFF,
+        ),
+        registration_lifecycle__in=(
+            EventParticipation.RegistrationLifecycle.CONFIRMED,
+            EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+        ),
+    ).select_related("person").order_by("pk")
+
+
+def _policy_participation_state(*, participation, policy, now, user=None, membership=None):
+    if participation.registration_lifecycle not in {
+        EventParticipation.RegistrationLifecycle.CONFIRMED,
+        EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+    }:
+        return None
+    if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION and (
+        participation.reconfirmation_deadline is not None and now >= participation.reconfirmation_deadline
+    ):
+        return None
+    if user is None:
+        user = User.objects.filter(person_id=participation.person_id).first()
+    if membership is None:
+        membership = Membership.objects.filter(person_id=participation.person_id).first()
+    # Staff-created registrations are governed native participation, but they
+    # may intentionally belong to Contacts without Community accounts.  The
+    # staff registration workflow does not require Community access, so impact
+    # evaluation must not treat that existing participation as already
+    # ineligible under the current policy.  Event-specific Membership and
+    # other policy rules remain authoritative.
+    evaluation_policy = dict(policy or {})
+    if participation.registration_method == EventParticipation.RegistrationMethod.STAFF:
+        evaluation_policy["require_community_access"] = False
+    eligibility = evaluate_native_registration_eligibility(
+        person=participation.person,
+        user=user,
+        membership=membership,
+        policy=evaluation_policy,
+        now=now,
+    )
+    if participation.registration_method == EventParticipation.RegistrationMethod.STAFF and "PERSON_TYPE" in eligibility["reasons"]:
+        eligibility = {**eligibility, "reasons": tuple(reason for reason in eligibility["reasons"] if reason != "PERSON_TYPE")}
+        eligibility["eligible"] = not eligibility["reasons"]
+    return eligibility
+
+
+def _eligibility_impact_entries(*, event_id, current_policy, proposed_policy, now=None, participations=None, users=None, memberships=None, tickets=None):
+    now = now or timezone.now()
+    current_policy = _normalize_eligibility_policy(current_policy or {})
+    proposed_policy = _normalize_eligibility_policy(proposed_policy or {})
+    participations = list(participations if participations is not None else _policy_participation_queryset(event_id=event_id))
+    users = users or {}
+    memberships = memberships or {}
+    tickets = tickets or {}
+    entries = []
+    for participation in participations:
+        current = _policy_participation_state(
+            participation=participation,
+            policy=current_policy,
+            now=now,
+            user=users.get(participation.person_id),
+            membership=memberships.get(participation.person_id),
+        )
+        proposed = _policy_participation_state(
+            participation=participation,
+            policy=proposed_policy,
+            now=now,
+            user=users.get(participation.person_id),
+            membership=memberships.get(participation.person_id),
+        )
+        if current is None or proposed is None or not current["eligible"] or proposed["eligible"]:
+            continue
+        ticket = tickets.get(participation.pk)
+        entries.append({
+            "participation_id": participation.pk,
+            "registration_version": participation.registration_version,
+            "reconfirmation_version": participation.reconfirmation_version,
+            "ticket_id": ticket.pk if ticket is not None else None,
+            "reasons": list(proposed["reasons"]),
+        })
+    return entries
+
+
+def _impact_token_payload(*, actor, event, config, proposed_policy, entries, now):
+    return {
+        "purpose": "eligibility-impact-confirmation",
+        "actor_binding": _impact_actor_binding(actor),
+        "event_id": event.pk,
+        "config_id": config.pk,
+        "revision": config.revision,
+        "policy": _normalize_eligibility_policy(proposed_policy),
+        "impact_digest": _impact_digest(entries),
+        "affected_count": len(entries),
+        "issued_at": int(now.timestamp()),
+    }
+
+
+def _impact_actor_binding(actor):
+    return hashlib.sha256(f"eligibility-impact:{settings.SECRET_KEY}:{actor.pk}".encode("utf-8")).hexdigest()
+
+
+def _load_impact_token(*, token, actor, event, config, proposed_policy):
+    try:
+        payload = signing.loads(token, salt=ELIGIBILITY_IMPACT_TOKEN_SALT, max_age=ELIGIBILITY_IMPACT_TOKEN_MAX_AGE)
+    except signing.SignatureExpired as exc:
+        raise ValidationError({"eligibility_impact": "The eligibility impact preview has expired."}) from exc
+    except signing.BadSignature as exc:
+        raise ValidationError({"eligibility_impact": "The eligibility impact confirmation token is invalid."}) from exc
+    if not isinstance(payload, dict):
+        raise ValidationError({"eligibility_impact": "The eligibility impact confirmation token is invalid."})
+    if (
+        payload.get("purpose") != "eligibility-impact-confirmation"
+        or payload.get("actor_binding") != _impact_actor_binding(actor)
+        or payload.get("event_id") != event.pk
+        or payload.get("config_id") != config.pk
+        or payload.get("revision") != config.revision
+        or payload.get("policy") != _normalize_eligibility_policy(proposed_policy)
+    ):
+        raise ValidationError({"eligibility_impact": "The eligibility impact preview is stale or does not match this request."})
+    return payload
+
+
+def _impact_entry_key(entry):
+    return (
+        entry["participation_id"],
+        entry["registration_version"],
+        entry["reconfirmation_version"],
+        entry["ticket_id"],
+    )
+
+
+def _impact_digest(entries):
+    canonical = [_impact_entry_key(entry) for entry in entries]
+    encoded = json.dumps(canonical, separators=(",", ":"), sort_keys=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def preview_eligibility_policy_impact(*, event_id, actor, expected_revision, eligibility_policy, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request, entity_type="Event", entity_id=event_id, operation="eligibility_impact_preview")
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request=request, entity_type="Event", entity_id=event_id, operation="eligibility_impact_preview")
+    now = now or timezone.now()
+    proposed_policy = _normalize_eligibility_policy(eligibility_policy)
+    event = Event.objects.get(pk=event_id)
+    config = EventRegistrationConfig.objects.filter(event_id=event.pk).first()
+    if config is None:
+        raise ValidationError({"configuration": "Registration settings are not configured for this Event."})
+    if int(expected_revision) != config.revision:
+        raise ValidationError({"revision": "The registration configuration changed; refresh and retry."})
+    participations = list(_policy_participation_queryset(event_id=event.pk))
+    tickets = {
+        ticket.participation_id: ticket
+        for ticket in Ticket.objects.filter(participation_id__in=[participation.pk for participation in participations], is_current=True).order_by("pk")
+    }
+    entries = _eligibility_impact_entries(
+        event_id=event.pk,
+        current_policy=config.eligibility_policy,
+        proposed_policy=proposed_policy,
+        now=now,
+        participations=participations,
+        tickets=tickets,
+    )
+    token = signing.dumps(
+        _impact_token_payload(actor=actor, event=event, config=config, proposed_policy=proposed_policy, entries=entries, now=now),
+        salt=ELIGIBILITY_IMPACT_TOKEN_SALT,
+    )
+    entry_map = {entry["participation_id"]: entry for entry in entries}
+    return {
+        "event_id": event.pk,
+        "base_revision": config.revision,
+        "proposed_policy": proposed_policy,
+        "affected_count": len(entries),
+        "affected": [
+            {
+                "participation_id": participation.pk,
+                "person": {"id": participation.person_id, "display_name": str(participation.person)},
+                "registration_method": participation.registration_method,
+                "registration_status": participation.registration_lifecycle,
+                "ticket_status": None if tickets.get(participation.pk) is None else tickets[participation.pk].status,
+                "cancellation_reasons": entry_map[participation.pk]["reasons"],
+            }
+            for participation in participations
+            if participation.pk in entry_map
+        ],
+        "impact_token": token,
+        "expires_in": ELIGIBILITY_IMPACT_TOKEN_MAX_AGE,
+    }
+
+
+def _lock_impact_identity(*, person_ids):
+    users = list(User.objects.select_for_update().filter(person_id__in=person_ids).order_by("pk"))
+    people = list(Person.objects.select_for_update().filter(pk__in=person_ids).order_by("pk"))
+    memberships = list(Membership.objects.select_for_update().filter(person_id__in=person_ids).order_by("pk"))
+    return (
+        {user.person_id: user for user in users},
+        {person.pk: person for person in people},
+        {membership.person_id: membership for membership in memberships},
+    )
+
+
+def _cancel_eligibility_impact_participation_locked(*, participation, ticket, actor, request=None, reasons=None):
+    if participation.registration_lifecycle not in {
+        EventParticipation.RegistrationLifecycle.CONFIRMED,
+        EventParticipation.RegistrationLifecycle.PENDING_RECONFIRMATION,
+    } or participation.status == EventParticipation.Status.CANCELLED:
+        return False
+    _invalidate_ticket(ticket=ticket, actor=actor, participation=participation, request=request, reason="eligibility_policy_changed")
+    previous_lifecycle = participation.registration_lifecycle
+    participation.status = EventParticipation.Status.CANCELLED
+    participation.registration_lifecycle = EventParticipation.RegistrationLifecycle.CANCELLED
+    participation.registration_lifecycle_changed_at = timezone.now()
+    participation.registration_version += 1
+    participation.reconfirmation_deadline = None
+    participation.save(update_fields=["status", "registration_lifecycle", "registration_lifecycle_changed_at", "registration_version", "reconfirmation_deadline", "updated_at"])
+    _audit(
+        action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED,
+        actor=actor,
+        participation=participation,
+        metadata={"reason": "eligibility_policy_changed", "cancellation_reasons": list(reasons or ()), "capacity_released": True},
+        request=request,
+    )
+    enqueue_event_notification(participation=participation, kind="REGISTRATION_CANCELLED")
+    return True
+
+
+def _apply_eligibility_policy_locked(*, event, config, policy, actor, request=None):
+    """Persist an impacted policy only inside the complete confirmation transaction."""
+    config.eligibility_policy = _normalize_eligibility_policy(policy)
+    config.revision += 1
+    config.full_clean()
+    config.save()
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventRegistrationConfig",
+        entity_id=config.pk,
+        metadata={
+            "operation": "REGISTRATION_CONFIG_UPDATED",
+            "changed_fields": ["eligibility_policy"],
+            "reason_provided": True,
+            "eligibility_impact_confirmed": True,
+            "event_id": event.pk,
+        },
+        subject_person=None,
+        request_id=(request.headers.get("X-Request-ID") if request else None),
+        ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+    )
+    return config
+
+
+@transaction.atomic
+def confirm_eligibility_policy_impact(*, event_id, actor, expected_revision, eligibility_policy, impact_token, confirm, request=None, now=None):
+    _require_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request, entity_type="Event", entity_id=event_id, operation="eligibility_impact_confirm")
+    _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_READ, request=request, entity_type="Event", entity_id=event_id, operation="eligibility_impact_confirm")
+    if not confirm:
+        raise ValidationError({"confirm": "Explicit confirmation is required."})
+    now = now or timezone.now()
+    proposed_policy = _normalize_eligibility_policy(eligibility_policy)
+    try:
+        token_data = signing.loads(impact_token, salt=ELIGIBILITY_IMPACT_TOKEN_SALT, max_age=ELIGIBILITY_IMPACT_TOKEN_MAX_AGE)
+    except signing.SignatureExpired as exc:
+        raise ValidationError({"eligibility_impact": "The eligibility impact preview has expired."}) from exc
+    except signing.BadSignature as exc:
+        raise ValidationError({"eligibility_impact": "The eligibility impact confirmation token is invalid."}) from exc
+    if not isinstance(token_data, dict):
+        raise ValidationError({"eligibility_impact": "The eligibility impact confirmation token is invalid."})
+    if token_data.get("purpose") != "eligibility-impact-confirmation" or token_data.get("actor_binding") != _impact_actor_binding(actor) or token_data.get("event_id") != int(event_id):
+        raise ValidationError({"eligibility_impact": "The eligibility impact preview is stale or does not match this request."})
+    token_digest = token_data.get("impact_digest")
+    if not isinstance(token_digest, str) or len(token_digest) != 64:
+        raise ValidationError({"eligibility_impact": "The eligibility impact confirmation token is invalid."})
+    candidate_participations = _policy_participation_queryset(event_id=event_id)
+    person_ids = list(candidate_participations.values_list("person_id", flat=True))
+    _lock_impact_identity(person_ids=sorted(set(person_ids)))
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config = EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
+    if config is None:
+        raise ValidationError({"configuration": "Registration settings are not configured for this Event."})
+    if int(expected_revision) != config.revision:
+        raise ValidationError({"revision": "The registration configuration changed; refresh and retry."})
+    _load_impact_token(token=impact_token, actor=actor, event=event, config=config, proposed_policy=proposed_policy)
+    participations = list(_policy_participation_queryset(event_id=event.pk).select_for_update().order_by("pk"))
+    tickets = {
+        ticket.participation_id: ticket
+        for ticket in Ticket.objects.select_for_update().filter(participation_id__in=[item.pk for item in participations], is_current=True).order_by("pk")
+    }
+    for participation in participations:
+        _materialize_expiry_locked(
+            participation=participation,
+            ticket=tickets.get(participation.pk),
+            actor=actor,
+            request=request,
+            now=now,
+        )
+    participation_ids = [item.pk for item in participations]
+    list(TransactionalEmailJob.objects.select_for_update().filter(participation_id__in=participation_ids).order_by("pk"))
+    current_entries = _eligibility_impact_entries(
+        event_id=event.pk,
+        current_policy=config.eligibility_policy,
+        proposed_policy=proposed_policy,
+        now=now,
+        participations=participations,
+        users={user.person_id: user for user in User.objects.filter(person_id__in=[item.person_id for item in participations])},
+        memberships={membership.person_id: membership for membership in Membership.objects.filter(person_id__in=[item.person_id for item in participations])},
+        tickets=tickets,
+    )
+    if token_digest != _impact_digest(current_entries):
+        raise ValidationError({"eligibility_impact": "The affected registrations changed; review the impact again."})
+    updated_config = _apply_eligibility_policy_locked(
+        event=event,
+        config=config,
+        policy=proposed_policy,
+        actor=actor,
+        request=request,
+    )
+    participation_map = {item.pk: item for item in participations}
+    cancelled = 0
+    for entry in current_entries:
+        if _cancel_eligibility_impact_participation_locked(
+            participation=participation_map[entry["participation_id"]],
+            ticket=tickets.get(entry["participation_id"]),
+            actor=actor,
+            request=request,
+            reasons=entry["reasons"],
+        ):
+            cancelled += 1
+    return {
+        "event_id": event.pk,
+        "config_revision": updated_config.revision,
+        "affected_count": len(current_entries),
+        "cancelled_count": cancelled,
+        "tickets_revoked": cancelled,
+        "notifications_queued": cancelled,
+    }
+
+
 @transaction.atomic
 def update_registration_config(*, event_id, actor, expected_revision=None, request=None, reason="", **changes):
     """Update policy under Event locking and lock method after any registration."""
@@ -404,6 +848,16 @@ def update_registration_config(*, event_id, actor, expected_revision=None, reque
     unknown = set(changes).difference(allowed)
     if unknown:
         raise ValidationError({"configuration": f"Unsupported configuration field(s): {', '.join(sorted(unknown))}."})
+    if "eligibility_policy" in changes:
+        changes["eligibility_policy"] = _normalize_eligibility_policy(changes["eligibility_policy"])
+        impact_entries = _eligibility_impact_entries(
+            event_id=event.pk,
+            current_policy=config.eligibility_policy,
+            proposed_policy=changes["eligibility_policy"],
+            now=timezone.now(),
+        )
+        if impact_entries:
+            raise ValidationError({"eligibility_impact": "eligibility_impact_confirmation_required"})
     requested_capacity = changes.get("capacity", config.capacity)
     if requested_capacity is not None:
         occupied_capacity = registration_metrics(event_id=event.pk)
@@ -556,7 +1010,7 @@ def registration_metrics(*, event_id, now=None):
     cancelled = event_status == Event.Status.CANCELLED
     return {
         "total_going": 0 if cancelled else confirmed,
-        "occupied_capacity": confirmed + pending_reconfirmations,
+        "occupied_capacity": 0 if cancelled else confirmed + pending_reconfirmations,
         "pending_reconfirmations": 0 if cancelled else pending_reconfirmations,
     }
 
@@ -607,7 +1061,7 @@ def _materialize_expiry_locked(*, participation, ticket, actor=None, request=Non
     return True
 
 
-def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None):
+def register_native(*, event_id, user_id, credential_issuer=None, now=None, request=None, allow_rejoin=True):
     """Register or rejoin atomically, failing closed without Phase 3D issuer."""
     _ensure_native_activation()
     credential_issuer = credential_issuer or SecureTicketCredentialService()
@@ -620,7 +1074,18 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
         eligibility = evaluate_native_registration_eligibility(person=person, user=user, membership=membership, policy=config.eligibility_policy, now=now)
         if not eligibility["eligible"]:
             raise ValidationError({"registration": list(eligibility["reasons"])})
-        if participation is not None and participation.registration_method != EventParticipation.RegistrationMethod.NATIVE:
+        if (
+            participation is not None
+            and participation.registration_method != EventParticipation.RegistrationMethod.NATIVE
+            and not (
+                allow_rejoin
+                and participation.registration_method == EventParticipation.RegistrationMethod.STAFF
+                and participation.registration_lifecycle in {
+                    EventParticipation.RegistrationLifecycle.CANCELLED,
+                    EventParticipation.RegistrationLifecycle.EXPIRED,
+                }
+            )
+        ):
             raise ValidationError({"registration_method": "Registration method is locked after an established registration."})
         if participation is not None and participation.registration_lifecycle in {
             EventParticipation.RegistrationLifecycle.CONFIRMED,
@@ -629,6 +1094,11 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
             if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CONFIRMED:
                 raise ValidationError({"registration": "This person is already registered for this Event."})
             raise ValidationError({"registration": "This person has a pending reconfirmation. Use the existing reconfirmation workflow."})
+        if participation is not None and not allow_rejoin and participation.registration_lifecycle in {
+            EventParticipation.RegistrationLifecycle.CANCELLED,
+            EventParticipation.RegistrationLifecycle.EXPIRED,
+        }:
+            raise ValidationError({"registration": "A cancelled or expired registration must use the rejoin workflow."})
         _ensure_capacity(event=event, config=config, now=now, current_participation=participation)
         if participation is None:
             participation = EventParticipation.objects.create(
@@ -655,7 +1125,7 @@ def register_native(*, event_id, user_id, credential_issuer=None, now=None, requ
         if config.first_registration_at is None:
             config.first_registration_at = now
             config.save(update_fields=["first_registration_at", "updated_at"])
-        _audit(action=action, actor=user, participation=participation, metadata={"registration_method": EventParticipation.RegistrationMethod.NATIVE}, request=request)
+        _audit(action=action, actor=user, participation=participation, metadata={"registration_method": participation.registration_method}, request=request)
         enqueue_event_notification(participation=participation, kind="REGISTRATION_CONFIRMED" if action == AuditEvent.Action.EVENT_REGISTRATION_CONFIRMED else "REGISTRATION_REJOINED", ticket=ticket)
         return participation, ticket
 
@@ -727,7 +1197,7 @@ def _register_staff_participation(*, event_id, person_id, actor, justification, 
     return participation, ticket
 
 
-def cancel_registration(*, participation_id, actor, request=None, now=None):
+def cancel_registration(*, participation_id, actor, request=None, now=None, community_owner=False):
     now = now or timezone.now()
     expired = False
     with transaction.atomic():
@@ -743,7 +1213,9 @@ def cancel_registration(*, participation_id, actor, request=None, now=None):
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
         if not expired:
             window = effective_registration_window(event=event, config=config)
-            if window is not None and now >= window.cancellation_deadline:
+            if community_owner and now >= event.start_at:
+                raise ValidationError({"cancellation": "Cancellation is unavailable after the Event has started."})
+            if not community_owner and window is not None and now >= window.cancellation_deadline:
                 raise ValidationError({"cancellation": "The cancellation deadline has passed."})
             if participation.registration_lifecycle == EventParticipation.RegistrationLifecycle.CANCELLED:
                 return participation
@@ -835,7 +1307,17 @@ def apply_significant_event_change_reconfirmation(*, event, actor, request=None,
     ).order_by("pk")
     affected = 0
     for participation in participations:
-        Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        if _materialize_expiry_locked(
+            participation=participation,
+            ticket=ticket,
+            actor=actor,
+            request=request,
+            now=now,
+        ):
+            # An overdue pending registration is terminal.  Do not assign a
+            # fresh deadline or emit a new Event-change notification for it.
+            continue
         _set_reconfirmation_locked(participation=participation, event=event, expected_registration_version=None, now=now)
         _audit(
             action=AuditEvent.Action.EVENT_REGISTRATION_RECONFIRMATION_REQUESTED,
@@ -860,16 +1342,39 @@ def request_reconfirmation(*, participation_id, expected_registration_version=No
         # transaction so a direct-service denial audit cannot be rolled back
         # with the rejected operation.
         _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request, entity_id=participation_id, operation="request_reconfirmation")
+    else:
+        denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=identity, actor=actor, request=request, operation="request_reconfirmation")
     expired = False
     with transaction.atomic():
         if owner_request:
             locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
             if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-                raise PermissionDenied("The authenticated account is not active.")
+                _raise_owner_event_denial(
+                    participation=identity,
+                    actor=actor,
+                    request=request,
+                    operation="request_reconfirmation",
+                )
         event = Event.objects.select_for_update().get(pk=identity.event_id)
         _ensure_event_registration_actionable(event=event)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
         ticket = Ticket.objects.select_for_update().filter(participation_id=participation.pk, is_current=True).first()
+        if owner_request and (
+            participation.person.archived_at is not None
+            or not evaluate_event_membership_eligibility(
+                participation=participation,
+                membership=_membership,
+                now=now,
+            )["eligible"]
+        ):
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="request_reconfirmation",
+            )
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
         if expired:
             pass
@@ -888,12 +1393,21 @@ def reconfirm_registration(*, participation_id, expected_reconfirmation_version,
     owner_request = actor is not None and getattr(actor, "person_id", None) == identity.person_id
     if actor is None:
         raise PermissionDenied("An authenticated owner or authorized staff actor is required.")
+    if owner_request:
+        denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=identity, actor=actor, request=request, operation="reconfirm_registration")
     expired = False
     with transaction.atomic():
         if owner_request:
             locked_user, _person, _membership = _lock_subject(person_id=None, user_id=actor.pk)
             if not locked_user.is_active or locked_user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-                raise PermissionDenied("The authenticated account is not active.")
+                _raise_owner_event_denial(
+                    participation=identity,
+                    actor=actor,
+                    request=request,
+                    operation="reconfirm_registration",
+                )
         event = Event.objects.select_for_update().get(pk=identity.event_id)
         _ensure_event_registration_actionable(event=event)
         participation = EventParticipation.objects.select_for_update().get(pk=identity.pk)
@@ -902,6 +1416,20 @@ def reconfirm_registration(*, participation_id, expected_reconfirmation_version,
             raise ValidationError({"reconfirmation": "This registration is not awaiting reconfirmation."})
         if getattr(actor, "person_id", None) != participation.person_id:
             _require_capability(actor, CapabilityDefinition.EVENTS_PARTICIPATION_MANAGE, request=request)
+        elif (
+            participation.person.archived_at is not None
+            or not evaluate_event_membership_eligibility(
+                participation=participation,
+                membership=_membership,
+                now=now,
+            )["eligible"]
+        ):
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="reconfirm_registration",
+            )
         if int(expected_reconfirmation_version) != participation.reconfirmation_version:
             raise ValidationError({"reconfirmation_version": "The reconfirmation changed; refresh and retry."})
         expired = _materialize_expiry_locked(participation=participation, ticket=ticket, actor=actor, request=request, now=now)
@@ -938,7 +1466,7 @@ def enforce_effective_expiry(*, participation_id, actor=None, request=None, now=
     return participation
 
 
-def evaluate_ticket_validity(*, ticket, now=None):
+def evaluate_ticket_validity(*, ticket, membership=None, policy=None, user=None, now=None):
     now = now or timezone.now()
     participation = ticket.participation
     event = participation.event
@@ -956,9 +1484,17 @@ def evaluate_ticket_validity(*, ticket, now=None):
         reasons.append("EVENT_INVALID")
     if person.archived_at is not None:
         reasons.append("PERSON_ARCHIVED")
-    user = User.objects.filter(person_id=person.pk).first()
+    if user is None:
+        user = User.objects.filter(person_id=person.pk).first()
     if user is not None and (not user.is_active or user.account_lifecycle_state != User.AccountLifecycleState.ACTIVE):
         reasons.append("ACCOUNT_INACTIVE")
+    membership_eligibility = evaluate_event_membership_eligibility(
+        participation=participation,
+        membership=membership,
+        policy=policy,
+        now=now,
+    )
+    reasons.extend(membership_eligibility["reasons"])
     return {"valid": not reasons, "reasons": tuple(dict.fromkeys(reasons)), "evaluated_at": now}
 
 
@@ -966,8 +1502,14 @@ def _authorize_ticket_access(*, participation, actor, request=None, mutation=Fal
     if actor is None:
         raise PermissionDenied("An authenticated actor is required.")
     if getattr(actor, "person_id", None) == participation.person_id:
-        if not actor.is_active or actor.account_lifecycle_state != User.AccountLifecycleState.ACTIVE:
-            raise PermissionDenied("The authenticated account is not active.")
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor)
+        if denial_reason:
+            _raise_owner_event_denial(
+                participation=participation,
+                actor=actor,
+                request=request,
+                operation="authorize_ticket_access",
+            )
         return
     capability = CapabilityDefinition.EVENTS_TICKET_REPLACE if mutation else CapabilityDefinition.EVENTS_PARTICIPATION_READ
     _require_capability(actor, capability, request=request)
@@ -975,7 +1517,11 @@ def _authorize_ticket_access(*, participation, actor, request=None, mutation=Fal
 
 def _locked_ticket_by_public_id(*, public_id):
     identity = Ticket.objects.select_related("participation").get(public_id=public_id)
+    User.objects.select_for_update().filter(person_id=identity.participation.person_id).first()
+    Person.objects.select_for_update().get(pk=identity.participation.person_id)
+    Membership.objects.select_for_update().filter(person_id=identity.participation.person_id).first()
     event = Event.objects.select_for_update().get(pk=identity.participation.event_id)
+    EventRegistrationConfig.objects.select_for_update().filter(event_id=event.pk).first()
     participation = EventParticipation.objects.select_for_update().get(pk=identity.participation_id)
     ticket = Ticket.objects.select_for_update().get(pk=identity.pk)
     return event, participation, ticket
@@ -992,10 +1538,16 @@ def _retrieve_ticket_credential_locked(*, ticket_public_id, actor, request=None,
     return SecureTicketCredentialService().decrypt(ticket=ticket)
 
 
-def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None):
+def retrieve_ticket_credential(*, ticket_public_id, actor, request=None, now=None, materialize_expiry=True):
     now = now or timezone.now()
     identity = Ticket.objects.select_related("participation").get(public_id=ticket_public_id)
-    enforce_effective_expiry(participation_id=identity.participation_id, actor=actor, request=request, now=now)
+    participation = identity.participation
+    if getattr(actor, "person_id", None) == participation.person_id:
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=participation, actor=actor, request=request, operation="retrieve_ticket_credential")
+    if materialize_expiry:
+        enforce_effective_expiry(participation_id=identity.participation_id, actor=actor, request=request, now=now)
     return _retrieve_ticket_credential_locked(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
 
 
@@ -1010,6 +1562,11 @@ def verify_presented_ticket_credential(*, credential, actor, request=None, now=N
     identity = Ticket.objects.select_related("participation").filter(credential_digest=digest).first()
     if identity is None:
         raise PermissionDenied("The ticket credential is not valid.")
+    participation = identity.participation
+    if getattr(actor, "person_id", None) == participation.person_id:
+        denial_reason = _owner_event_eligibility_error(participation=participation, actor=actor, now=now)
+        if denial_reason:
+            _raise_owner_event_denial(participation=participation, actor=actor, request=request, operation="verify_presented_ticket_credential")
     _event, participation, ticket = _locked_ticket_by_public_id(public_id=identity.public_id)
     _authorize_ticket_access(participation=participation, actor=actor, request=request)
     if not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
@@ -1020,14 +1577,20 @@ def verify_presented_ticket_credential(*, credential, actor, request=None, now=N
     return ticket
 
 
-def render_ticket_qr(*, ticket_public_id, actor, renderer=None, request=None, now=None):
+def render_ticket_qr(*, ticket_public_id, actor, renderer=None, request=None, now=None, materialize_expiry=True):
     """Render an opaque QR payload through an approved renderer boundary.
 
     QR dependencies are intentionally not added here. The renderer receives no
     personal data and must return a presentation artifact without logging the
     credential.
     """
-    credential = retrieve_ticket_credential(ticket_public_id=ticket_public_id, actor=actor, request=request, now=now)
+    credential = retrieve_ticket_credential(
+        ticket_public_id=ticket_public_id,
+        actor=actor,
+        request=request,
+        now=now,
+        materialize_expiry=materialize_expiry,
+    )
     payload = f"EMK-TICKET-1.{ticket_public_id}.{credential}"
     if renderer is None:
         renderer = render_opaque_ticket_qr_png
@@ -1101,13 +1664,13 @@ def _resend_ticket_notification_locked(*, participation_id, actor, request=None,
     if ticket is None or not evaluate_ticket_validity(ticket=ticket, now=now)["valid"]:
         raise ValidationError({"ticket": "Only an effectively valid current ticket may be resent."})
     cooldown = max(0, int(getattr(settings, "EVENTS_TICKET_RESEND_COOLDOWN_SECONDS", 300)))
-    recent = TransactionalEmailJob.objects.filter(
+    recent = TransactionalEmailJob.objects.select_for_update().filter(
         participation_id=participation.pk,
         ticket_id=ticket.pk,
         notification_kind="TICKET_RESEND",
         created_at__gte=now - timedelta(seconds=cooldown),
         status__in=[TransactionalEmailJob.Status.PENDING, TransactionalEmailJob.Status.PROCESSING, TransactionalEmailJob.Status.SENT],
-    ).exists()
+    ).order_by("pk").exists()
     if recent:
         raise ValidationError({"notification": "Ticket resend is temporarily rate limited."})
     _audit(action=AuditEvent.Action.EVENT_TICKET_RESENT, actor=actor, participation=participation, metadata={}, request=request)
@@ -1119,6 +1682,29 @@ def resend_ticket_notification(*, participation_id, actor, request=None, now=Non
     _require_capability(actor, CapabilityDefinition.EVENTS_TICKET_RESEND, request=request, entity_id=participation_id, operation="resend_ticket_notification")
     enforce_effective_expiry(participation_id=participation_id, actor=actor, request=request, now=now)
     return _resend_ticket_notification_locked(participation_id=participation_id, actor=actor, request=request, now=now)
+
+
+def resend_community_ticket_notification(*, participation_id, actor, request=None, now=None):
+    """Queue a current-ticket resend for its authenticated Community owner."""
+    now = now or timezone.now()
+    identity = EventParticipation.objects.select_related("person").filter(pk=participation_id).first()
+    if identity is None or getattr(actor, "person_id", None) != identity.person_id:
+        raise PermissionDenied("The ticket is not available.")
+    denial_reason = _owner_event_eligibility_error(participation=identity, actor=actor, now=now)
+    if denial_reason:
+        _raise_owner_event_denial(
+            participation=identity,
+            actor=actor,
+            request=request,
+            operation="resend_community_ticket_notification",
+        )
+    enforce_effective_expiry(participation_id=participation_id, actor=actor, request=request, now=now)
+    return _resend_ticket_notification_locked(
+        participation_id=participation_id,
+        actor=actor,
+        request=request,
+        now=now,
+    )
 
 
 def staff_reconfirm_contact(*, participation_id, actor, justification, request=None, now=None):

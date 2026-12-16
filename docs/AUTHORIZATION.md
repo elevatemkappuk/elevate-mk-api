@@ -1,6 +1,29 @@
 # Elevate MK Authorization
 Status: Living Documentation
 
+## Approved security decision: AUTH-001 risk acceptance
+
+**Decision status: Approved / Accepted Risk.** AUTH-001 is intentionally not
+remediated. The existing Django superuser capability bypass and Django
+Admin's unrestricted privileged-administration functionality are preserved as
+explicit stakeholder decisions. This does not weaken authorization for
+non-superuser staff: active roles, capabilities, restrictions, ownership
+scope, backend enforcement, audit requirements and failure handling remain
+unchanged. Existing database integrity constraints also remain unchanged.
+
+The accepted risk is that a privileged Django Admin or superuser operation
+may bypass governed application workflows, including lifecycle transitions,
+notification preparation/delivery and mandatory business audit side effects.
+Those consequences can produce lifecycle, notification or audit
+inconsistencies and remain the responsibility of the authorized administrator.
+This risk acceptance removes AUTH-001 remediation and Django Admin
+Membership-ending lifecycle governance from the Phase 9 remediation backlog;
+it does not remove historical findings or their evidence. Historical status
+statements below are retained for traceability and are superseded by this
+decision. Release acceptance must record the accepted risk, preserve the
+superuser/Admin boundary, and confirm that all non-superuser controls and
+database constraints remain intact.
+
 ## Phase 2.4 consumer related-content authorization
 
 Consumer content reuses the existing authentication and Event eligibility
@@ -59,6 +82,19 @@ Current backend rule:
   `STAFF`; Person classification alone never grants CRM authority
 - the separately approved eligible Django superuser exception remains narrow
   and does not convert the technical identity into a Staff identity
+
+### Governed Membership ending
+
+Membership ending requires an active `CRM_ADMIN` or `CRM_MANAGER` role and is
+backend-authoritative through `memberships.services.end_membership()` and
+`end_memberships()` for the Staff CRM API. Django Admin is explicitly excluded
+from this phase and remains an existing direct mutation path that can bypass
+the governed lifecycle effects and auditing; no Admin files or behavior were
+changed.
+The service preserves the existing actor in Membership, participation, ticket
+and cancellation audit records and applies members-only Event consequences in
+one transaction. Authorization, lock behavior and rollback tests are added but
+runtime verification remains deferred until Phase 9.
 
 ### Phase 2.1 consumer Event audience policy
 
@@ -502,7 +538,8 @@ privileged-writer verification is preserved below. GOV-004 is superseded by the
 approved superuser authority decision. GOV-003 residual trusted-writer/operational
 verification, the uncovered privileged-writer portion of GOV-006, and
 operational coverage for GOV-005 block operational governance activation.
-`AUTH-001` and `AUTH-002` also remain open.
+`AUTH-001` is the approved Accepted Risk recorded above; `AUTH-002` remains
+open.
 
 Active Django superusers receive the approved full privacy-capability evaluation
 bypass. Each requested bypass is recorded transactionally as
@@ -530,8 +567,9 @@ activation, production/staging behavior, and deployment remain unverified.
 The former controlled-recovery finding is superseded by the approved direct
 superuser authority decision; runtime validation of the replacement path is
 complete in isolation. Mandatory transactional audit, before/after recording,
-and rollback on audit failure remain required. GOV-003, GOV-005, uncovered GOV-006 writer paths,
-AUTH-001, and AUTH-002 remain open.
+and rollback on audit failure remain required. GOV-003, GOV-005, uncovered
+GOV-006 writer paths, and AUTH-002 remain open; AUTH-001 is the approved
+Accepted Risk recorded above.
 
 Source and validation evidence: the catalog and defaults are defined in
 `staff_access/models.py` and seeded by
@@ -997,6 +1035,26 @@ regression evidence remain **Unverified** because Phase 3C adds no routes and
 tests are intentionally not executed. Exact stakeholder 124-criterion numbered
 traceability remains outstanding; no numbered coverage is claimed.
 
+## Phase 3F.4D reconfirmation expiry authorization
+
+Significant Event changes materialize overdue pending reconfirmations through
+the existing locked expiry service before evaluating a new reconfirmation
+window. This preserves ticket revocation, derived-capacity release and audit
+attribution; expired participation cannot be revived by Event configuration
+changes. Runtime concurrency and end-to-end authorization verification remain
+unverified until Phase 9.
+
+## Phase 3F.5B eligibility impact authorization
+
+Eligibility-impact preview and confirmation reuse `EVENTS_EDIT` and require
+`EVENTS_PARTICIPATION_READ` for affected-participant projections. No new
+capability or role-default change was introduced. The backend binds signed
+15-minute confirmation tokens to the actor, Event, configuration revision and
+proposed policy. Contact details and ticket credentials are excluded. Ordinary
+configuration updates are rejected when they would invalidate existing native
+participation without explicit impact confirmation. Runtime authorization,
+concurrency and token replay verification remain unverified until Phase 9.
+
 ## Phase 3D credential and notification authorization
 
 Ticket retrieval and credential verification require an authenticated owner or
@@ -1012,3 +1070,49 @@ notification jobs revalidate recipient and resource state after claim, detect
 obsolete versions, and never perform provider network calls while holding
 database locks. Runtime endpoint verification and executed security tests remain
 **Unverified** because no endpoints are activated and tests are deferred.
+
+## Phase 3F.7 personal participation authorization
+
+The Community participation read endpoint uses an explicit
+`CommunitySessionAuthentication` boundary and `IsAuthenticated`. It derives
+Person identity only from the authenticated User, requires active account,
+active Membership and eligible non-archived Person state, and rejects CRM
+sessions and Mobile JWT credentials. It returns only the caller's NATIVE/STAFF
+native participation; Event discovery and owner-scoped access to unpublished or
+subsequently hidden Events remain separate concerns.
+
+The projection is privacy-safe and read-only: no numeric identifiers, contact
+details, other participants, capacity counts, historical tickets, credentials
+or cryptographic metadata are returned. Authorization denials use the existing
+privacy-safe audit path. Runtime endpoint and executed regression verification
+remain **Unverified** because tests are deferred.
+
+## Phase 3F.8 participation mutation authorization
+
+Join, Cancel, Rejoin and Reconfirm use the same explicit
+`CommunitySessionAuthentication` boundary as the personal read projection.
+Person identity is derived only from the authenticated User; no client-supplied
+Person or participation owner is accepted. Each command resolves the Event and
+caller-owned NATIVE/STAFF native participation server-side, rejects CRM and
+Mobile credentials, and reuses the existing lifecycle services for in-transaction
+eligibility, capacity, ticket, audit and notification enforcement.
+
+The mutation responses contain only the Phase 3F.7 privacy-safe projection.
+Conflict and stale-version errors are controlled; credentials and internal
+metadata are not returned. CSRF enforcement remains provided by the Django
+session authenticator. Runtime and PostgreSQL concurrency verification remain
+**Unverified** because tests are deferred.
+
+## Phase 3F.9 My Events authorization
+
+The My Events queryset requires the Community session boundary, active account,
+active Membership and eligible non-archived Person. It derives the Person only
+from the authenticated User and filters participation ownership before category
+classification, counting or pagination. CRM sessions, Mobile JWTs and anonymous
+requests are rejected; unpublished or subsequently hidden Events are included
+only when they have the caller's native participation.
+
+The response reuses the bounded personal projection and contains no other
+participants, contact details, capacity counts, internal identifiers, CRM
+metadata or credentials. Authorization denials retain the existing privacy-safe
+audit path. Runtime and query-efficiency verification remain **Unverified**.

@@ -1,5 +1,11 @@
 # Elevate MK API
 
+The Phase 3F requirements and Community participation/ticketing architecture
+are maintained in [Events Phase 3F](EVENTS_PHASE_3F.md). That document is the
+approved requirements and architecture baseline; implemented endpoint status,
+security disposition and release acceptance classifications are recorded
+there and in the linked authorization documentation.
+
 ## Phase 2.4 consumer content services
 
 Event detail now has additive authorized content sections. Read-only Series,
