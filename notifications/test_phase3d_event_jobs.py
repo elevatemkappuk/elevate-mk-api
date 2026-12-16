@@ -25,6 +25,11 @@ from memberships.models import Membership
 from people.models import Person
 
 
+@override_settings(
+    EVENTS_TICKET_ACTIVE_KEY_VERSION="phase3d-notification-test",
+    EVENTS_TICKET_ACTIVE_KEY="AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+    EVENTS_TICKET_PREVIOUS_KEYS="{}",
+)
 class Phase3DEventNotificationTests(TestCase):
     def setUp(self):
         self.person = Person.objects.create(first_name="Notify", last_name="Member", primary_email="notify@example.com")
