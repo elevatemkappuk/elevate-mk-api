@@ -1649,3 +1649,11 @@ operations may bypass governed lifecycle, notification and audit workflows.
 This consequence is recorded for release acceptance, while all non-superuser
 authorization and database-integrity controls remain required. Deployment,
 feature activation and final acceptance require explicit approval.
+
+# Phase 3H attendee discovery
+
+The approved Community attendee-discovery requirements and proposed API,
+privacy, authorization and transaction boundaries are documented in
+[EVENTS_PHASE_3H.md](EVENTS_PHASE_3H.md). Phase 3H is documented but not yet
+implemented; Phase 3F personal participation and ticket contracts remain
+authoritative.
