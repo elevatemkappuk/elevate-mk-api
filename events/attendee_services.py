@@ -16,23 +16,33 @@ CONFIRMED_STATUSES = (
 )
 
 
-def _discoverable_event(event_id):
-    """Return whether an Event is eligible for discovery without creating state."""
+def attendee_discovery_context(*, event_id):
+    """Return an available Event and its effective discovery switch.
+
+    This is deliberately read-only. Missing legacy configuration is treated as
+    the approved enabled default without creating a row during a request.
+    """
     event = Event.objects.filter(pk=event_id).only(
-        "status", "publication_status", "is_archived"
+        "status", "publication_status", "visibility", "is_archived"
     ).first()
-    if event is None or event.is_archived:
-        return False
-    if event.status == Event.Status.CANCELLED:
-        return False
-    if event.publication_status != Event.PublicationStatus.PUBLISHED:
-        return False
+    if (
+        event is None
+        or event.is_archived
+        or event.status == Event.Status.CANCELLED
+        or event.publication_status != Event.PublicationStatus.PUBLISHED
+        or event.visibility == Event.Visibility.INVITATION_ONLY
+    ):
+        return None
     enabled = EventAttendeeDiscoveryConfig.objects.filter(
         event_id=event_id
     ).values_list("is_enabled", flat=True).first()
-    # The approved default is enabled. Missing config is tolerated for legacy
-    # test/import rows but is never created during a read.
-    return enabled is not False
+    return event, enabled is not False
+
+
+def _discoverable_event(event_id):
+    """Return whether an Event is eligible for discovery without creating state."""
+    context = attendee_discovery_context(event_id=event_id)
+    return context is not None and context[1]
 
 
 def confirmed_attendee_queryset(*, event_id):
@@ -62,6 +72,18 @@ def confirmed_attendee_queryset(*, event_id):
 def confirmed_attendee_count(*, event_id):
     """Count confirmed eligible participation, independent of consent."""
     return confirmed_attendee_queryset(event_id=event_id).count()
+
+
+def search_attendee_queryset(queryset, query):
+    """Search only a queryset already filtered by attendee privacy policy."""
+    if not query:
+        return queryset
+    return queryset.filter(
+        Q(person__first_name__icontains=query)
+        | Q(person__last_name__icontains=query)
+        | Q(person__professional_profile__job_title__icontains=query)
+        | Q(person__professional_profile__company__icontains=query)
+    )
 
 
 def visible_attendee_queryset(*, event_id, user):
@@ -110,6 +132,7 @@ def attendee_projection(participation):
     professional = getattr(person, "professional_profile", None)
     return {
         "directory_id": profile.directory_id if profile else None,
+        "profile_url": f"/api/v1/community/directory/{profile.directory_id}/" if profile else None,
         "first_name": person.first_name,
         "last_name": person.last_name,
         "photo_url": profile.photo.url if profile and profile.photo else None,

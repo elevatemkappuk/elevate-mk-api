@@ -1,7 +1,6 @@
 # Events Phase 3H - Community Attendee Discovery
 
-Status: **Approved requirements and architecture documentation; implementation
-not started.** The API remains authoritative for attendee eligibility,
+Status: **Phase 3H.5 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
 privacy, authorization, counts, projections, auditing and transaction
 behavior. Phase 3F behavior remains unchanged.
 
@@ -93,6 +92,26 @@ The following numbering is authoritative and must not be renumbered.
 27. **Feature flags:** do not introduce an independent attendee-discovery
    feature flag. Functionality becomes available upon deployment, subject to
    approved Event and member privacy settings.
+28. **Preview limit:** the backend returns at most five visible attendees in
+   the preview. Confirmed counts remain independent of visibility consent.
+29. **Preview response:** preview returns `discovery_enabled`, nullable
+   `confirmed_count`, safe `attendees` and privacy-filtered `has_more`.
+30. **Dedicated list response:** the list returns `discovery_enabled`, nullable
+   `confirmed_count`, filtered `count`, `next`, `previous` and safe `results`.
+   Search and pagination never alter `confirmed_count`.
+31. **HTTP semantics:** eligible available and disabled Events return 200;
+   unavailable Events return generic 404; ineligible authenticated viewers
+   return 403; invalid queries return 400; unsupported methods remain 405;
+   nonexistent pages return 404. Disabled responses contain no count or
+   identity information.
+32. **Search:** optional trimmed case-insensitive `q` is limited to 100
+   characters and searches only permitted name, job-title and company fields.
+33. **Pagination:** `page` defaults to 1 and `page_size` to 20; both are
+   positive, page size is limited to 1–100, and pagination is applied only
+   after privacy filtering.
+34. **Dedicated endpoints:** the preview and list routes below are formally
+   approved and use public Event UUIDs, Community sessions and identical
+   privacy boundaries.
 
 Additional approved constraints:
 
@@ -102,7 +121,7 @@ Additional approved constraints:
 - Community attendee discovery is Community-session-only.
 - Django Admin remains completely unchanged.
 
-## 4. Proposed API boundaries
+## 4. Approved API boundaries
 
 Community endpoints use the existing Event `public_id` UUID and session-only
 Community authentication:
@@ -110,24 +129,35 @@ Community authentication:
 ```text
 GET  /api/v1/community/events/{public_id}/attendees/preview/
 GET  /api/v1/community/events/{public_id}/attendees/
-GET  /api/v1/community/events/{public_id}/attendance-visibility/
-PATCH /api/v1/community/events/{public_id}/attendance-visibility/
 ```
 
-The exact route split remains a proposed implementation detail. The preview
-response should contain the confirmed count and a bounded set of visible
-avatar/profile projections. The dedicated list should support:
+The preview response contains `discovery_enabled`, nullable
+`confirmed_count`, at most five safe `attendees` and privacy-filtered
+`has_more`. The dedicated list supports:
 
 ```text
 q=<name-or-professional-search>&page=1&page_size=20
 ```
 
-Response fields are limited to `directory_id`, display name, permitted photo,
-job title, company and a Community profile link. No contact information,
-internal numeric identifiers, ticket data or credentials may be returned.
+The list response contains `discovery_enabled`, nullable `confirmed_count`,
+privacy-filtered `count`, `next`, `previous` and `results`. Response fields
+are limited to `directory_id`, `profile_url`, display name, permitted photo,
+job title and company. No contact information, internal numeric identifiers,
+ticket data or credentials may be returned.
+
+For disabled discovery, preview returns `discovery_enabled=false`,
+`confirmed_count=null`, an empty `attendees` array and `has_more=false`.
+The list returns `discovery_enabled=false`, `confirmed_count=null`,
+`count=0`, null pagination links and an empty `results` array.
+
+These contracts are implemented by the UUID-routed preview and list views;
+malformed or unknown UUIDs and unavailable Events receive a generic 404.
 
 The API must return controlled authorization/not-found responses that do not
 reveal whether a restricted Event or person exists.
+
+Member preference mutation routes and CRM management routes remain later
+milestones; they are not implemented by Phase 3H.5.
 
 ## 5. Attendee and count rules
 
@@ -266,10 +296,13 @@ No independent feature flag or Django Admin integration is planned.
 ## 11. Status and evidence
 
 Phase 3H.2 was a read-only architecture assessment and Phase 3H.3 recorded
-approved requirements. Phase 3H.4 now implements the additive schema and
-shared attendee policy/query foundation. Focused regression tests were added
-but not executed under the repository's deferred-test policy; migrations were
-generated for review but not applied.
+approved requirements. Phase 3H.4 implements the additive schema and shared
+attendee policy/query foundation. Phase 3H.5 implements the read-only
+Community preview and attendee-list API with public UUID routing. The focused
+Phase 3H.5 regression suite was executed against an isolated PostgreSQL test
+database and passed (13 tests). Migrations remain generated for review and are
+not applied to the development database; broader concurrency, security and
+browser acceptance remain deferred.
 
 Phase 3F remains the authoritative implemented personal participation and
 ticketing baseline. AUTH-001 is an accepted risk; the existing Django

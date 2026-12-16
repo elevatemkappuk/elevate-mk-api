@@ -10,6 +10,7 @@ from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed, NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from django.db.models import Prefetch
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
@@ -31,10 +32,23 @@ from events.consumer_content import (
 from events.consumer_access import consumer_series_queryset
 from accounts.authentication import CommunitySessionAuthentication
 from audit.services import record_authorization_denial
+from community.services import is_community_eligible_user
 from events.consumer_participation import CommunityParticipationUnavailable, build_community_participation_projection
 from events.consumer_participation_serializers import CommunityParticipationProjectionSerializer
 from events.consumer_my_events import build_my_events_projection
 from events.consumer_my_events_serializers import CommunityMyEventsResponseSerializer, CommunityMyEventsSerializer
+from events.consumer_attendee_serializers import (
+    CommunityAttendeeListSerializer,
+    CommunityAttendeePreviewSerializer,
+    CommunityAttendeeQuerySerializer,
+)
+from events.attendee_services import (
+    attendee_discovery_context,
+    attendee_projection,
+    confirmed_attendee_count,
+    search_attendee_queryset,
+    visible_attendee_queryset,
+)
 from events.consumer_participation_command_serializers import CommunityReconfirmSerializer
 from events.consumer_participation_commands import (
     community_cancel,
@@ -290,6 +304,138 @@ class CommunityMyEventsView(ConsumerEventBaseView, generics.GenericAPIView):
             "page_size": payload["page_size"],
             "results": CommunityMyEventsSerializer(payload["results"], many=True).data,
         })
+
+
+class CommunityAttendeePagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class CommunityEventAttendeeBaseView(ConsumerEventBaseView, generics.GenericAPIView):
+    """Community-session-only Event attendee discovery boundary."""
+
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "community_directory"
+
+    def _context(self, request, event_public_id, operation):
+        if not is_community_eligible_user(request.user):
+            record_authorization_denial(
+                request=request,
+                actor=request.user,
+                entity_type="EventAttendeeDiscovery",
+                entity_id=None,
+                operation=operation,
+            )
+            return None, Response(
+                {"detail": "Community access is unavailable."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        event_id = _resolve_community_event_id(event_public_id)
+        context = attendee_discovery_context(event_id=event_id) if event_id is not None else None
+        if context is None:
+            record_authorization_denial(
+                request=request,
+                actor=request.user,
+                entity_type="EventAttendeeDiscovery",
+                entity_id=event_id,
+                operation=operation,
+            )
+            return None, Response(
+                {"detail": "The Event is not available."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return (event_id, context), None
+
+
+class CommunityEventAttendeePreviewView(CommunityEventAttendeeBaseView):
+    @extend_schema(
+        operation_id="community_event_attendee_preview",
+        responses={
+            200: CommunityAttendeePreviewSerializer,
+            400: OpenApiResponse(description="Invalid preview query."),
+            401: OpenApiResponse(description="A valid Community session is required."),
+            403: OpenApiResponse(description="Community access is unavailable."),
+            404: OpenApiResponse(description="The Event is not available."),
+        },
+        tags=["Community"],
+    )
+    def get(self, request, event_public_id):
+        context, error = self._context(request, event_public_id, "community_event_attendee_preview")
+        if error is not None:
+            return error
+        if request.query_params:
+            return Response(
+                {"detail": "The attendee preview does not accept query parameters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        event_id, (_, discovery_enabled) = context
+        if not discovery_enabled:
+            return Response({
+                "discovery_enabled": False,
+                "confirmed_count": None,
+                "attendees": [],
+                "has_more": False,
+            })
+        queryset = visible_attendee_queryset(event_id=event_id, user=request.user)
+        attendees = list(queryset[:5])
+        has_more = queryset.values("pk")[5:6].exists()
+        payload = {
+            "discovery_enabled": True,
+            "confirmed_count": confirmed_attendee_count(event_id=event_id),
+            "attendees": [attendee_projection(item) for item in attendees],
+            "has_more": has_more,
+        }
+        return Response(CommunityAttendeePreviewSerializer(payload).data)
+
+
+class CommunityEventAttendeeListView(CommunityEventAttendeeBaseView):
+    @extend_schema(
+        operation_id="community_event_attendee_list",
+        parameters=[CommunityAttendeeQuerySerializer],
+        responses={
+            200: CommunityAttendeeListSerializer,
+            400: OpenApiResponse(description="Invalid attendee query."),
+            401: OpenApiResponse(description="A valid Community session is required."),
+            403: OpenApiResponse(description="Community access is unavailable."),
+            404: OpenApiResponse(description="The Event or page is not available."),
+        },
+        tags=["Community"],
+    )
+    def get(self, request, event_public_id):
+        context, error = self._context(request, event_public_id, "community_event_attendee_list")
+        if error is not None:
+            return error
+        query_serializer = CommunityAttendeeQuerySerializer(data=request.query_params)
+        query_serializer.is_valid(raise_exception=True)
+        values = query_serializer.validated_data
+        event_id, (_, discovery_enabled) = context
+        if not discovery_enabled:
+            return Response({
+                "discovery_enabled": False,
+                "confirmed_count": None,
+                "count": 0,
+                "next": None,
+                "previous": None,
+                "results": [],
+            })
+        queryset = search_attendee_queryset(
+            visible_attendee_queryset(event_id=event_id, user=request.user),
+            values.get("q", ""),
+        )
+        paginator = CommunityAttendeePagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        payload = {
+            "discovery_enabled": True,
+            "confirmed_count": confirmed_attendee_count(event_id=event_id),
+            "count": paginator.page.paginator.count,
+            "next": paginator.get_next_link(),
+            "previous": paginator.get_previous_link(),
+            "results": [attendee_projection(item) for item in page],
+        }
+        return Response(CommunityAttendeeListSerializer(payload).data)
 
 
 class CommunityEventTicketView(ConsumerEventBaseView, generics.GenericAPIView):
