@@ -411,8 +411,8 @@ The approved initial role-default matrix is:
 
 | Role | Default capabilities |
 | --- | --- |
-| `CRM_VIEWER` | none |
-| `CRM_MANAGER` | `PERSON_CONTACT_READ` |
+| `CRM_VIEWER` | `PERSON_DEMOGRAPHIC_READ` |
+| `CRM_MANAGER` | `PERSON_CONTACT_READ`, `PERSON_DEMOGRAPHIC_READ` |
 | `CRM_ADMIN` | `PERSON_CONTACT_READ`, `PERSON_DEMOGRAPHIC_READ`, `PERSON_EXPORT`, `STAFF_CAPABILITY_ADMIN` |
 
 `PERSON_RESTRICTED_ACCESS` and `PRIVACY_AUDIT_READ` are not ordinary CRM-role
