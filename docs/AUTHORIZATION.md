@@ -415,6 +415,14 @@ The approved initial role-default matrix is:
 | `CRM_MANAGER` | `PERSON_CONTACT_READ`, `PERSON_DEMOGRAPHIC_READ` |
 | `CRM_ADMIN` | `PERSON_CONTACT_READ`, `PERSON_DEMOGRAPHIC_READ`, `PERSON_EXPORT`, `STAFF_CAPABILITY_ADMIN` |
 
+The additive role-default correction is defined in
+`staff_access.0020_people_read_role_defaults`. It grants
+`PERSON_DEMOGRAPHIC_READ` to `CRM_MANAGER` and `CRM_VIEWER` without changing
+individual grants or restrictions. The migration was applied and verified in
+the isolated local development database; staging and production were not
+modified. Focused People authorization regression coverage passed for the
+three CRM roles, while full-suite and deployment acceptance remain deferred.
+
 `PERSON_RESTRICTED_ACCESS` and `PRIVACY_AUDIT_READ` are not ordinary CRM-role
 defaults. `PERSON_RESTRICTED_ACCESS` remains an additional gate for future
 explicitly approved exceptional workflows; no such workflow is exposed in
