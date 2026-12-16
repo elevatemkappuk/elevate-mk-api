@@ -112,6 +112,25 @@ The following numbering is authoritative and must not be renumbered.
 34. **Dedicated endpoints:** the preview and list routes below are formally
    approved and use public Event UUIDs, Community sessions and identical
    privacy boundaries.
+35. **Global preference route:** use `GET` and `PATCH`
+   `/api/v1/community/profile/attendance-visibility/`.
+36. **Global preference contract:** request and response contain exactly
+   `{"attendance_visible": true|false}`. Values must be strict JSON booleans.
+37. **Per-Event preference route:** use `GET` and `PATCH`
+   `/api/v1/community/events/{public_id}/attendance-visibility/`.
+38. **Per-Event contract:** `attendance_visible` accepts only `true`, `false`
+   or `null`; null inherits the global preference. Responses also contain
+   `global_attendance_visible` and `effective_attendance_visible`, calculated
+   by the shared policy without disclosing administrative restrictions.
+39. **Owned participation:** eligible Community members may manage preferences
+   for any existing owned native or Staff-created native participation,
+   regardless of lifecycle or publication status. Preference updates never
+   create participation rows.
+40. **Strict validation and errors:** missing or unsupported fields, strings
+   and numeric substitutes return 400. Successful GET/PATCH returns 200;
+   unknown Events, missing owned participation and external registrations
+   return generic 404. Existing Community authentication, authorization,
+   CSRF and throttling conventions apply.
 
 Additional approved constraints:
 
@@ -129,6 +148,10 @@ Community authentication:
 ```text
 GET  /api/v1/community/events/{public_id}/attendees/preview/
 GET  /api/v1/community/events/{public_id}/attendees/
+GET  /api/v1/community/profile/attendance-visibility/
+PATCH /api/v1/community/profile/attendance-visibility/
+GET  /api/v1/community/events/{public_id}/attendance-visibility/
+PATCH /api/v1/community/events/{public_id}/attendance-visibility/
 ```
 
 The preview response contains `discovery_enabled`, nullable
@@ -156,8 +179,8 @@ malformed or unknown UUIDs and unavailable Events receive a generic 404.
 The API must return controlled authorization/not-found responses that do not
 reveal whether a restricted Event or person exists.
 
-Member preference mutation routes and CRM management routes remain later
-milestones; they are not implemented by Phase 3H.5.
+The member preference routes are implemented by Phase 3H.6. CRM management
+routes remain later milestones.
 
 ## 5. Attendee and count rules
 
@@ -298,7 +321,8 @@ No independent feature flag or Django Admin integration is planned.
 Phase 3H.2 was a read-only architecture assessment and Phase 3H.3 recorded
 approved requirements. Phase 3H.4 implements the additive schema and shared
 attendee policy/query foundation. Phase 3H.5 implements the read-only
-Community preview and attendee-list API with public UUID routing. The focused
+Community preview and attendee-list API with public UUID routing and the
+Phase 3H.6 member preference routes are implemented. The focused
 Phase 3H.5 regression suite was executed against an isolated PostgreSQL test
 database and passed (13 tests). Migrations remain generated for review and are
 not applied to the development database; broader concurrency, security and

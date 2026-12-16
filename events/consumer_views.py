@@ -33,6 +33,8 @@ from events.consumer_access import consumer_series_queryset
 from accounts.authentication import CommunitySessionAuthentication
 from audit.services import record_authorization_denial
 from community.services import is_community_eligible_user
+from community.serializers import CommunityEventAttendanceVisibilityResponseSerializer, CommunityEventAttendanceVisibilitySerializer
+from community.services import get_community_event_attendance_visibility, update_community_event_attendance_visibility
 from events.consumer_participation import CommunityParticipationUnavailable, build_community_participation_projection
 from events.consumer_participation_serializers import CommunityParticipationProjectionSerializer
 from events.consumer_my_events import build_my_events_projection
@@ -348,6 +350,41 @@ class CommunityEventAttendeeBaseView(ConsumerEventBaseView, generics.GenericAPIV
                 status=status.HTTP_404_NOT_FOUND,
             )
         return (event_id, context), None
+
+
+class CommunityEventAttendanceVisibilityView(ConsumerEventBaseView, generics.GenericAPIView):
+    authentication_classes = (CommunitySessionAuthentication,)
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "community_account_marketing"
+
+    def _eligible(self, request):
+        if is_community_eligible_user(request.user):
+            return True
+        record_authorization_denial(request=request, actor=request.user, entity_type="EventParticipation", entity_id=None, operation="community_event_attendance_visibility")
+        return False
+
+    @extend_schema(operation_id="community_event_attendance_visibility", request=CommunityEventAttendanceVisibilitySerializer, responses={200: CommunityEventAttendanceVisibilityResponseSerializer, 400: OpenApiResponse(description="Invalid attendance visibility preference."), 403: OpenApiResponse(description="Community access is unavailable."), 404: OpenApiResponse(description="The Event or participation is unavailable.")}, tags=["Community"])
+    def get(self, request, event_public_id):
+        if not self._eligible(request):
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        payload = get_community_event_attendance_visibility(person_id=request.user.person_id, event_public_id=event_public_id)
+        if payload is None:
+            return Response({"detail": "The Event or participation is unavailable."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(CommunityEventAttendanceVisibilityResponseSerializer(payload).data, status=status.HTTP_200_OK)
+
+    def patch(self, request, event_public_id):
+        if not self._eligible(request):
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        serializer = CommunityEventAttendanceVisibilitySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            payload = update_community_event_attendance_visibility(person_id=request.user.person_id, event_public_id=event_public_id, attendance_visible=serializer.validated_data["attendance_visible"], request=request)
+        except DjangoPermissionDenied:
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        if payload is None:
+            return Response({"detail": "The Event or participation is unavailable."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(CommunityEventAttendanceVisibilityResponseSerializer(payload).data, status=status.HTTP_200_OK)
 
 
 class CommunityEventAttendeePreviewView(CommunityEventAttendeeBaseView):

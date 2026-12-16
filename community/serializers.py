@@ -121,6 +121,41 @@ class CommunityAccountMarketingPreferenceSerializer(serializers.Serializer):
         return attrs
 
 
+class CommunityAttendanceVisibilitySerializer(serializers.Serializer):
+    attendance_visible = serializers.BooleanField(required=True)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data.keys()) - {"attendance_visible"}
+        if unknown_fields:
+            raise serializers.ValidationError(
+                {field: ["This field is not allowed."] for field in sorted(unknown_fields)}
+            )
+        if type(self.initial_data.get("attendance_visible")) is not bool:
+            raise serializers.ValidationError({"attendance_visible": ["This field must be a boolean."]})
+        return attrs
+
+
+class CommunityEventAttendanceVisibilitySerializer(serializers.Serializer):
+    attendance_visible = serializers.BooleanField(required=True, allow_null=True)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data.keys()) - {"attendance_visible"}
+        if unknown_fields:
+            raise serializers.ValidationError(
+                {field: ["This field is not allowed."] for field in sorted(unknown_fields)}
+            )
+        value = self.initial_data.get("attendance_visible")
+        if value is not None and type(value) is not bool:
+            raise serializers.ValidationError({"attendance_visible": ["This field must be a boolean or null."]})
+        return attrs
+
+
+class CommunityEventAttendanceVisibilityResponseSerializer(serializers.Serializer):
+    attendance_visible = serializers.BooleanField(allow_null=True)
+    global_attendance_visible = serializers.BooleanField()
+    effective_attendance_visible = serializers.BooleanField()
+
+
 class CommunityAccountMarketingSerializer(serializers.Serializer):
     state = serializers.ChoiceField(choices=("UNKNOWN", "OPTED_IN", "OPTED_OUT"))
 

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from community.views import CommunityAccountEmailChangeVerificationView, CommunityAccountEmailChangeView, CommunityAccountMarketingPreferenceView, CommunityAccountMobileView, CommunityAccountPasswordView, CommunityAccountView, CommunityActivationView, CommunityConnectionActionView, CommunityConnectionListView, CommunityConnectionRequestListView, CommunityDirectoryDetailView, CommunityDirectoryListView, CommunityIndustryListView, CommunityJoinView, CommunityLoginView, CommunityMeView, CommunityPasswordResetConfirmView, CommunityPasswordResetRequestView, CommunityPostCreateView, CommunityPostDetailView, CommunityPostReportView, CommunityReplyDetailView, CommunityReplyListCreateView, CommunityReplyReportView, CommunityModerationReportActionView, CommunityModerationReportDetailView, CommunityModerationReportListView, CommunityProfileView, CommunityProfileOptionsView, CommunityProfilePhotoView, CommunityProfileReviewAcknowledgementView
+from community.views import CommunityAccountEmailChangeVerificationView, CommunityAccountEmailChangeView, CommunityAccountMarketingPreferenceView, CommunityAccountMobileView, CommunityAccountPasswordView, CommunityAccountView, CommunityActivationView, CommunityAttendanceVisibilityView, CommunityConnectionActionView, CommunityConnectionListView, CommunityConnectionRequestListView, CommunityDirectoryDetailView, CommunityDirectoryListView, CommunityIndustryListView, CommunityJoinView, CommunityLoginView, CommunityMeView, CommunityPasswordResetConfirmView, CommunityPasswordResetRequestView, CommunityPostCreateView, CommunityPostDetailView, CommunityPostReportView, CommunityReplyDetailView, CommunityReplyListCreateView, CommunityReplyReportView, CommunityModerationReportActionView, CommunityModerationReportDetailView, CommunityModerationReportListView, CommunityProfileView, CommunityProfileOptionsView, CommunityProfilePhotoView, CommunityProfileReviewAcknowledgementView
 
 
 urlpatterns = [
@@ -18,6 +18,7 @@ urlpatterns = [
     path("community/account/mobile/", CommunityAccountMobileView.as_view(), name="community-account-mobile"),
     path("community/account/marketing-preference/", CommunityAccountMarketingPreferenceView.as_view(), name="community-account-marketing-preference"),
     path("community/profile/", CommunityProfileView.as_view(), name="community-profile"),
+    path("community/profile/attendance-visibility/", CommunityAttendanceVisibilityView.as_view(), name="community-attendance-visibility"),
     path("community/profile/options/", CommunityProfileOptionsView.as_view(), name="community-profile-options"),
     path("community/profile/photo/", CommunityProfilePhotoView.as_view(), name="community-profile-photo"),
     path("community/profile/review-acknowledgement/", CommunityProfileReviewAcknowledgementView.as_view(), name="community-profile-review-acknowledgement"),

@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, password_validation
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch
 from django.utils import timezone
@@ -53,6 +53,75 @@ COMMUNITY_INVITATION_SENT = "SENT"
 COMMUNITY_INVITATION_NOT_SENT = "NOT_SENT"
 COMMUNITY_INVITATION_DELIVERY_UNCERTAIN = "DELIVERY_UNCERTAIN"
 COMMUNITY_INVITATION_FAILED = "FAILED"
+
+
+def _attendance_visibility_response(*, participation, global_visible):
+    from events.attendee_services import effective_attendance_visibility
+
+    return {
+        "attendance_visible": participation.attendance_visible if participation is not None else None,
+        "global_attendance_visible": bool(global_visible),
+        "effective_attendance_visible": effective_attendance_visibility(participation=participation, global_visible=global_visible),
+    }
+
+
+def get_community_attendance_visibility(*, person_id):
+    profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
+    return {"attendance_visible": bool(profile.attendance_visible) if profile else False}
+
+
+def update_community_attendance_visibility(*, person_id, user_id, attendance_visible, request):
+    with transaction.atomic():
+        locked_user = get_user_model().objects.select_for_update().get(pk=user_id)
+        person = Person.objects.select_for_update().get(pk=person_id)
+        membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+        from community.services import is_community_eligible_user
+        if not is_community_eligible_user(locked_user) or membership is None or membership.status != Membership.Status.ACTIVE:
+            raise PermissionDenied("Community access is unavailable.")
+        profile, _ = CommunityProfile.objects.select_for_update().get_or_create(person=person, defaults={"attendance_visible": False})
+        if profile.attendance_visible != attendance_visible:
+            profile.attendance_visible = attendance_visible
+            profile.save(update_fields=["attendance_visible", "updated_at"])
+            _audit_self_service(action=AuditEvent.Action.PERSON_UPDATED, entity_type="CommunityProfile", entity_id=profile.id, changed_fields=["attendance_visible"], request=request)
+        return {"attendance_visible": bool(profile.attendance_visible)}
+
+
+def get_community_event_attendance_visibility(*, person_id, event_public_id):
+    from events.models import Event, EventParticipation
+
+    event = Event.objects.filter(public_id=event_public_id).first()
+    if event is None:
+        return None
+    participation = EventParticipation.objects.filter(event_id=event.pk, person_id=person_id, registration_method__in=(EventParticipation.RegistrationMethod.NATIVE, EventParticipation.RegistrationMethod.STAFF)).first()
+    if participation is None:
+        return None
+    profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
+    return _attendance_visibility_response(participation=participation, global_visible=profile.attendance_visible if profile else False)
+
+
+def update_community_event_attendance_visibility(*, person_id, event_public_id, attendance_visible, request):
+    from events.models import Event, EventParticipation
+
+    with transaction.atomic():
+        locked_user = get_user_model().objects.select_for_update().get(person_id=person_id)
+        person = Person.objects.select_for_update().get(pk=person_id)
+        membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+        from community.services import is_community_eligible_user
+        if not is_community_eligible_user(locked_user) or membership is None or membership.status != Membership.Status.ACTIVE:
+            raise PermissionDenied("Community access is unavailable.")
+        event = Event.objects.select_for_update().filter(public_id=event_public_id).first()
+        if event is None:
+            return None
+        participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person.pk, registration_method__in=(EventParticipation.RegistrationMethod.NATIVE, EventParticipation.RegistrationMethod.STAFF)).first()
+        if participation is None:
+            return None
+        profile = CommunityProfile.objects.filter(person_id=person.pk).only("attendance_visible").first()
+        global_visible = profile.attendance_visible if profile else False
+        if participation.attendance_visible != attendance_visible:
+            participation.attendance_visible = attendance_visible
+            participation.save(update_fields=["attendance_visible", "updated_at"])
+            _audit_self_service(action=AuditEvent.Action.PERSON_UPDATED, entity_type="EventParticipation", entity_id=participation.id, changed_fields=["attendance_visible"], request=request)
+        return _attendance_visibility_response(participation=participation, global_visible=global_visible)
 
 
 class CommunityPasswordChangeError(Exception):

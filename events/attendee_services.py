@@ -2,6 +2,7 @@
 
 from django.core.exceptions import PermissionDenied
 from django.db.models import Exists, OuterRef, Q
+from community.models import CommunityAttendanceVisibilityRestriction
 
 from events.models import Event, EventAttendeeDiscoveryConfig, EventParticipation
 
@@ -14,6 +15,23 @@ CONFIRMED_STATUSES = (
     EventParticipation.Status.REGISTERED,
     EventParticipation.Status.ATTENDED,
 )
+
+
+def effective_attendance_visibility(*, participation, global_visible):
+    """Calculate member preference visibility without exposing restrictions."""
+    if participation is None:
+        return bool(global_visible)
+    if CommunityAttendanceVisibilityRestriction.objects.filter(
+        person_id=participation.person_id,
+        event_id=participation.event_id,
+        removed_at__isnull=True,
+    ).exists() or CommunityAttendanceVisibilityRestriction.objects.filter(
+        person_id=participation.person_id,
+        event__isnull=True,
+        removed_at__isnull=True,
+    ).exists():
+        return False
+    return participation.attendance_visible if participation.attendance_visible is not None else bool(global_visible)
 
 
 def attendee_discovery_context(*, event_id):

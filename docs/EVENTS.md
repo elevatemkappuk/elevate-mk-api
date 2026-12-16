@@ -1658,3 +1658,5 @@ privacy, authorization and transaction boundaries are documented in
 foundation plus the Phase 3H.5 read-only preview and attendee-list API are
 implemented; runtime acceptance remains pending. Phase 3F personal
 participation and ticket contracts remain authoritative.
+Phase 3H.6 member global and per-Event attendance visibility preference APIs
+are implemented; Community preference UI remains pending.
