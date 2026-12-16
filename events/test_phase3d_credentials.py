@@ -129,6 +129,11 @@ class Phase3DCredentialTests(TestCase):
             retrieve_ticket_credential(ticket_public_id=ticket.public_id, actor=self.user)
 
 
+@override_settings(
+    EVENTS_TICKET_ACTIVE_KEY_VERSION="phase3f4a-test",
+    EVENTS_TICKET_ACTIVE_KEY=encoded_key(3),
+    EVENTS_TICKET_PREVIOUS_KEYS="{}",
+)
 class Phase3F4APolicySpecificTicketEligibilityTests(TestCase):
     def setUp(self):
         now = timezone.now()
