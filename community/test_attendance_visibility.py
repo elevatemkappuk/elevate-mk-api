@@ -1,11 +1,19 @@
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.utils import timezone
+from types import SimpleNamespace
 
 from community.models import CommunityAttendanceVisibilityRestriction
+from community.services import _restriction_actor_payload
 
 
 class Phase3HAttendanceRestrictionValidationTests(TestCase):
+    def test_restriction_actor_payload_falls_back_to_email_when_name_is_unavailable(self):
+        payload = _restriction_actor_payload(
+            SimpleNamespace(pk=7, email="administrator@example.com", first_name=None, last_name=None)
+        )
+        self.assertEqual(payload["name"], "administrator@example.com")
+
     def test_empty_and_whitespace_reasons_are_rejected(self):
         for reason in ("", "   "):
             with self.subTest(reason=repr(reason)):

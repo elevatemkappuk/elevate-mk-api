@@ -137,10 +137,11 @@ class AttendanceRestrictionConflict(Exception):
 def _restriction_actor_payload(actor):
     if actor is None:
         return None
+    name = " ".join(part for part in (actor.first_name, actor.last_name) if part).strip()
     return {
         "id": actor.pk,
         "email": actor.email,
-        "name": f"{actor.first_name} {actor.last_name}".strip(),
+        "name": name or actor.email or "Unknown administrator",
     }
 
 
