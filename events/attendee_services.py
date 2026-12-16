@@ -1,0 +1,120 @@
+"""Shared, privacy-safe policy for Community attendee discovery."""
+
+from django.core.exceptions import PermissionDenied
+from django.db.models import Exists, OuterRef, Q
+
+from events.models import Event, EventAttendeeDiscoveryConfig, EventParticipation
+
+
+DISCOVERABLE_METHODS = (
+    EventParticipation.RegistrationMethod.NATIVE,
+    EventParticipation.RegistrationMethod.STAFF,
+)
+CONFIRMED_STATUSES = (
+    EventParticipation.Status.REGISTERED,
+    EventParticipation.Status.ATTENDED,
+)
+
+
+def _discoverable_event(event_id):
+    """Return whether an Event is eligible for discovery without creating state."""
+    event = Event.objects.filter(pk=event_id).only(
+        "status", "publication_status", "is_archived"
+    ).first()
+    if event is None or event.is_archived:
+        return False
+    if event.status == Event.Status.CANCELLED:
+        return False
+    if event.publication_status != Event.PublicationStatus.PUBLISHED:
+        return False
+    enabled = EventAttendeeDiscoveryConfig.objects.filter(
+        event_id=event_id
+    ).values_list("is_enabled", flat=True).first()
+    # The approved default is enabled. Missing config is tolerated for legacy
+    # test/import rows but is never created during a read.
+    return enabled is not False
+
+
+def confirmed_attendee_queryset(*, event_id):
+    """Return confirmed native/Staff participation eligible for counting."""
+    if not _discoverable_event(event_id):
+        return EventParticipation.objects.none()
+    return (
+        EventParticipation.objects.filter(
+            event_id=event_id,
+            registration_method__in=DISCOVERABLE_METHODS,
+            registration_lifecycle=EventParticipation.RegistrationLifecycle.CONFIRMED,
+            status__in=CONFIRMED_STATUSES,
+            person__archived_at__isnull=True,
+        )
+        .filter(Q(person__user__isnull=True) | Q(person__user__is_active=True))
+        .select_related(
+            "person",
+            "person__community_profile",
+            "person__professional_profile",
+            "person__professional_profile__industry",
+            "person__user",
+        )
+        .order_by("person__first_name", "person__last_name", "person_id", "id")
+    )
+
+
+def confirmed_attendee_count(*, event_id):
+    """Count confirmed eligible participation, independent of consent."""
+    return confirmed_attendee_queryset(event_id=event_id).count()
+
+
+def visible_attendee_queryset(*, event_id, user):
+    """Return only attendee identities visible to an eligible Community user."""
+    from community.services import is_community_eligible_user
+    from community.models import CommunityAttendanceVisibilityRestriction
+
+    if not is_community_eligible_user(user):
+        raise PermissionDenied("Community authentication is required.")
+
+    active_global_restriction = CommunityAttendanceVisibilityRestriction.objects.filter(
+        person_id=OuterRef("person_id"),
+        event__isnull=True,
+        removed_at__isnull=True,
+    )
+    active_event_restriction = CommunityAttendanceVisibilityRestriction.objects.filter(
+        person_id=OuterRef("person_id"),
+        event_id=event_id,
+        removed_at__isnull=True,
+    )
+    return (
+        confirmed_attendee_queryset(event_id=event_id)
+        .filter(
+            Q(attendance_visible=True)
+            | Q(
+                attendance_visible__isnull=True,
+                person__community_profile__attendance_visible=True,
+            ),
+            person__community_profile__directory_visible=True,
+        )
+        .annotate(
+            has_active_global_restriction=Exists(active_global_restriction),
+            has_active_event_restriction=Exists(active_event_restriction),
+        )
+        .filter(
+            has_active_global_restriction=False,
+            has_active_event_restriction=False,
+        )
+    )
+
+
+def attendee_projection(participation):
+    """Build the intentionally limited attendee card projection."""
+    person = participation.person
+    profile = getattr(person, "community_profile", None)
+    professional = getattr(person, "professional_profile", None)
+    return {
+        "directory_id": profile.directory_id if profile else None,
+        "first_name": person.first_name,
+        "last_name": person.last_name,
+        "photo_url": profile.photo.url if profile and profile.photo else None,
+        "professional": {
+            "job_title": professional.job_title if professional else "",
+            "company": professional.company if professional else "",
+        },
+    }

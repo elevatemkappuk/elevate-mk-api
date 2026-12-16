@@ -153,24 +153,47 @@ verification.
 Native registration being disabled must not remove discovery for otherwise
 eligible existing records.
 
-## 6. Proposed schema and migrations
+## 6. Approved schema and Phase 3H.4 implementation
 
-The following is proposed and requires implementation approval:
+The following additive schema is approved and implemented for the Phase 3H.4
+foundation:
 
-- Add a global opt-in attendance visibility field to `CommunityProfile`, with
-  an explicit hidden default for existing members.
-- Add a per-Event member preference with nullable override semantics so global
-  changes do not overwrite explicit overrides.
-- Add Event-level discovery configuration, enabled by default, with revision,
-  updated-by and timestamps.
-- Add global and per-Event staff restriction records for individual
-  suppression, including reason, actor, active state and audit linkage.
-- Add indexes supporting Event, current participation, confirmed lifecycle,
-  registration method and Person filtering.
+- `CommunityProfile.attendance_visible` is a BooleanField with default `False`.
+- `EventParticipation.attendance_visible` is a nullable BooleanField with
+  default `None`; null inherits the global preference.
+- `EventAttendeeDiscoveryConfig` is a one-to-one Event configuration with
+  `is_enabled=True`, `revision=1`, nullable `updated_by`, and timestamps.
+- `CommunityAttendanceVisibilityRestriction` stores global or per-Event
+  suppression, mandatory non-blank reason, nullable actor references, and
+  removal metadata. Active state is derived only from `removed_at`.
+- Existing `directory_id` fields and values are unchanged.
+- Existing Event/participation indexes were reviewed. No redundant wide
+  composite index was added; the current Event/Status participation index and
+  restriction indexes provide the required leading predicates for this shared
+  policy layer.
 
-Migrations must be additive, preserve all existing UUIDs and participation
-history, and make no changes to ticket or capacity records. No migrations are
-created in Phase 3H.3.
+The review migrations are `events.0023_event_attendee_discovery` and
+`community.0014_attendance_visibility`. They are additive, preserve all
+existing UUIDs and participation history, do not change ticket or capacity
+records, and backfill one enabled discovery configuration per existing Event.
+The CommunityProfile BooleanField migration supplies the approved hidden
+default directly; it does not perform a redundant bulk update.
+
+Supported Event creation paths in `events.services` create discovery
+configuration in the same write transaction. The external-reference import
+path is covered as well. The shared read service never creates missing rows,
+so reads do not mutate state. Event configuration and restrictions use
+`CASCADE` for Event-owned records, preserving existing supported Event
+deletion behavior and avoiding a new deletion blocker. Event creation,
+deletion and Django Admin behavior are otherwise unchanged.
+
+`events.attendee_services` provides the shared policy/query layer. Counts
+include confirmed native and Staff participation regardless of individual
+consent; visible identities additionally require directory visibility,
+effective attendance consent, no active global/per-Event restriction, and
+non-archived/non-deactivated identity state. Pending, expired, cancelled and
+external participation is excluded. Event discovery remains enabled when a
+legacy row has no config, without read-side backfill.
 
 ## 7. Authorization, auditing and cache controls
 
@@ -242,9 +265,11 @@ No independent feature flag or Django Admin integration is planned.
 
 ## 11. Status and evidence
 
-Phase 3H.2 was a read-only architecture assessment. This Phase 3H.3 document
-records approved requirements and proposed implementation boundaries only. No
-Phase 3H application functionality is implemented or runtime-verified.
+Phase 3H.2 was a read-only architecture assessment and Phase 3H.3 recorded
+approved requirements. Phase 3H.4 now implements the additive schema and
+shared attendee policy/query foundation. Focused regression tests were added
+but not executed under the repository's deferred-test policy; migrations were
+generated for review but not applied.
 
 Phase 3F remains the authoritative implemented personal participation and
 ticketing baseline. AUTH-001 is an accepted risk; the existing Django
