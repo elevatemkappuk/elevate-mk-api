@@ -102,6 +102,7 @@ class PersonAttendanceRestrictionApiTests(TestCase):
         created = self.client.post(self.url, {"event_id": self.event.pk, "reason": "Preventive safeguarding"}, format="json")
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.data["event_id"], self.event.pk)
+        self.assertEqual(created.data["event_name"], self.event.name)
         for payload in (
             {"event_id": None, "reason": "   "},
             {"event_id": None},
@@ -109,6 +110,17 @@ class PersonAttendanceRestrictionApiTests(TestCase):
         ):
             self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
         self.assertEqual(self.client.get(self.url, {"status": "invalid"}).status_code, 400)
+
+    def test_list_accepts_status_pagination_and_rejects_unsupported_query_parameters(self):
+        self.crm_session(self.admin)
+        response = self.client.get(self.url, {"status": "all", "page": 1, "page_size": 10})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+
+        unsupported = self.client.get(self.url, {"status": "active", "page_size": 10, "unexpected": "x"})
+        self.assertEqual(unsupported.status_code, 400)
+        invalid_size = self.client.get(self.url, {"status": "active", "page_size": 101})
+        self.assertEqual(invalid_size.status_code, 400)
 
     def test_manager_and_unavailable_targets_are_denied_without_disclosing_records(self):
         self.crm_session(self.viewer)

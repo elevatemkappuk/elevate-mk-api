@@ -149,6 +149,7 @@ def attendance_restriction_payload(restriction):
         "id": restriction.pk,
         "person_id": restriction.person_id,
         "event_id": restriction.event_id,
+        "event_name": restriction.event.name if restriction.event_id else None,
         "active": restriction.removed_at is None,
         "reason": restriction.reason,
         "imposed_by": _restriction_actor_payload(restriction.imposed_by),

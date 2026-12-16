@@ -183,11 +183,13 @@ class AttendanceRestrictionRemovalSerializer(serializers.Serializer):
 
 class AttendanceRestrictionQuerySerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=("active", "removed", "all"), default="active")
+    page = serializers.IntegerField(required=False, min_value=1)
+    page_size = serializers.IntegerField(required=False, min_value=1, max_value=100)
 
     def validate(self, attrs):
-        unknown_fields = set(self.initial_data) - {"status"}
+        unknown_fields = set(self.initial_data) - {"status", "page", "page_size"}
         if unknown_fields:
-            raise serializers.ValidationError({"detail": "Only status is accepted."})
+            raise serializers.ValidationError({"detail": "Only status, page and page_size are accepted."})
         return attrs
 
 
@@ -195,6 +197,7 @@ class AttendanceRestrictionSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     person_id = serializers.IntegerField()
     event_id = serializers.IntegerField(allow_null=True)
+    event_name = serializers.CharField(allow_null=True)
     active = serializers.BooleanField()
     reason = serializers.CharField()
     imposed_by = serializers.DictField(allow_null=True)

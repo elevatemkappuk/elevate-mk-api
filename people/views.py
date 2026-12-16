@@ -959,6 +959,10 @@ class AttendanceRestrictionPagination(PageNumberPagination):
     page_size_query_param = "page_size"
     max_page_size = 100
 
+    def get_page_size(self, request):
+        params = getattr(request, "_validated_attendance_restriction_query_params", {})
+        return params.get("page_size", self.page_size)
+
 
 class PersonAttendanceRestrictionView(APIView):
     authentication_classes = CRM_SESSION_AUTHENTICATION_CLASSES
@@ -973,6 +977,7 @@ class PersonAttendanceRestrictionView(APIView):
         _attendance_restriction_person(person_id)
         query_serializer = AttendanceRestrictionQuerySerializer(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
+        request._validated_attendance_restriction_query_params = query_serializer.validated_data
         paginator = AttendanceRestrictionPagination()
         page = paginator.paginate_queryset(
             get_attendance_restrictions(person_id=person_id, status=query_serializer.validated_data["status"]),
