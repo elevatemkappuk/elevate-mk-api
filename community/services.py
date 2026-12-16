@@ -198,8 +198,9 @@ def create_attendance_restriction(*, person_id, event_id, reason, actor, request
             reason=reason,
             imposed_by=actor,
         )
+        scope = event.name if event is not None else "All Events"
         record_audit_event(
-            action=AuditEvent.Action.PERSON_UPDATED,
+            action=AuditEvent.Action.ATTENDANCE_RESTRICTION_IMPOSED,
             actor_user=actor,
             entity_type="CommunityAttendanceVisibilityRestriction",
             entity_id=restriction.pk,
@@ -209,6 +210,10 @@ def create_attendance_restriction(*, person_id, event_id, reason, actor, request
                 "person_id": person.pk,
                 "event_id": event_id,
                 "reason": reason,
+            },
+            changes={
+                "scope": {"from": None, "to": scope},
+                "reason": {"from": None, "to": reason},
             },
             request_id=(request.headers.get("X-Request-ID") if request else None),
             ip_address=(request.META.get("REMOTE_ADDR") if request else None),
@@ -234,8 +239,9 @@ def remove_attendance_restriction(*, person_id, restriction_id, reason, actor, r
         restriction.removed_at = timezone.now()
         restriction.removal_reason = reason
         restriction.save(update_fields=["removed_by", "removed_at", "removal_reason", "updated_at"])
+        scope = restriction.event.name if restriction.event_id else "All Events"
         record_audit_event(
-            action=AuditEvent.Action.PERSON_UPDATED,
+            action=AuditEvent.Action.ATTENDANCE_RESTRICTION_REMOVED,
             actor_user=actor,
             entity_type="CommunityAttendanceVisibilityRestriction",
             entity_id=restriction.pk,
@@ -245,6 +251,10 @@ def remove_attendance_restriction(*, person_id, restriction_id, reason, actor, r
                 "person_id": person.pk,
                 "event_id": restriction.event_id,
                 "removal_reason": reason,
+            },
+            changes={
+                "scope": {"from": scope, "to": scope},
+                "reason": {"from": restriction.reason, "to": reason},
             },
             request_id=(request.headers.get("X-Request-ID") if request else None),
             ip_address=(request.META.get("REMOTE_ADDR") if request else None),

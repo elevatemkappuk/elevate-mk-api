@@ -114,6 +114,8 @@ class AuditEvent(models.Model):
         COMMUNITY_EMAIL_CHANGE_REQUESTED = "COMMUNITY_EMAIL_CHANGE_REQUESTED", "Community email change requested"
         COMMUNITY_EMAIL_CHANGED = "COMMUNITY_EMAIL_CHANGED", "Community email changed"
         COMMUNITY_ACCOUNT_ACTIVATED = "COMMUNITY_ACCOUNT_ACTIVATED", "Community account activated"
+        ATTENDANCE_RESTRICTION_IMPOSED = "ATTENDANCE_RESTRICTION_IMPOSED", "Attendance visibility restriction imposed"
+        ATTENDANCE_RESTRICTION_REMOVED = "ATTENDANCE_RESTRICTION_REMOVED", "Attendance visibility restriction removed"
         CONNECTION_REQUESTED = "CONNECTION_REQUESTED", "Connection requested"
         CONNECTION_ACCEPTED = "CONNECTION_ACCEPTED", "Connection accepted"
         CONNECTION_DECLINED = "CONNECTION_DECLINED", "Connection declined"

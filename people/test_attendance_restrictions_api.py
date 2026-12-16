@@ -7,6 +7,7 @@ from rest_framework.test import APIClient
 
 from accounts.authentication import CRM_SESSION_CREATED_AT, CRM_SESSION_LAST_ACTIVITY
 from audit.models import AuditEvent
+from audit.services import record_audit_event
 from community.models import CommunityAttendanceVisibilityRestriction, CommunityProfile
 from events.models import Event
 from people.models import Person
@@ -96,6 +97,24 @@ class PersonAttendanceRestrictionApiTests(TestCase):
             ).count(),
             2,
         )
+        history = self.client.get(f"/api/v1/people/{self.person.pk}/audit-history/")
+        self.assertEqual(history.status_code, 200)
+        restriction_events = [
+            item for item in history.data["results"]
+            if item["action"].startswith("ATTENDANCE_RESTRICTION_")
+        ]
+        self.assertEqual(
+            [item["action"] for item in restriction_events],
+            ["ATTENDANCE_RESTRICTION_REMOVED", "ATTENDANCE_RESTRICTION_IMPOSED"],
+        )
+        self.assertEqual(restriction_events[0]["description"], "Attendance visibility restriction removed")
+        self.assertEqual(restriction_events[0]["changes"]["scope"]["to"], "All Events")
+        self.assertEqual(restriction_events[0]["changes"]["reason"]["to"], "Restriction no longer required")
+
+        self.crm_session(self.viewer)
+        manager_history = self.client.get(f"/api/v1/people/{self.person.pk}/audit-history/")
+        self.assertEqual(manager_history.status_code, 200)
+        self.assertFalse(any(item["action"].startswith("ATTENDANCE_RESTRICTION_") for item in manager_history.data["results"]))
 
     def test_event_specific_restriction_and_strict_request_validation(self):
         self.crm_session(self.admin)
@@ -110,6 +129,31 @@ class PersonAttendanceRestrictionApiTests(TestCase):
         ):
             self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
         self.assertEqual(self.client.get(self.url, {"status": "invalid"}).status_code, 400)
+
+    def test_legacy_restriction_audit_rows_render_descriptive_history(self):
+        record_audit_event(
+            action=AuditEvent.Action.PERSON_UPDATED,
+            entity_type="CommunityAttendanceVisibilityRestriction",
+            entity_id="legacy-restriction",
+            actor_user=self.admin,
+            metadata={
+                "person_id": self.person.pk,
+                "event_id": None,
+                "operation": "ATTENDANCE_RESTRICTION_IMPOSED",
+                "reason": "Legacy safeguarding review",
+            },
+            subject_person=self.person,
+        )
+
+        self.crm_session(self.admin)
+        response = self.client.get(f"/api/v1/people/{self.person.pk}/audit-history/")
+
+        self.assertEqual(response.status_code, 200)
+        legacy = response.data["results"][0]
+        self.assertEqual(legacy["action"], "PERSON_UPDATED")
+        self.assertEqual(legacy["description"], "Attendance visibility restriction imposed")
+        self.assertEqual(legacy["changes"]["scope"]["to"], "All Events")
+        self.assertEqual(legacy["changes"]["reason"]["to"], "Legacy safeguarding review")
 
     def test_list_accepts_status_pagination_and_rejects_unsupported_query_parameters(self):
         self.crm_session(self.admin)
