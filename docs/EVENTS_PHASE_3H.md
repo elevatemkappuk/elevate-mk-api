@@ -1,8 +1,15 @@
 # Events Phase 3H - Community Attendee Discovery
 
-Status: **Phase 3H.8 implemented; runtime acceptance remains pending.** The API remains authoritative for attendee eligibility,
+Status: **Phase 3H functional implementation checkpoint complete.** The API remains authoritative for attendee eligibility,
 privacy, authorization, counts, projections, auditing and transaction
 behavior. Phase 3F behavior remains unchanged.
+
+The Community attendee preview/list APIs, search and pagination, global and
+per-Event attendance preferences, CRM discovery configuration and CRM Admin
+restriction workflows are implemented. Manual functional acceptance for this
+checkpoint was reported successful. Automated tests have been added but were
+not executed under the repository's pre-Phase-9 testing policy; independent
+security, concurrency/rollback and browser/UAT acceptance remain deferred.
 
 ## 1. Scope
 
@@ -423,13 +430,17 @@ approved requirements. Phase 3H.4 implements the additive schema and shared
 attendee policy/query foundation. Phase 3H.5 implements the read-only
 Community preview and attendee-list API with public UUID routing, Phase 3H.6
 implements the member preference routes, and Phase 3H.7 implements the CRM
-Event-level discovery configuration endpoint. The focused
-Phase 3H.5 regression suite was executed against an isolated PostgreSQL test
-database and passed (13 tests). Phase 3H.7 implementation and focused
-validation are complete. Phase 3H.8 restriction endpoints and transactional
-services are implemented; focused tests are added but not executed. Migrations
-remain generated for review and are not applied to the development database;
-broader concurrency, security and browser acceptance remain deferred.
+Event-level discovery configuration endpoint. The focused Phase 3H.5 suite
+was previously executed against an isolated PostgreSQL test database and
+passed (13 tests). Phase 3H.8 restriction endpoints and transactional
+services are implemented. Phase 3H.9 CRM integration and the Community
+attendee preview/page, search, pagination, privacy controls and dedicated
+throttling are implemented in their respective repositories. Manual
+functional acceptance for this checkpoint was reported successful. The local
+development database has `events.0023`, `community.0014` and `community.0015`
+applied; no new Phase 3H migration is outstanding for this checkpoint.
+Automated tests remain unexecuted under the pre-Phase-9 policy, and broader
+concurrency, security and browser acceptance remain deferred.
 
 Phase 3F remains the authoritative implemented personal participation and
 ticketing baseline. AUTH-001 is an accepted risk; the existing Django
