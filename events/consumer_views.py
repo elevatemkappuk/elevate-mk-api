@@ -47,6 +47,7 @@ from events.consumer_attendee_serializers import (
 from events.attendee_services import (
     attendee_discovery_context,
     attendee_projection,
+    community_confirmed_attendee_count,
     confirmed_attendee_count,
     search_attendee_queryset,
     visible_attendee_queryset,
@@ -413,6 +414,7 @@ class CommunityEventAttendeePreviewView(CommunityEventAttendeeBaseView):
             return Response({
                 "discovery_enabled": False,
                 "confirmed_count": None,
+                "community_confirmed_count": None,
                 "attendees": [],
                 "has_more": False,
             })
@@ -422,6 +424,7 @@ class CommunityEventAttendeePreviewView(CommunityEventAttendeeBaseView):
         payload = {
             "discovery_enabled": True,
             "confirmed_count": confirmed_attendee_count(event_id=event_id),
+            "community_confirmed_count": community_confirmed_attendee_count(event_id=event_id),
             "attendees": [attendee_projection(item) for item in attendees],
             "has_more": has_more,
         }
@@ -453,6 +456,7 @@ class CommunityEventAttendeeListView(CommunityEventAttendeeBaseView):
             return Response({
                 "discovery_enabled": False,
                 "confirmed_count": None,
+                "community_confirmed_count": None,
                 "count": 0,
                 "next": None,
                 "previous": None,
@@ -467,6 +471,7 @@ class CommunityEventAttendeeListView(CommunityEventAttendeeBaseView):
         payload = {
             "discovery_enabled": True,
             "confirmed_count": confirmed_attendee_count(event_id=event_id),
+            "community_confirmed_count": community_confirmed_attendee_count(event_id=event_id),
             "count": paginator.page.paginator.count,
             "next": paginator.get_next_link(),
             "previous": paginator.get_previous_link(),

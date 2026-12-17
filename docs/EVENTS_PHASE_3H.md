@@ -171,6 +171,14 @@ The following numbering is authoritative and must not be renumbered.
    hidden; directory visibility, per-Event overrides and administrative
    restrictions continue to take precedence. This decision supersedes the
    default-hidden portion of Decision 2 without changing any other decision.
+52. **Community attendee count:** attendee preview and list responses expose
+   `community_confirmed_count`, counting confirmed native and Staff-created
+   participation belonging to currently eligible Community members. The count
+   excludes non-Community Contacts, ineligible members, external registrations
+   and non-confirmed participation, and is independent of attendance consent,
+   directory visibility and administrative restrictions. Existing
+   `confirmed_count` retains its operational/native meaning for compatibility;
+   disabled discovery returns both counts as `null` and no identities.
 
 Additional approved constraints:
 
@@ -214,24 +222,26 @@ preferences. Community projections consume the shared policy and never expose
 restriction metadata.
 ```
 
-The preview response contains `discovery_enabled`, nullable
-`confirmed_count`, at most five safe `attendees` and privacy-filtered
-`has_more`. The dedicated list supports:
+The preview response contains `discovery_enabled`, nullable `confirmed_count`,
+nullable `community_confirmed_count`, at most five safe `attendees` and
+privacy-filtered `has_more`. The dedicated list supports:
 
 ```text
 q=<name-or-professional-search>&page=1&page_size=20
 ```
 
 The list response contains `discovery_enabled`, nullable `confirmed_count`,
-privacy-filtered `count`, `next`, `previous` and `results`. Response fields
+nullable `community_confirmed_count`, privacy-filtered `count`, `next`,
+`previous` and `results`. Response fields
 are limited to `directory_id`, `profile_url`, display name, permitted photo,
 job title and company. No contact information, internal numeric identifiers,
 ticket data or credentials may be returned.
 
 For disabled discovery, preview returns `discovery_enabled=false`,
-`confirmed_count=null`, an empty `attendees` array and `has_more=false`.
-The list returns `discovery_enabled=false`, `confirmed_count=null`,
-`count=0`, null pagination links and an empty `results` array.
+`confirmed_count=null`, `community_confirmed_count=null`, an empty `attendees`
+array and `has_more=false`. The list returns `discovery_enabled=false`,
+`confirmed_count=null`, `community_confirmed_count=null`, `count=0`, null
+pagination links and an empty `results` array.
 
 These contracts are implemented by the UUID-routed preview and list views;
 malformed or unknown UUIDs and unavailable Events receive a generic 404.
@@ -244,10 +254,18 @@ routes remain later milestones.
 
 ## 5. Attendee and count rules
 
-The confirmed attendee count is independent of individual consent. It counts
-current confirmed native or STAFF participations, including anonymous
-non-members, while excluding pending reconfirmation, expired, cancelled,
+The compatibility `confirmed_count` is independent of individual consent. It
+retains the established operational/native meaning and counts current
+confirmed native or STAFF participations, including anonymous non-members,
+while excluding pending reconfirmation, expired, cancelled,
 external/Eventbrite, archived or otherwise ineligible records.
+
+The Community-facing `community_confirmed_count` is also independent of
+individual consent, directory visibility and administrative restrictions, but
+is narrower: it counts only confirmed native or STAFF participations belonging
+to currently eligible Community members. Non-Community Contacts, ineligible
+members, external registrations and non-confirmed participation are excluded.
+Search and pagination never alter either count.
 
 The visible list applies the additional intersection of:
 
@@ -306,9 +324,12 @@ so reads do not mutate state. Event configuration and restrictions use
 deletion behavior and avoiding a new deletion blocker. Event creation,
 deletion and Django Admin behavior are otherwise unchanged.
 
-`events.attendee_services` provides the shared policy/query layer. Counts
-include confirmed native and Staff participation regardless of individual
-consent; visible identities additionally require directory visibility,
+`events.attendee_services` provides the shared policy/query layer. The
+compatibility operational count includes confirmed native and Staff
+participation regardless of individual consent; `community_confirmed_count`
+additionally scopes those rows to currently eligible Community members while
+remaining independent of consent, directory visibility and administrative
+restrictions. Visible identities additionally require directory visibility,
 effective attendance consent, no active global/per-Event restriction, and
 non-archived/non-deactivated identity state. Pending, expired, cancelled and
 external participation is excluded. Event discovery remains enabled when a

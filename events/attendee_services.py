@@ -92,6 +92,27 @@ def confirmed_attendee_count(*, event_id):
     return confirmed_attendee_queryset(event_id=event_id).count()
 
 
+def community_confirmed_attendee_queryset(*, event_id):
+    """Return confirmed participation belonging to eligible Community members.
+
+    The broader confirmed attendee queryset remains the compatibility contract
+    for operational/native counts. This narrower projection reuses the shared
+    Community identity policy and deliberately ignores visibility preferences,
+    directory visibility and attendance restrictions.
+    """
+    from community.services import community_eligible_person_queryset
+
+    eligible_people = community_eligible_person_queryset(require_community_profile=True)
+    return confirmed_attendee_queryset(event_id=event_id).filter(
+        person_id__in=eligible_people.values("id"),
+    )
+
+
+def community_confirmed_attendee_count(*, event_id):
+    """Count confirmed native/Staff participation for eligible Community members."""
+    return community_confirmed_attendee_queryset(event_id=event_id).count()
+
+
 def search_attendee_queryset(queryset, query):
     """Search only a queryset already filtered by attendee privacy policy."""
     if not query:
@@ -123,7 +144,7 @@ def visible_attendee_queryset(*, event_id, user):
         removed_at__isnull=True,
     )
     return (
-        confirmed_attendee_queryset(event_id=event_id)
+        community_confirmed_attendee_queryset(event_id=event_id)
         .filter(
             Q(attendance_visible=True)
             | Q(

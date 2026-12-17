@@ -56,6 +56,17 @@ class Phase3HAttendeeApiTests(TestCase):
             directory_visible=True,
             attendance_visible=attendance_visible,
         )
+        Membership.objects.create(
+            person=person,
+            status=Membership.Status.ACTIVE,
+            joined_at=timezone.localdate(),
+            membership_source=Membership.Source.COMMUNITY_PLATFORM,
+        )
+        get_user_model().objects.create_user(
+            email=person.primary_email,
+            password="Strong-password-123!",
+            person=person,
+        )
         return person
 
     def _participate(self, person, *, method=EventParticipation.RegistrationMethod.NATIVE):
@@ -104,6 +115,7 @@ class Phase3HAttendeeApiTests(TestCase):
         self.assertEqual(response["Cache-Control"], "private, no-store")
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
         self.assertEqual(response.data["confirmed_count"], 2)
+        self.assertEqual(response.data["community_confirmed_count"], 2)
         self.assertEqual(response.data["attendees"][0]["first_name"], "Visible")
         self.assertEqual(len(response.data["attendees"]), 1)
         self.assertFalse(response.data["has_more"])
@@ -121,6 +133,7 @@ class Phase3HAttendeeApiTests(TestCase):
         self.assertEqual(len(response.data["attendees"]), 5)
         self.assertTrue(response.data["has_more"])
         self.assertEqual(response.data["confirmed_count"], 8)
+        self.assertEqual(response.data["community_confirmed_count"], 8)
 
     def test_list_search_pagination_and_confirmed_count_are_separate(self):
         for index in range(21):
@@ -131,6 +144,7 @@ class Phase3HAttendeeApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["count"], 21)
         self.assertEqual(response.data["confirmed_count"], 23)
+        self.assertEqual(response.data["community_confirmed_count"], 23)
         self.assertEqual(len(response.data["results"]), 20)
         self.assertIsNotNone(response.data["next"])
         self.assertIsNone(response.data["previous"])
@@ -153,10 +167,12 @@ class Phase3HAttendeeApiTests(TestCase):
         self.assertEqual(preview.data, {
             "discovery_enabled": False,
             "confirmed_count": None,
+            "community_confirmed_count": None,
             "attendees": [],
             "has_more": False,
         })
         self.assertEqual(listing.data["confirmed_count"], None)
+        self.assertEqual(listing.data["community_confirmed_count"], None)
         self.assertEqual(listing.data["count"], 0)
         self.assertEqual(listing.data["results"], [])
 
@@ -178,3 +194,31 @@ class Phase3HAttendeeApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(EventParticipation.objects.count(), before_participations)
         self.assertEqual(EventAttendeeDiscoveryConfig.objects.count(), before_configs)
+
+    def test_community_count_includes_only_eligible_members_and_ignores_visibility(self):
+        from community.models import CommunityAttendanceVisibilityRestriction
+
+        first = self._person("Community", "Visible", attendance_visible=False)
+        first.community_profile.directory_visible = False
+        first.community_profile.save(update_fields=["directory_visible"])
+        self._participate(first)
+
+        second = self._person("Community", "Restricted", attendance_visible=False)
+        self._participate(second, method=EventParticipation.RegistrationMethod.STAFF)
+        CommunityAttendanceVisibilityRestriction.objects.create(person=second, reason="Privacy review")
+
+        contact = Person.objects.create(
+            first_name="Staff",
+            last_name="Contact",
+            primary_email="staff-contact@example.com",
+        )
+        CommunityProfile.objects.create(person=contact, directory_visible=True, attendance_visible=True)
+        self._participate(contact, method=EventParticipation.RegistrationMethod.STAFF)
+
+        self._community_session()
+        response = self.client.get(self._url("attendees/preview/"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["confirmed_count"], 5)
+        self.assertEqual(response.data["community_confirmed_count"], 4)
+        listing = self.client.get(self._url())
+        self.assertEqual(listing.data["community_confirmed_count"], 4)

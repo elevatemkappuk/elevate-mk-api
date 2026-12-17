@@ -31,6 +31,7 @@ class CommunityAttendeeSerializer(serializers.Serializer):
 class CommunityAttendeePreviewSerializer(serializers.Serializer):
     discovery_enabled = serializers.BooleanField()
     confirmed_count = serializers.IntegerField(allow_null=True)
+    community_confirmed_count = serializers.IntegerField(allow_null=True)
     attendees = CommunityAttendeeSerializer(many=True)
     has_more = serializers.BooleanField()
 
@@ -38,6 +39,7 @@ class CommunityAttendeePreviewSerializer(serializers.Serializer):
 class CommunityAttendeeListSerializer(serializers.Serializer):
     discovery_enabled = serializers.BooleanField()
     confirmed_count = serializers.IntegerField(allow_null=True)
+    community_confirmed_count = serializers.IntegerField(allow_null=True)
     count = serializers.IntegerField()
     next = serializers.URLField(allow_null=True)
     previous = serializers.URLField(allow_null=True)

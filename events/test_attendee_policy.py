@@ -6,7 +6,13 @@ from django.utils import timezone
 
 from accounts.models import User
 from community.models import CommunityAttendanceVisibilityRestriction, CommunityProfile
-from events.attendee_services import confirmed_attendee_count, confirmed_attendee_queryset, visible_attendee_queryset
+from events.attendee_services import (
+    community_confirmed_attendee_count,
+    community_confirmed_attendee_queryset,
+    confirmed_attendee_count,
+    confirmed_attendee_queryset,
+    visible_attendee_queryset,
+)
 from events.models import Event, EventAttendeeDiscoveryConfig, EventParticipation
 from memberships.models import Membership
 from people.models import Person
@@ -68,6 +74,25 @@ class Phase3HAttendeePolicyTests(TestCase):
         self.assertNotIn(external.pk, eligible.values_list("person_id", flat=True))
         self.assertEqual(confirmed_attendee_count(event_id=self.event.pk), 2)
 
+    def test_community_count_requires_eligible_member_but_ignores_visibility_policy(self):
+        from events.attendee_services import community_confirmed_attendee_count
+
+        member = self._member("Community", "Member", "community-count@example.com")
+        member.person.community_profile.attendance_visible = False
+        member.person.community_profile.directory_visible = False
+        member.person.community_profile.save(update_fields=["attendance_visible", "directory_visible"])
+        self._participation(member.person)
+
+        restricted = self._member("Restricted", "Member", "community-restricted@example.com")
+        self._participation(restricted.person, method=EventParticipation.RegistrationMethod.STAFF)
+        CommunityAttendanceVisibilityRestriction.objects.create(person=restricted.person, reason="Safeguarding")
+
+        contact = Person.objects.create(first_name="Contact", last_name="Guest", primary_email="community-contact@example.com")
+        CommunityProfile.objects.create(person=contact)
+        self._participation(contact, method=EventParticipation.RegistrationMethod.STAFF)
+
+        self.assertEqual(community_confirmed_attendee_count(event_id=self.event.pk), 2)
+
     def test_visible_query_applies_directory_consent_and_active_restrictions(self):
         visible = self._member("Visible", "Member", "visible@example.com")
         self._participation(visible.person)
@@ -83,6 +108,39 @@ class Phase3HAttendeePolicyTests(TestCase):
             reason="Safety restriction",
         )
         self.assertFalse(visible_attendee_queryset(event_id=self.event.pk, user=self.viewer).exists())
+
+    def test_visible_identities_are_subset_of_eligible_community_count(self):
+        eligible = self._member("Eligible", "Member", "eligible@example.com")
+        self._participation(eligible.person)
+
+        former = self._member("Former", "Member", "former@example.com")
+        former.person.membership.status = Membership.Status.FORMER
+        former.person.membership.ended_at = timezone.localdate()
+        former.person.membership.save(update_fields=["status", "ended_at"])
+        self._participation(former.person)
+
+        inactive = self._member("Inactive", "Member", "inactive@example.com")
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+        self._participation(inactive.person, method=EventParticipation.RegistrationMethod.STAFF)
+
+        contact = Person.objects.create(
+            first_name="Contact",
+            last_name="Guest",
+            primary_email="contact-guest@example.com",
+        )
+        CommunityProfile.objects.create(person=contact, directory_visible=True, attendance_visible=True)
+        self._participation(contact, method=EventParticipation.RegistrationMethod.STAFF)
+
+        eligible_people = set(
+            community_confirmed_attendee_queryset(event_id=self.event.pk).values_list("person_id", flat=True)
+        )
+        visible_people = set(
+            visible_attendee_queryset(event_id=self.event.pk, user=self.viewer).values_list("person_id", flat=True)
+        )
+        self.assertEqual(community_confirmed_attendee_count(event_id=self.event.pk), 1)
+        self.assertEqual(visible_people, eligible_people)
+        self.assertLessEqual(len(visible_people), community_confirmed_attendee_count(event_id=self.event.pk))
 
     def test_event_discovery_disable_is_read_only_and_hides_count(self):
         config = self.event.attendee_discovery_config
