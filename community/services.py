@@ -222,11 +222,21 @@ def create_attendance_restriction(*, person_id, event_id, reason, actor, request
 
 
 def remove_attendance_restriction(*, person_id, restriction_id, reason, actor, request=None):
+    from events.models import Event
+
     reason = reason.strip()
     with transaction.atomic():
         person = Person.objects.select_for_update().filter(pk=person_id, community_profile__isnull=False).first()
         if person is None:
             return None
+        restriction = CommunityAttendanceVisibilityRestriction.objects.filter(
+            pk=restriction_id,
+            person_id=person.pk,
+        ).first()
+        if restriction is None:
+            return None
+        if restriction.event_id is not None:
+            Event.objects.select_for_update().filter(pk=restriction.event_id).first()
         restriction = CommunityAttendanceVisibilityRestriction.objects.select_for_update().filter(
             pk=restriction_id,
             person_id=person.pk,

@@ -166,6 +166,36 @@ class Phase3HConcurrencyAndRollbackTests(TransactionTestCase):
         self.assertIsNotNone(restriction.removed_at)
         self.assertEqual(restriction.removal_reason, "Restriction no longer required")
 
+    @patch("events.services.user_has_capability", return_value=True)
+    def test_event_restriction_removal_serializes_with_event_configuration_update(self, _capability):
+        restriction = CommunityAttendanceVisibilityRestriction.objects.create(
+            person=self.person,
+            event=self.event,
+            reason="Concurrent safeguarding restriction",
+            imposed_by=self.actor,
+        )
+        outcomes = self._run_concurrently(
+            lambda: remove_attendance_restriction(
+                person_id=self.person.pk,
+                restriction_id=restriction.pk,
+                reason="Restriction no longer required",
+                actor=self.actor,
+            ),
+            lambda: update_event_attendee_discovery_config(
+                event_id=self.event.pk,
+                actor=self.actor,
+                is_enabled=False,
+                expected_revision=1,
+            ),
+        )
+
+        self.assertFalse(any(isinstance(outcome, Exception) for outcome in outcomes), repr(outcomes))
+        restriction.refresh_from_db()
+        discovery = EventAttendeeDiscoveryConfig.objects.get(event=self.event)
+        self.assertIsNotNone(restriction.removed_at)
+        self.assertFalse(discovery.is_enabled)
+        self.assertEqual(discovery.revision, 2)
+
     def test_preference_and_restriction_updates_serialize_and_restriction_wins(self):
         outcomes = self._run_concurrently(
             lambda: update_community_attendance_visibility(
