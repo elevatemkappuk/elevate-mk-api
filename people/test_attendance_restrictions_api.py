@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -129,6 +130,43 @@ class PersonAttendanceRestrictionApiTests(TestCase):
         ):
             self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
         self.assertEqual(self.client.get(self.url, {"status": "invalid"}).status_code, 400)
+
+    @patch("community.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_audit_failure_rolls_back_restriction_creation(self, _record_audit):
+        self.crm_session(self.admin)
+        with self.assertRaises(RuntimeError):
+            self.client.post(
+                self.url,
+                {"event_id": None, "reason": "Safeguarding concern"},
+                format="json",
+            )
+
+        self.assertFalse(
+            CommunityAttendanceVisibilityRestriction.objects.filter(
+                person=self.person,
+                removed_at__isnull=True,
+            ).exists()
+        )
+
+    @patch("community.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_audit_failure_rolls_back_restriction_removal(self, _record_audit):
+        restriction = CommunityAttendanceVisibilityRestriction.objects.create(
+            person=self.person,
+            reason="Safeguarding concern",
+            imposed_by=self.admin,
+        )
+        self.crm_session(self.admin)
+
+        with self.assertRaises(RuntimeError):
+            self.client.post(
+                f"{self.url}{restriction.pk}/remove/",
+                {"reason": "Restriction no longer required"},
+                format="json",
+            )
+
+        restriction.refresh_from_db()
+        self.assertIsNone(restriction.removed_at)
+        self.assertEqual(restriction.removal_reason, "")
 
     def test_legacy_restriction_audit_rows_render_descriptive_history(self):
         record_audit_event(

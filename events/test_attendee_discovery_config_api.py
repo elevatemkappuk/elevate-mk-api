@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -91,6 +92,20 @@ class EventAttendeeDiscoveryConfigApiTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 409)
+        self.discovery.refresh_from_db()
+        self.assertTrue(self.discovery.is_enabled)
+        self.assertEqual(self.discovery.revision, 1)
+
+    @patch("events.services.record_audit_event", side_effect=RuntimeError("audit unavailable"))
+    def test_audit_failure_rolls_back_discovery_configuration(self, _record_audit):
+        self.crm_session()
+        with self.assertRaises(RuntimeError):
+            self.client.patch(
+                self.url,
+                {"is_enabled": False, "revision": 1},
+                format="json",
+            )
+
         self.discovery.refresh_from_db()
         self.assertTrue(self.discovery.is_enabled)
         self.assertEqual(self.discovery.revision, 1)
