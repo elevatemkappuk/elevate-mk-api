@@ -35,6 +35,7 @@ from audit.services import record_authorization_denial
 from community.services import is_community_eligible_user
 from community.serializers import CommunityEventAttendanceVisibilityResponseSerializer, CommunityEventAttendanceVisibilitySerializer
 from community.services import get_community_event_attendance_visibility, update_community_event_attendance_visibility
+from community.throttles import CommunityAttendanceReadThrottle, CommunityAttendanceWriteThrottle
 from events.consumer_participation import CommunityParticipationUnavailable, build_community_participation_projection
 from events.consumer_participation_serializers import CommunityParticipationProjectionSerializer
 from events.consumer_my_events import build_my_events_projection
@@ -356,8 +357,12 @@ class CommunityEventAttendeeBaseView(ConsumerEventBaseView, generics.GenericAPIV
 class CommunityEventAttendanceVisibilityView(ConsumerEventBaseView, generics.GenericAPIView):
     authentication_classes = (CommunitySessionAuthentication,)
     permission_classes = [permissions.IsAuthenticated]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "community_account_marketing"
+    throttle_classes = [CommunityAttendanceReadThrottle]
+    throttle_scope = "community_attendance_read"
+
+    def get_throttles(self):
+        throttle_class = CommunityAttendanceWriteThrottle if self.request.method not in {"GET", "HEAD", "OPTIONS"} else CommunityAttendanceReadThrottle
+        return [throttle_class()]
 
     def _eligible(self, request):
         if is_community_eligible_user(request.user):

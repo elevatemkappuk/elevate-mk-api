@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.test import TestCase
+from django.conf import settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -10,6 +11,9 @@ from community.models import CommunityProfile
 from events.models import Event, EventParticipation
 from memberships.models import Membership
 from people.models import Person
+from community.throttles import CommunityAttendanceReadThrottle, CommunityAttendanceWriteThrottle
+from community.views import CommunityAttendanceVisibilityView
+from events.consumer_views import CommunityEventAttendanceVisibilityView
 
 
 class Phase3HVisibilityPreferenceApiTests(TestCase):
@@ -51,6 +55,16 @@ class Phase3HVisibilityPreferenceApiTests(TestCase):
         session["elevate_auth_context"] = "community"
         session["elevate_auth_version"] = self.user.auth_version
         session.save()
+
+    def test_attendance_endpoints_share_dedicated_read_write_scopes(self):
+        rates = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
+        self.assertEqual(rates["community_attendance_read"], "60/minute")
+        self.assertEqual(rates["community_attendance_write"], "30/hour")
+        self.assertEqual(CommunityAttendanceVisibilityView.throttle_scope, "community_attendance_read")
+        self.assertEqual(CommunityEventAttendanceVisibilityView.throttle_scope, "community_attendance_read")
+        self.assertEqual(CommunityAttendanceReadThrottle.scope, "community_attendance_read")
+        self.assertEqual(CommunityAttendanceWriteThrottle.scope, "community_attendance_write")
+        self.assertEqual(rates["community_account_marketing"], "10/hour")
 
     def test_global_preference_is_strictly_validated_and_audited(self):
         self.community_session()

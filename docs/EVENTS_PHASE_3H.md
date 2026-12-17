@@ -180,6 +180,19 @@ The following numbering is authoritative and must not be renumbered.
    `confirmed_count` retains its operational/native meaning for compatibility;
    disabled discovery returns both counts as `null` and no identities.
 
+53. **Attendance preference throttling:** global and per-Event attendance
+   visibility reads share a dedicated `community_attendance_read` scope at
+   `60/minute`; writes share a dedicated `community_attendance_write` scope at
+   `30/hour`. Read and write budgets are independent, both endpoints share
+   each corresponding budget, and authenticated requests are keyed per member
+   by the installed DRF `ScopedRateThrottle` implementation. Existing
+   `community_account_marketing` throttling remains `10/hour` for its existing
+   endpoint, and attendee preview/list throttles are unchanged. HTTP 429 and
+   `Retry-After` behavior remain authoritative. Clients must show a localized
+   retry message, avoid automatic retry loops, and recover locally by waiting
+   for `Retry-After` or evicting only the matching development throttle key;
+   shared cache flushes and production limit changes are not permitted.
+
 Additional approved constraints:
 
 - Preserve `directory_id` and its existing UUID values. Do not rename it to

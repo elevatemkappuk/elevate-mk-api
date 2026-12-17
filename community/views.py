@@ -148,6 +148,7 @@ from community.replies import (
 )
 from community.moderation import ContentModerationError, _report_queryset, create_content_report, get_staff_report, member_visible_reply, moderate_report, staff_report_projection
 from community.permissions import HasCommunityModerationRole
+from community.throttles import CommunityAttendanceReadThrottle, CommunityAttendanceWriteThrottle
 from notifications.exceptions import TransactionalEmailError
 from notifications.services import send_transactional_email
 
@@ -549,8 +550,12 @@ class CommunityProfileView(CommunityAuthenticatedAPIView):
 
 class CommunityAttendanceVisibilityView(CommunityAuthenticatedAPIView):
     permission_classes = [IsAuthenticated]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "community_account_marketing"
+    throttle_classes = [CommunityAttendanceReadThrottle]
+    throttle_scope = "community_attendance_read"
+
+    def get_throttles(self):
+        throttle_class = CommunityAttendanceWriteThrottle if self.request.method not in {"GET", "HEAD", "OPTIONS"} else CommunityAttendanceReadThrottle
+        return [throttle_class()]
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)

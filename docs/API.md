@@ -650,6 +650,14 @@ merely by reading the Account page. The scope is
 not alter Person contact fields, Membership, CommunityProfile, Connect
 privacy, password state, or the `PERSON_PROFILE` sync path.
 
+Global and per-Event attendance visibility endpoints use dedicated shared
+scopes: `community_attendance_read` at `60/minute` for GET requests and
+`community_attendance_write` at `30/hour` for PATCH requests. The scopes are
+shared across both attendance endpoints but reads and writes have independent
+budgets. Authenticated requests are keyed per member by the installed DRF
+`ScopedRateThrottle`; 429 responses and `Retry-After` remain authoritative.
+The existing `community_account_marketing` scope remains unchanged.
+
 `POST /api/v1/community/account/email-change/` starts the A5.1 verified email
 change request flow. It accepts `new_email` and `current_password` and
 requires an authenticated eligible Community member, a matching
