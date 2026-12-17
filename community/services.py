@@ -73,7 +73,7 @@ def _attendance_visibility_response(*, participation, global_visible):
 
 def get_community_attendance_visibility(*, person_id):
     profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
-    return {"attendance_visible": bool(profile.attendance_visible) if profile else False}
+    return {"attendance_visible": bool(profile.attendance_visible) if profile else True}
 
 
 def update_community_attendance_visibility(*, person_id, user_id, attendance_visible, request):
@@ -84,7 +84,7 @@ def update_community_attendance_visibility(*, person_id, user_id, attendance_vis
         from community.services import is_community_eligible_user
         if not is_community_eligible_user(locked_user) or membership is None or membership.status != Membership.Status.ACTIVE:
             raise PermissionDenied("Community access is unavailable.")
-        profile, _ = CommunityProfile.objects.select_for_update().get_or_create(person=person, defaults={"attendance_visible": False})
+        profile, _ = CommunityProfile.objects.select_for_update().get_or_create(person=person, defaults={"attendance_visible": True})
         if profile.attendance_visible != attendance_visible:
             profile.attendance_visible = attendance_visible
             profile.save(update_fields=["attendance_visible", "updated_at"])
@@ -102,7 +102,7 @@ def get_community_event_attendance_visibility(*, person_id, event_public_id):
     if participation is None:
         return None
     profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
-    return _attendance_visibility_response(participation=participation, global_visible=profile.attendance_visible if profile else False)
+    return _attendance_visibility_response(participation=participation, global_visible=profile.attendance_visible if profile else True)
 
 
 def update_community_event_attendance_visibility(*, person_id, event_public_id, attendance_visible, request):
@@ -122,7 +122,7 @@ def update_community_event_attendance_visibility(*, person_id, event_public_id, 
         if participation is None:
             return None
         profile = CommunityProfile.objects.filter(person_id=person.pk).only("attendance_visible").first()
-        global_visible = profile.attendance_visible if profile else False
+        global_visible = profile.attendance_visible if profile else True
         if participation.attendance_visible != attendance_visible:
             participation.attendance_visible = attendance_visible
             participation.save(update_fields=["attendance_visible", "updated_at"])

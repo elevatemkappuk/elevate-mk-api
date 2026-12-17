@@ -54,16 +54,28 @@ class Phase3HVisibilityPreferenceApiTests(TestCase):
 
     def test_global_preference_is_strictly_validated_and_audited(self):
         self.community_session()
-        self.assertEqual(self.client.get(self.global_url).data, {"attendance_visible": False})
+        self.assertEqual(self.client.get(self.global_url).data, {"attendance_visible": True})
         self.assertEqual(self.client.patch(self.global_url, {"attendance_visible": "true"}, format="json").status_code, 400)
         self.assertEqual(self.client.patch(self.global_url, {"unsupported": True}, format="json").status_code, 400)
+        response = self.client.patch(self.global_url, {"attendance_visible": False}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"attendance_visible": False})
+        self.profile.refresh_from_db()
+        self.assertFalse(self.profile.attendance_visible)
+        self.assertTrue(AuditEvent.objects.filter(entity_type="CommunityProfile", entity_id=str(self.profile.id)).exists())
         response = self.client.patch(self.global_url, {"attendance_visible": True}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data, {"attendance_visible": True})
         self.profile.refresh_from_db()
         self.assertTrue(self.profile.attendance_visible)
-        self.assertTrue(AuditEvent.objects.filter(entity_type="CommunityProfile", entity_id=str(self.profile.id)).exists())
         self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_new_profiles_default_to_visible_without_overwriting_explicit_opt_outs(self):
+        self.assertTrue(self.profile.attendance_visible)
+        self.profile.attendance_visible = False
+        self.profile.save(update_fields=["attendance_visible", "updated_at"])
+        self.profile.refresh_from_db()
+        self.assertFalse(self.profile.attendance_visible)
 
     def test_event_preference_supports_inheritance_and_preserves_global_value(self):
         self.community_session()

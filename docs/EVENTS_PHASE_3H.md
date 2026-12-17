@@ -33,7 +33,10 @@ The following numbering is authoritative and must not be renumbered.
 
 1. **Community access:** all active Community members may view attendee lists
    without registering for the Event.
-2. **Default privacy:** attendance visibility is opt-in and hidden by default.
+2. **Default privacy (superseded by Decision 51):** attendance visibility was
+   originally approved as opt-in and hidden by default. Decision 51 changes
+   the default for new Community profiles to visible while preserving explicit
+   member opt-outs and all other privacy intersections.
 3. **Preference model:** support a global attendance-visibility preference with
    per-Event overrides.
 4. **Visible profile fields:** display name, profile photo, job title, company
@@ -163,6 +166,11 @@ The following numbering is authoritative and must not be renumbered.
    deterministic ordering, and creation/removal return complete restriction
    records including scope, reasons, administrators, timestamps and active
    state.
+51. **Attendance visibility default:** new Community profiles have
+   `attendance_visible=True` by default. Existing explicit opt-outs remain
+   hidden; directory visibility, per-Event overrides and administrative
+   restrictions continue to take precedence. This decision supersedes the
+   default-hidden portion of Decision 2 without changing any other decision.
 
 Additional approved constraints:
 
@@ -263,7 +271,12 @@ eligible existing records.
 The following additive schema is approved and implemented for the Phase 3H.4
 foundation:
 
-- `CommunityProfile.attendance_visible` is a BooleanField with default `False`.
+- `CommunityProfile.attendance_visible` is a BooleanField with default `True`
+  for new profiles following Decision 51. The additive migration does not
+  bulk-update existing `False` rows: the available audit history records only
+  that the field changed and does not reliably distinguish an explicit opt-out
+  from the original system default. Preserving those ambiguous values is the
+  safe outcome until provenance is available.
 - `EventParticipation.attendance_visible` is a nullable BooleanField with
   default `None`; null inherits the global preference.
 - `EventAttendeeDiscoveryConfig` is a one-to-one Event configuration with
@@ -277,8 +290,9 @@ foundation:
   restriction indexes provide the required leading predicates for this shared
   policy layer.
 
-The review migrations are `events.0023_event_attendee_discovery` and
-`community.0014_attendance_visibility`. They are additive, preserve all
+The review migrations are `events.0023_event_attendee_discovery`,
+`community.0014_attendance_visibility` and `community.0015_attendance_visible_default`.
+They are additive, preserve all
 existing UUIDs and participation history, do not change ticket or capacity
 records, and backfill one enabled discovery configuration per existing Event.
 The CommunityProfile BooleanField migration supplies the approved hidden

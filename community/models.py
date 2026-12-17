@@ -49,7 +49,7 @@ class CommunityProfile(models.Model):
         editable=False,
     )
     directory_visible = models.BooleanField(default=True)
-    attendance_visible = models.BooleanField(default=False)
+    attendance_visible = models.BooleanField(default=True)
     email_visible = models.BooleanField(default=False)
     mobile_visible = models.BooleanField(default=False)
     bio = models.TextField(
