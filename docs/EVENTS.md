@@ -1649,3 +1649,18 @@ operations may bypass governed lifecycle, notification and audit workflows.
 This consequence is recorded for release acceptance, while all non-superuser
 authorization and database-integrity controls remain required. Deployment,
 feature activation and final acceptance require explicit approval.
+
+# Phase 3H attendee discovery
+
+The approved Community attendee-discovery requirements, API contracts,
+privacy, authorization and transaction boundaries are documented in
+[EVENTS_PHASE_3H.md](EVENTS_PHASE_3H.md). Phase 3H.4 schema and policy
+foundation plus the Phase 3H.5 read-only preview and attendee-list API are
+implemented; runtime acceptance remains pending. Phase 3F personal
+participation and ticket contracts remain authoritative.
+Phase 3H.6 member global and per-Event attendance visibility preference APIs
+are implemented; Phase 3H.7 CRM Event-level attendee discovery configuration
+is implemented; Phase 3H.8 CRM Admin person-centric attendance restriction
+workflows are implemented. Focused Phase 3H.8 tests remain unexecuted under
+the pre-Phase-9 testing policy; Community and CRM frontend workflows remain
+pending.

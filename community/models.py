@@ -49,6 +49,7 @@ class CommunityProfile(models.Model):
         editable=False,
     )
     directory_visible = models.BooleanField(default=True)
+    attendance_visible = models.BooleanField(default=True)
     email_visible = models.BooleanField(default=False)
     mobile_visible = models.BooleanField(default=False)
     bio = models.TextField(
@@ -73,6 +74,90 @@ class CommunityProfile(models.Model):
 
     def __str__(self):
         return f"Community profile for {self.person}"
+
+
+class CommunityAttendanceVisibilityRestriction(models.Model):
+    """CRM-admin visibility suppression for one Person globally or per Event."""
+
+    person = models.ForeignKey(
+        Person,
+        on_delete=models.PROTECT,
+        related_name="attendance_visibility_restrictions",
+    )
+    event = models.ForeignKey(
+        "events.Event",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="attendance_visibility_restrictions",
+    )
+    reason = models.TextField(max_length=1000, validators=[validate_non_empty_text])
+    imposed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attendance_restrictions_imposed",
+    )
+    imposed_at = models.DateTimeField(default=timezone.now)
+    removed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attendance_restrictions_removed",
+    )
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removal_reason = models.TextField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(reason=""),
+                name="attn_restrict_reason_required",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(removed_at__isnull=True, removed_by__isnull=True, removal_reason="")
+                    | models.Q(removed_at__isnull=False)
+                ),
+                name="attn_restrict_removal_consistent",
+            ),
+            models.UniqueConstraint(
+                fields=["person", "event"],
+                condition=models.Q(removed_at__isnull=True, event__isnull=False),
+                name="attn_restrict_event_active_unique",
+            ),
+            models.UniqueConstraint(
+                fields=["person"],
+                condition=models.Q(removed_at__isnull=True, event__isnull=True),
+                name="attn_restrict_global_active_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["person", "removed_at"], name="attn_restrict_person_idx"),
+            models.Index(fields=["event", "removed_at"], name="attn_restrict_event_idx"),
+        ]
+
+    @property
+    def is_active(self):
+        return self.removed_at is None
+
+    def clean(self):
+        super().clean()
+        if not self.reason or not self.reason.strip():
+            raise ValidationError({"reason": "A non-empty restriction reason is required."})
+        if self.removed_at is None:
+            if self.removed_by_id is not None or self.removal_reason:
+                raise ValidationError({"removed_at": "Removal metadata requires a removal timestamp."})
+        elif not self.removal_reason or not self.removal_reason.strip():
+            raise ValidationError({"removal_reason": "A non-empty removal reason is required."})
+
+    def __str__(self):
+        scope = f"Event {self.event_id}" if self.event_id else "global"
+        return f"Attendance visibility restriction for Person {self.person_id} ({scope})"
 
 
 class CommunityConnection(models.Model):

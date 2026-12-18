@@ -8,6 +8,9 @@ from events.consumer_views import (
     CommunityEventTicketQrView,
     CommunityEventTicketDownloadView,
     CommunityEventTicketResendView,
+    CommunityEventAttendeePreviewView,
+    CommunityEventAttendeeListView,
+    CommunityEventAttendanceVisibilityView,
     ConsumerEventDetailView,
     ConsumerEventListView,
     ConsumerSeriesDetailView,
@@ -23,6 +26,9 @@ from events.consumer_utilities import ConsumerEventCalendarView
 
 urlpatterns = [
     path("my-events/", CommunityMyEventsView.as_view(), name="community-my-events"),
+    path("events/<uuid:event_public_id>/attendees/preview/", CommunityEventAttendeePreviewView.as_view(), name="community-event-attendees-preview"),
+    path("events/<uuid:event_public_id>/attendees/", CommunityEventAttendeeListView.as_view(), name="community-event-attendees"),
+    path("events/<uuid:event_public_id>/attendance-visibility/", CommunityEventAttendanceVisibilityView.as_view(), name="community-event-attendance-visibility"),
     path("events/<uuid:event_public_id>/ticket/qr/", CommunityEventTicketQrView.as_view(), name="community-event-ticket-qr"),
     path("events/<uuid:event_public_id>/ticket/download/", CommunityEventTicketDownloadView.as_view(), name="community-event-ticket-download"),
     path("events/<uuid:event_public_id>/ticket/resend/", CommunityEventTicketResendView.as_view(), name="community-event-ticket-resend"),

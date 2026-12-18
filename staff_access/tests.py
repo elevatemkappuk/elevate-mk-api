@@ -121,6 +121,7 @@ class CapabilityFoundationTests(TestCase):
             ),
             {
                 CapabilityDefinition.PERSON_CONTACT_READ,
+                CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
                 CapabilityDefinition.EVENTS_READ,
                 CapabilityDefinition.EVENTS_CREATE,
                 CapabilityDefinition.EVENTS_EDIT,
@@ -141,7 +142,11 @@ class CapabilityFoundationTests(TestCase):
         )
         self.assertEqual(
             set(RoleCapabilityDefault.objects.filter(role__code=StaffRole.CRM_VIEWER).values_list("capability__code", flat=True)),
-            {CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_PARTICIPATION_READ},
+            {
+                CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
+                CapabilityDefinition.EVENTS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+            },
         )
         self.assertFalse(
             RoleCapabilityDefault.objects.filter(
@@ -153,11 +158,19 @@ class CapabilityFoundationTests(TestCase):
         )
 
     def test_role_defaults_are_evaluated_by_backend(self):
-        self.assertEqual(get_effective_capability_codes_for_user(self.viewer), {CapabilityDefinition.EVENTS_READ, CapabilityDefinition.EVENTS_PARTICIPATION_READ})
+        self.assertEqual(
+            get_effective_capability_codes_for_user(self.viewer),
+            {
+                CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
+                CapabilityDefinition.EVENTS_READ,
+                CapabilityDefinition.EVENTS_PARTICIPATION_READ,
+            },
+        )
         self.assertEqual(
             get_effective_capability_codes_for_user(self.manager),
             {
                 CapabilityDefinition.PERSON_CONTACT_READ,
+                CapabilityDefinition.PERSON_DEMOGRAPHIC_READ,
                 CapabilityDefinition.EVENTS_READ,
                 CapabilityDefinition.EVENTS_CREATE,
                 CapabilityDefinition.EVENTS_EDIT,

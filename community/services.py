@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, password_validation
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch
 from django.utils import timezone
@@ -25,7 +25,13 @@ from brevo_marketing.jobs import PERSON_EMAIL_MIGRATION_SYNC, PERSON_PROFILE_SYN
 from brevo_marketing.routing import BREVO_PROVIDER
 from external_references.services import enqueue_coalesced_person_sync_job, enqueue_person_sync_job
 
-from community.models import CommunityAccountInvitation, CommunityEmailChangeRequest, CommunityProfile, JoinSubmissionReceipt
+from community.models import (
+    CommunityAccountInvitation,
+    CommunityAttendanceVisibilityRestriction,
+    CommunityEmailChangeRequest,
+    CommunityProfile,
+    JoinSubmissionReceipt,
+)
 from accounts.email_change import (
     email_change_token_matches,
     invalidate_other_email_change_requests,
@@ -53,6 +59,217 @@ COMMUNITY_INVITATION_SENT = "SENT"
 COMMUNITY_INVITATION_NOT_SENT = "NOT_SENT"
 COMMUNITY_INVITATION_DELIVERY_UNCERTAIN = "DELIVERY_UNCERTAIN"
 COMMUNITY_INVITATION_FAILED = "FAILED"
+
+
+def _attendance_visibility_response(*, participation, global_visible):
+    from events.attendee_services import effective_attendance_visibility
+
+    return {
+        "attendance_visible": participation.attendance_visible if participation is not None else None,
+        "global_attendance_visible": bool(global_visible),
+        "effective_attendance_visible": effective_attendance_visibility(participation=participation, global_visible=global_visible),
+    }
+
+
+def get_community_attendance_visibility(*, person_id):
+    profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
+    return {"attendance_visible": bool(profile.attendance_visible) if profile else True}
+
+
+def update_community_attendance_visibility(*, person_id, user_id, attendance_visible, request):
+    with transaction.atomic():
+        locked_user = get_user_model().objects.select_for_update().get(pk=user_id)
+        person = Person.objects.select_for_update().get(pk=person_id)
+        membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+        from community.services import is_community_eligible_user
+        if not is_community_eligible_user(locked_user) or membership is None or membership.status != Membership.Status.ACTIVE:
+            raise PermissionDenied("Community access is unavailable.")
+        profile, _ = CommunityProfile.objects.select_for_update().get_or_create(person=person, defaults={"attendance_visible": True})
+        if profile.attendance_visible != attendance_visible:
+            profile.attendance_visible = attendance_visible
+            profile.save(update_fields=["attendance_visible", "updated_at"])
+            _audit_self_service(action=AuditEvent.Action.PERSON_UPDATED, entity_type="CommunityProfile", entity_id=profile.id, changed_fields=["attendance_visible"], request=request)
+        return {"attendance_visible": bool(profile.attendance_visible)}
+
+
+def get_community_event_attendance_visibility(*, person_id, event_public_id):
+    from events.models import Event, EventParticipation
+
+    event = Event.objects.filter(public_id=event_public_id).first()
+    if event is None:
+        return None
+    participation = EventParticipation.objects.filter(event_id=event.pk, person_id=person_id, registration_method__in=(EventParticipation.RegistrationMethod.NATIVE, EventParticipation.RegistrationMethod.STAFF)).first()
+    if participation is None:
+        return None
+    profile = CommunityProfile.objects.filter(person_id=person_id).only("attendance_visible").first()
+    return _attendance_visibility_response(participation=participation, global_visible=profile.attendance_visible if profile else True)
+
+
+def update_community_event_attendance_visibility(*, person_id, event_public_id, attendance_visible, request):
+    from events.models import Event, EventParticipation
+
+    with transaction.atomic():
+        locked_user = get_user_model().objects.select_for_update().get(person_id=person_id)
+        person = Person.objects.select_for_update().get(pk=person_id)
+        membership = Membership.objects.select_for_update().filter(person_id=person.pk).first()
+        from community.services import is_community_eligible_user
+        if not is_community_eligible_user(locked_user) or membership is None or membership.status != Membership.Status.ACTIVE:
+            raise PermissionDenied("Community access is unavailable.")
+        event = Event.objects.select_for_update().filter(public_id=event_public_id).first()
+        if event is None:
+            return None
+        participation = EventParticipation.objects.select_for_update().filter(event_id=event.pk, person_id=person.pk, registration_method__in=(EventParticipation.RegistrationMethod.NATIVE, EventParticipation.RegistrationMethod.STAFF)).first()
+        if participation is None:
+            return None
+        profile = CommunityProfile.objects.filter(person_id=person.pk).only("attendance_visible").first()
+        global_visible = profile.attendance_visible if profile else True
+        if participation.attendance_visible != attendance_visible:
+            participation.attendance_visible = attendance_visible
+            participation.save(update_fields=["attendance_visible", "updated_at"])
+            _audit_self_service(action=AuditEvent.Action.PERSON_UPDATED, entity_type="EventParticipation", entity_id=participation.id, changed_fields=["attendance_visible"], request=request)
+        return _attendance_visibility_response(participation=participation, global_visible=global_visible)
+
+
+class AttendanceRestrictionConflict(Exception):
+    """The requested restriction lifecycle state already exists."""
+
+
+def _restriction_actor_payload(actor):
+    if actor is None:
+        return None
+    name = " ".join(part for part in (actor.first_name, actor.last_name) if part).strip()
+    return {
+        "id": actor.pk,
+        "email": actor.email,
+        "name": name or actor.email or "Unknown administrator",
+    }
+
+
+def attendance_restriction_payload(restriction):
+    return {
+        "id": restriction.pk,
+        "person_id": restriction.person_id,
+        "event_id": restriction.event_id,
+        "event_name": restriction.event.name if restriction.event_id else None,
+        "active": restriction.removed_at is None,
+        "reason": restriction.reason,
+        "imposed_by": _restriction_actor_payload(restriction.imposed_by),
+        "imposed_at": restriction.imposed_at,
+        "removal_reason": restriction.removal_reason,
+        "removed_by": _restriction_actor_payload(restriction.removed_by),
+        "removed_at": restriction.removed_at,
+    }
+
+
+def get_attendance_restrictions(*, person_id, status="active"):
+    queryset = CommunityAttendanceVisibilityRestriction.objects.filter(person_id=person_id).select_related(
+        "imposed_by", "removed_by", "event"
+    )
+    if status == "active":
+        queryset = queryset.filter(removed_at__isnull=True)
+    elif status == "removed":
+        queryset = queryset.filter(removed_at__isnull=False)
+    return queryset.order_by("-created_at", "-pk")
+
+
+def create_attendance_restriction(*, person_id, event_id, reason, actor, request=None):
+    from events.models import Event
+
+    reason = reason.strip()
+    with transaction.atomic():
+        person = Person.objects.select_for_update().filter(pk=person_id, community_profile__isnull=False).first()
+        if person is None:
+            return None
+        event = None
+        if event_id is not None:
+            event = Event.objects.select_for_update().filter(pk=event_id).first()
+            if event is None:
+                return None
+        active = CommunityAttendanceVisibilityRestriction.objects.select_for_update().filter(
+            person_id=person.pk,
+            event_id=event_id,
+            removed_at__isnull=True,
+        ).first()
+        if active is not None:
+            raise AttendanceRestrictionConflict("An active attendance restriction already exists.")
+        restriction = CommunityAttendanceVisibilityRestriction.objects.create(
+            person=person,
+            event=event,
+            reason=reason,
+            imposed_by=actor,
+        )
+        scope = event.name if event is not None else "All Events"
+        record_audit_event(
+            action=AuditEvent.Action.ATTENDANCE_RESTRICTION_IMPOSED,
+            actor_user=actor,
+            entity_type="CommunityAttendanceVisibilityRestriction",
+            entity_id=restriction.pk,
+            subject_person=person,
+            metadata={
+                "operation": "ATTENDANCE_RESTRICTION_IMPOSED",
+                "person_id": person.pk,
+                "event_id": event_id,
+                "reason": reason,
+            },
+            changes={
+                "scope": {"from": None, "to": scope},
+                "reason": {"from": None, "to": reason},
+            },
+            request_id=(request.headers.get("X-Request-ID") if request else None),
+            ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+        )
+        return restriction
+
+
+def remove_attendance_restriction(*, person_id, restriction_id, reason, actor, request=None):
+    from events.models import Event
+
+    reason = reason.strip()
+    with transaction.atomic():
+        person = Person.objects.select_for_update().filter(pk=person_id, community_profile__isnull=False).first()
+        if person is None:
+            return None
+        restriction = CommunityAttendanceVisibilityRestriction.objects.filter(
+            pk=restriction_id,
+            person_id=person.pk,
+        ).first()
+        if restriction is None:
+            return None
+        if restriction.event_id is not None:
+            Event.objects.select_for_update().filter(pk=restriction.event_id).first()
+        restriction = CommunityAttendanceVisibilityRestriction.objects.select_for_update().filter(
+            pk=restriction_id,
+            person_id=person.pk,
+        ).first()
+        if restriction is None:
+            return None
+        if restriction.removed_at is not None:
+            raise AttendanceRestrictionConflict("This attendance restriction has already been removed.")
+        restriction.removed_by = actor
+        restriction.removed_at = timezone.now()
+        restriction.removal_reason = reason
+        restriction.save(update_fields=["removed_by", "removed_at", "removal_reason", "updated_at"])
+        scope = restriction.event.name if restriction.event_id else "All Events"
+        record_audit_event(
+            action=AuditEvent.Action.ATTENDANCE_RESTRICTION_REMOVED,
+            actor_user=actor,
+            entity_type="CommunityAttendanceVisibilityRestriction",
+            entity_id=restriction.pk,
+            subject_person=person,
+            metadata={
+                "operation": "ATTENDANCE_RESTRICTION_REMOVED",
+                "person_id": person.pk,
+                "event_id": restriction.event_id,
+                "removal_reason": reason,
+            },
+            changes={
+                "scope": {"from": scope, "to": scope},
+                "reason": {"from": restriction.reason, "to": reason},
+            },
+            request_id=(request.headers.get("X-Request-ID") if request else None),
+            ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+        )
+        return restriction
 
 
 class CommunityPasswordChangeError(Exception):

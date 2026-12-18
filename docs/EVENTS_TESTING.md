@@ -724,7 +724,7 @@ ticket generation is tested or performed.
 
 ## Phase 3C lifecycle coverage
 
-`events/test_phase3c_services.py` adds unexecuted coverage for native
+`events/test_lifecycle_services.py` adds unexecuted coverage for native
 activation fail-closed behavior, atomic credential issuance failure, duplicate
 registration and derived capacity, cancellation and permanent ticket
 invalidation, reconfirmation deadline/version handling, method locking, and
@@ -741,7 +741,7 @@ remain deferred and must not be reported as passed.
 
 ## Phase 3D secure credential and notification coverage
 
-`events/test_phase3d_credentials.py` adds unexecuted coverage for AES-GCM
+`events/test_ticket_credentials.py` adds unexecuted coverage for AES-GCM
 issuance, repeated authorized retrieval, opaque QR payloads, key rotation,
 missing-key fail-closed behavior, permanent replacement invalidation and
 single-current-ticket enforcement. Phase 3D.1 adds unexecuted PNG rendering,

@@ -19,6 +19,11 @@ PERSON_AUDIT_RESTRICTED_ACTIONS = frozenset(
         AuditEvent.Action.NOTE_RESTORED,
     }
 )
+PERSON_AUDIT_ADMIN_ONLY_ENTITY_TYPES = frozenset({"CommunityAttendanceVisibilityRestriction"})
+PERSON_AUDIT_ADMIN_ONLY_ACTIONS = frozenset({
+    AuditEvent.Action.ATTENDANCE_RESTRICTION_IMPOSED,
+    AuditEvent.Action.ATTENDANCE_RESTRICTION_REMOVED,
+})
 PERSON_AUDIT_SENSITIVE_DOMAIN_ROLE_CODES = frozenset(
     {
         StaffRole.CRM_ADMIN,
@@ -48,6 +53,8 @@ PERSON_AUDIT_DESCRIPTION_OVERRIDES = {
     AuditEvent.Action.NOTE_RESTORED: "Internal note restored",
     AuditEvent.Action.MARKETING_PREFERENCE_OPTED_IN: "Marketing preference opted in",
     AuditEvent.Action.MARKETING_PREFERENCE_OPTED_OUT: "Marketing preference opted out",
+    AuditEvent.Action.ATTENDANCE_RESTRICTION_IMPOSED: "Attendance visibility restriction imposed",
+    AuditEvent.Action.ATTENDANCE_RESTRICTION_REMOVED: "Attendance visibility restriction removed",
 }
 PERSON_AUDIT_ALLOWED_CHANGE_FIELDS_BY_ENTITY_TYPE = {
     "Membership": frozenset({"status", "joined_at", "ended_at", "membership_source"}),
@@ -58,6 +65,7 @@ PERSON_AUDIT_ALLOWED_CHANGE_FIELDS_BY_ENTITY_TYPE = {
     "InternalNote": frozenset({"created", "archived"}),
     "Person": frozenset({"created", "archived", "first_name", "last_name", "primary_email", "mobile", "location", "age_range", "gender"}),
     "MarketingPreference": frozenset({"state", "source"}),
+    "CommunityAttendanceVisibilityRestriction": frozenset({"scope", "reason"}),
 }
 
 
@@ -72,9 +80,14 @@ def build_person_audit_scope_q(person_id):
 
 
 def filter_person_audit_visibility_for_user(queryset, user):
-    if user_can_view_restricted_person_audit_domains(user):
-        return queryset
-    return queryset.exclude(build_restricted_person_audit_q())
+    if not user_can_view_restricted_person_audit_domains(user):
+        queryset = queryset.exclude(build_restricted_person_audit_q())
+    if not user_has_any_active_staff_role(user, (StaffRole.CRM_ADMIN,)):
+        queryset = queryset.exclude(
+            Q(entity_type__in=PERSON_AUDIT_ADMIN_ONLY_ENTITY_TYPES)
+            | Q(action__in=PERSON_AUDIT_ADMIN_ONLY_ACTIONS)
+        )
+    return queryset
 
 
 def user_can_view_restricted_person_audit_domains(user):
@@ -88,7 +101,17 @@ def build_restricted_person_audit_q():
     )
 
 
-def get_person_audit_description(action):
+def get_person_audit_description(action, *, entity_type=None, metadata=None):
+    # Older attendance-restriction rows used PERSON_UPDATED while their
+    # metadata retained the governed operation. Keep those immutable records
+    # readable with the same descriptive labels as newer rows.
+    if entity_type == "CommunityAttendanceVisibilityRestriction":
+        operation = (metadata or {}).get("operation")
+        if operation == "ATTENDANCE_RESTRICTION_IMPOSED":
+            return PERSON_AUDIT_DESCRIPTION_OVERRIDES[AuditEvent.Action.ATTENDANCE_RESTRICTION_IMPOSED]
+        if operation == "ATTENDANCE_RESTRICTION_REMOVED":
+            return PERSON_AUDIT_DESCRIPTION_OVERRIDES[AuditEvent.Action.ATTENDANCE_RESTRICTION_REMOVED]
+
     if action in PERSON_AUDIT_DESCRIPTION_OVERRIDES:
         return PERSON_AUDIT_DESCRIPTION_OVERRIDES[action]
 
@@ -99,13 +122,12 @@ def get_person_audit_description(action):
 
 
 def project_person_audit_changes(event):
-    if not isinstance(event.changes, dict):
-        return {}
+    changes = event.changes if isinstance(event.changes, dict) else {}
 
     allowed_fields = PERSON_AUDIT_ALLOWED_CHANGE_FIELDS_BY_ENTITY_TYPE.get(event.entity_type, frozenset())
     projected_changes = {}
 
-    for key, value in event.changes.items():
+    for key, value in changes.items():
         if key not in allowed_fields:
             continue
 
@@ -113,6 +135,18 @@ def project_person_audit_changes(event):
         if projected_value is not None:
             projected_changes[key] = projected_value
 
+    if projected_changes or event.entity_type != "CommunityAttendanceVisibilityRestriction":
+        return projected_changes
+
+    # Legacy restriction rows did not populate ``changes`` but did retain a
+    # safe operation/reason/scope representation in metadata. Project only the
+    # approved audit fields; do not expose raw metadata or rewrite history.
+    metadata = event.metadata if isinstance(event.metadata, dict) else {}
+    scope = "All Events" if metadata.get("event_id") is None else "Event-specific restriction"
+    projected_changes["scope"] = {"from": None, "to": scope}
+    reason = metadata.get("removal_reason") or metadata.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        projected_changes["reason"] = {"from": None, "to": reason}
     return projected_changes
 
 
@@ -156,6 +190,7 @@ def get_privacy_audit_queryset_for_user(user, *, person):
         "actor_user__email",
         "occurred_at",
         "changes",
+        "metadata",
     ).filter(build_person_audit_scope_q(person.pk)).order_by("-occurred_at", "-id")
 
 

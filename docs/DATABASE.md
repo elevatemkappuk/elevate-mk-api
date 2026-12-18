@@ -805,6 +805,7 @@ Purpose:
 | `asset_namespace_id` | `UUIDField` | not null | random UUID; unique; immutable | Stable non-PII storage namespace for Community profile-owned assets; not an authentication identifier |
 | `directory_id` | `UUIDField` | not null | random UUID; unique; immutable | Stable non-sequential member-facing Directory/QR route identifier; separate from asset storage ownership |
 | `directory_visible` | `BooleanField` | not null | `True` | Whole-profile Directory visibility; eligible profiles are discoverable by default and members may opt out |
+| `attendance_visible` | `BooleanField` | not null | `True` for new profiles | Event attendee identity visibility; explicit opt-outs remain false |
 | `email_visible` | `BooleanField` | not null | `False` | Independent opt-in for canonical Person email in future Directory projection |
 | `mobile_visible` | `BooleanField` | not null | `False` | Independent opt-in for canonical Person mobile in future Directory projection |
 | `bio` | `TextField(max_length=400)` | not null, blank allowed | empty string | Optional plain-text Community bio |
