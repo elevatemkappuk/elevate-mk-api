@@ -466,6 +466,31 @@ evidence (2026-12-18) is as follows:
   restriction-removal lock-order findings were remediated; CRM stale-search
   protection and the intentional generic-404 audit distinction were reviewed.
 
+### Linux CI attendee-concurrency regression correction (2026-12-18)
+
+The Linux CI rejoin-overlap failure had two independent test-harness causes.
+First, the workflow intentionally omits `EVENTS_NATIVE_REGISTRATION_ENABLED`,
+whose fail-closed default is false. The concurrency test called the production
+`register_native()` service without enabling the approved test scenario. The
+test now uses a local `override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)`;
+production feature-flag enforcement remains unchanged.
+
+Second, the concurrency test class set `reset_sequences = True`. On a fresh
+PostgreSQL test database this reset the `AuditEvent` sequence while concurrent
+audit writes still relied on the migration-established sequence state, producing
+an observed duplicate-primary-key failure. Removing the class-level reset keeps
+`TransactionTestCase` database flushing and disposable-database isolation
+unchanged while preserving sequence integrity.
+
+Focused evidence after both corrections: the failing test passed 5/5 repeated
+runs with the feature flag absent from the environment; the complete attendee
+concurrency module passed 10/10; and the directly affected registration,
+ticket, preference, notification and rollback tests passed 98/98. Django
+system checks, migration-drift checks, Python compilation and `git diff --check`
+also passed. This is local PostgreSQL evidence; the GitHub Actions full
+workflow remains the final CI gate and is not considered complete until it
+reports success.
+
 The local development database has `events.0023`, `community.0014` and
 `community.0015` applied; no new Phase 3H migration is outstanding.
 
