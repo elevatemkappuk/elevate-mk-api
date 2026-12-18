@@ -110,7 +110,7 @@ class GovernanceApiTests(TestCase):
         self.assertNotIn("demographics", row)
 
     def test_role_preview_and_execution_suspend_active_grants_without_mutating_preview(self):
-        demographic = CapabilityDefinition.objects.get(code=CapabilityDefinition.PERSON_DEMOGRAPHIC_READ)
+        demographic = CapabilityDefinition.objects.get(code=CapabilityDefinition.PERSON_EXPORT)
         contact = CapabilityDefinition.objects.get(code=CapabilityDefinition.PERSON_CONTACT_READ)
         grant = StaffCapabilityAssignment.objects.create(user=self.target, capability=demographic, granted_by=self.admin)
         StaffCapabilityRestriction.objects.create(user=self.target, capability=contact, restricted_by=self.admin)

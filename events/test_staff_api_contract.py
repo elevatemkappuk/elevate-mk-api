@@ -22,4 +22,4 @@ class Phase3EStaffApiContractTests(SimpleTestCase):
 
     def test_registration_person_search_uses_the_people_directory_projection(self):
         fields = set(PersonDirectoryListSerializer().get_fields())
-        self.assertTrue({"record_type", "primary_email", "privacy", "relationship", "community_account_status"}.issubset(fields))
+        self.assertTrue({"record_type", "primary_email", "privacy", "relationship", "community_account_status", "community_profile_exists"}.issubset(fields))

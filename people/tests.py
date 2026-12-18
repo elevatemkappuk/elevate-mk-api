@@ -9,7 +9,7 @@ from django.test import TestCase
 
 from accounts.models import User
 from audit.models import AuditEvent
-from community.models import CommunityAccountInvitation
+from community.models import CommunityAccountInvitation, CommunityProfile
 from interests.models import Interest, PersonInterest
 from memberships.models import Membership
 from notifications.models import TransactionalEmailJob
@@ -911,6 +911,18 @@ class PersonOverviewApiTests(TestCase):
         self.assertEqual(account["status"], "ACCESS_UNAVAILABLE")
         self.assertEqual(account["account_email"], user.email)
 
+    def test_overview_projects_community_profile_existence(self):
+        self.authenticate(self.admin_user)
+
+        without_profile = self.client.get(self.get_url(self.contact_person.id))
+        self.assertEqual(without_profile.status_code, 200)
+        self.assertFalse(without_profile.data["person"]["community_profile_exists"])
+
+        CommunityProfile.objects.create(person=self.contact_person)
+        with_profile = self.client.get(self.get_url(self.contact_person.id))
+        self.assertEqual(with_profile.status_code, 200)
+        self.assertTrue(with_profile.data["person"]["community_profile_exists"])
+
     def test_skills_are_included_in_deterministic_order_when_present(self):
         PersonSkill.objects.create(person=self.active_member_person, skill=self.software_development_skill)
         PersonSkill.objects.create(person=self.active_member_person, skill=self.accounting_skill)
@@ -1186,6 +1198,7 @@ class PersonOverviewApiTests(TestCase):
                 "created_at",
                 "updated_at",
                 "privacy",
+                "community_profile_exists",
             },
         )
 
@@ -1891,7 +1904,7 @@ class PersonPrivacyApiTests(TestCase):
         StaffRoleAssignment.objects.assign_role(user=user, role=StaffRole.objects.get(code=role), assigned_by=test_actor())
         return user
 
-    def test_viewer_receives_masked_contact_restricted_demographics_and_safe_account_email(self):
+    def test_viewer_receives_masked_contact_fields_and_safe_account_email(self):
         self.client.force_authenticate(self.viewer)
         response = self.client.get(f"/api/v1/people/{self.person.pk}/overview/")
 
@@ -1899,12 +1912,12 @@ class PersonPrivacyApiTests(TestCase):
         person = response.data["person"]
         self.assertEqual(person["primary_email"], "a***@e***.com")
         self.assertEqual(person["mobile"], "******23")
-        self.assertEqual(person["age_range"], "Restricted")
-        self.assertEqual(person["gender"], "Restricted")
-        self.assertEqual(person["privacy"], {"contact_restricted": True, "demographic_restricted": True})
+        self.assertEqual(person["age_range"], Person.AgeRange.AGE_25_29)
+        self.assertEqual(person["gender"], Person.Gender.FEMALE)
+        self.assertEqual(person["privacy"], {"contact_restricted": True, "demographic_restricted": False})
         self.assertEqual(response.data["community_account"]["account_email"], "a***@e***.com")
 
-    def test_manager_can_read_contact_but_not_demographics_and_cannot_search_by_contact(self):
+    def test_manager_can_read_people_fields_allowed_by_role_and_cannot_write_without_management_capability(self):
         self.client.force_authenticate(self.manager)
         response = self.client.get("/api/v1/people/", {"q": "amina@example.com"})
         self.assertEqual(response.data["count"], 1)
@@ -1912,10 +1925,10 @@ class PersonPrivacyApiTests(TestCase):
         response = self.client.get(f"/api/v1/people/{self.person.pk}/")
         self.assertEqual(response.data["primary_email"], "amina@example.com")
         self.assertEqual(response.data["mobile"], "+447700900123")
-        self.assertEqual(response.data["age_range"], "Restricted")
-        self.assertEqual(response.data["gender"], "Restricted")
+        self.assertEqual(response.data["age_range"], Person.AgeRange.AGE_25_29)
+        self.assertEqual(response.data["gender"], Person.Gender.FEMALE)
         self.assertEqual(response.data["privacy"]["contact_restricted"], False)
-        self.assertEqual(response.data["privacy"]["demographic_restricted"], True)
+        self.assertEqual(response.data["privacy"]["demographic_restricted"], False)
 
     def test_admin_can_read_approved_contact_and_demographic_fields(self):
         self.client.force_authenticate(self.admin)
@@ -1933,15 +1946,15 @@ class PersonPrivacyApiTests(TestCase):
         self.assertEqual(response.data["primary_email"], "Restricted")
         self.assertEqual(response.data["mobile"], "Restricted")
 
-    def test_manager_cannot_write_demographics_without_capability_but_can_write_location(self):
+    def test_manager_can_write_approved_demographics_and_location(self):
         self.client.force_authenticate(self.manager)
-        denied = self.client.patch(
+        demographic = self.client.patch(
             f"/api/v1/people/{self.person.pk}/",
             {"age_range": Person.AgeRange.OVER_45},
             format="json",
         )
-        self.assertEqual(denied.status_code, 400)
-        self.assertIn("age_range", denied.data)
+        self.assertEqual(demographic.status_code, 200)
+        self.assertEqual(demographic.data["age_range"], Person.AgeRange.OVER_45)
 
         allowed = self.client.patch(
             f"/api/v1/people/{self.person.pk}/",

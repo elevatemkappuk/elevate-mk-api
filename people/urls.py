@@ -5,6 +5,8 @@ from people.views import (
     PersonExportView,
     PersonArchiveView,
     PersonAuditHistoryView,
+    PersonAttendanceRestrictionRemovalView,
+    PersonAttendanceRestrictionView,
     PersonDetailView,
     PersonMemberCreateView,
     PersonOverviewDetailView,
@@ -25,4 +27,6 @@ urlpatterns = [
     path("people/<int:person_id>/overview/", PersonOverviewDetailView.as_view(), name="people-overview-detail"),
     path("people/<int:person_id>/brevo-integration/", PersonBrevoIntegrationView.as_view(), name="people-brevo-integration"),
     path("people/<int:person_id>/audit-history/", PersonAuditHistoryView.as_view(), name="people-audit-history"),
+    path("people/<int:person_id>/attendance-restrictions/", PersonAttendanceRestrictionView.as_view(), name="people-attendance-restrictions"),
+    path("people/<int:person_id>/attendance-restrictions/<int:restriction_id>/remove/", PersonAttendanceRestrictionRemovalView.as_view(), name="people-attendance-restriction-remove"),
 ]

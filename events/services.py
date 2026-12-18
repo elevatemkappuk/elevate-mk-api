@@ -28,7 +28,7 @@ from events.pdf_validation import PDF_MIME, PDF_MAX_BYTES, validate_pdf_upload
 from audit.models import LegalHold
 from events.agenda_services import apply_coordinated_reschedule_locked, cleanup_event_agenda_locked, require_event_agenda_writable, validate_event_schedule_for_agenda
 from events.catalogue_services import _audit as catalogue_audit, _impact_token, _trusted_admin, _version_matches, require_reason
-from events.models import Event, EventAgenda, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
+from events.models import Event, EventAgenda, EventAttendeeDiscoveryConfig, EventCategory, EventDeletionEvidence, EventMedia, EventParticipation, EventPublicationSchedule, EventRegistrationConfig, EventSeries, EventSeriesExcludedOccurrence, EventSeriesRecovery, EventTag, ExternalEventReference, Venue, VenueSpace
 from events.registration_services import apply_significant_event_change_reconfirmation
 from events.storage_consistency import cleanup_new_object, save_new_object
 from events.location_contract import (
@@ -402,6 +402,63 @@ def _ensure_native_registration_config(event):
     )
 
 
+def _ensure_event_attendee_discovery_config(event):
+    """Create the default discovery config on supported Event write paths only."""
+    return EventAttendeeDiscoveryConfig.objects.get_or_create(
+        event=event,
+        defaults={"is_enabled": True, "revision": 1},
+    )[0]
+
+
+def event_attendee_discovery_config_payload(*, event, config=None):
+    """Return the CRM-safe Event attendee discovery configuration projection."""
+    config = config or EventAttendeeDiscoveryConfig.objects.filter(event_id=event.pk).first()
+    return {
+        "event_id": event.pk,
+        "is_enabled": config.is_enabled if config is not None else True,
+        "revision": config.revision if config is not None else 1,
+        "updated_at": config.updated_at if config is not None else event.updated_at,
+    }
+
+
+@transaction.atomic
+def update_event_attendee_discovery_config(*, event_id, actor, is_enabled, expected_revision, request=None):
+    """Update Event attendee discovery without affecting participation state."""
+    if not user_has_capability(actor, CapabilityDefinition.EVENTS_EDIT, request=request):
+        raise PermissionDenied("You do not have the required capability.")
+    event = Event.objects.select_for_update().get(pk=event_id)
+    config, _created = EventAttendeeDiscoveryConfig.objects.select_for_update().get_or_create(
+        event_id=event.pk,
+        defaults={"is_enabled": True, "revision": 1},
+    )
+    if expected_revision != config.revision:
+        raise ValidationError({"revision": "The attendee discovery configuration changed; refresh and retry."})
+    if config.is_enabled == is_enabled:
+        return event, config
+    previous_enabled = config.is_enabled
+    config.is_enabled = is_enabled
+    config.revision += 1
+    config.updated_by = actor
+    config.save(update_fields=["is_enabled", "revision", "updated_by", "updated_at"])
+    record_audit_event(
+        action=AuditEvent.Action.EVENT_UPDATED,
+        actor_user=actor,
+        entity_type="EventAttendeeDiscoveryConfig",
+        entity_id=config.pk,
+        metadata={
+            "operation": "ATTENDEE_DISCOVERY_CONFIG_UPDATED",
+            "event_id": event.pk,
+            "previous_is_enabled": previous_enabled,
+            "is_enabled": config.is_enabled,
+            "revision": config.revision,
+        },
+        subject_person=None,
+        request_id=(request.headers.get("X-Request-ID") if request else None),
+        ip_address=(request.META.get("REMOTE_ADDR") if request else None),
+    )
+    return event, config
+
+
 @transaction.atomic
 def create_event(*, actor, request=None, **values):
     values.pop("expected_updated_at", None)
@@ -429,6 +486,7 @@ def create_event(*, actor, request=None, **values):
     event.full_clean()
     event.save()
     _ensure_native_registration_config(event)
+    _ensure_event_attendee_discovery_config(event)
     if tags is not None:
         event.tags.set(tags)
     _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
@@ -1386,6 +1444,7 @@ def generate_series_occurrences(*, series, actor=None, limit=100):
         )
         if was_created:
             _ensure_native_registration_config(event)
+            _ensure_event_attendee_discovery_config(event)
             event.tags.set(series.tags.all())
             _audit(action=AuditEvent.Action.EVENT_CREATED, event=event, actor=actor)
             created.append(event)
@@ -1448,6 +1507,7 @@ def series_recovery_apply(*, series, actor, reason, confirm, expected_revision, 
         })
         if was_created:
             _ensure_native_registration_config(event)
+            _ensure_event_attendee_discovery_config(event)
             event.tags.set(locked.tags.all())
             created.append(event)
     recovery.status = EventSeriesRecovery.Status.RESOLVED
@@ -1951,6 +2011,7 @@ def get_or_create_event_from_reference(*, provider, external_event_id, event_def
     try:
         with transaction.atomic():
             event = Event.objects.create(**event_defaults)
+            _ensure_event_attendee_discovery_config(event)
             ExternalEventReference.objects.create(
                 provider=provider,
                 reference_type=ExternalEventReference.ReferenceType.EVENT,

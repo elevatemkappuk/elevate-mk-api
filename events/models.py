@@ -231,6 +231,7 @@ class EventParticipation(models.Model):
     ticket_quantity = models.PositiveIntegerField(null=True, blank=True)
     registration_lifecycle = models.CharField(max_length=32, choices=RegistrationLifecycle.choices, null=True, blank=True)
     registration_method = models.CharField(max_length=16, choices=RegistrationMethod.choices, null=True, blank=True)
+    attendance_visible = models.BooleanField(null=True, blank=True, default=None)
     registration_lifecycle_changed_at = models.DateTimeField(null=True, blank=True)
     registration_version = models.PositiveBigIntegerField(default=1, editable=False)
     reconfirmation_version = models.PositiveBigIntegerField(default=0, editable=False)
@@ -291,6 +292,35 @@ class EventRegistrationConfig(models.Model):
         indexes = [
             models.Index(fields=["registration_method", "is_paused"], name="event_reg_config_method_idx"),
             models.Index(fields=["registration_close_at"], name="event_reg_config_close_idx"),
+        ]
+
+
+class EventAttendeeDiscoveryConfig(models.Model):
+    """Event-scoped switch and revision for attendee discovery."""
+
+    event = models.OneToOneField(
+        Event,
+        on_delete=models.CASCADE,
+        related_name="attendee_discovery_config",
+    )
+    is_enabled = models.BooleanField(default=True)
+    revision = models.PositiveBigIntegerField(default=1, editable=False)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="event_attendee_discovery_configs_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(revision__gte=1),
+                name="event_attendee_rev_positive",
+            ),
         ]
 
 

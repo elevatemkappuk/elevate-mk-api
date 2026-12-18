@@ -33,7 +33,11 @@ class PersonAuditHistoryEventSerializer(serializers.Serializer):
 
     @extend_schema_field(serializers.CharField())
     def get_description(self, instance):
-        return get_person_audit_description(instance.action)
+        return get_person_audit_description(
+            instance.action,
+            entity_type=instance.entity_type,
+            metadata=getattr(instance, "metadata", None),
+        )
 
     @extend_schema_field(AuditActorSerializer(allow_null=True))
     def get_actor(self, instance):

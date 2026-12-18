@@ -3,7 +3,7 @@ import logging
 from django.conf import settings
 from django.contrib.auth import get_user_model, login, logout, password_validation, update_session_auth_hash
 from django.contrib.auth.tokens import default_token_generator
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Prefetch
 from rest_framework import status
@@ -51,6 +51,7 @@ from community.serializers import (
     CommunityMobileUpdateSerializer,
     CommunityProfileSerializer,
     CommunityProfileWriteSerializer,
+    CommunityAttendanceVisibilitySerializer,
     CommunityProfileOptionsSerializer,
     CommunityIndustrySerializer,
     CommunityJoinSerializer,
@@ -88,6 +89,8 @@ from community.services import (
     acknowledge_community_profile_review,
     upload_community_profile_photo,
     remove_community_profile_photo,
+    get_community_attendance_visibility,
+    update_community_attendance_visibility,
     build_community_account_summary_projection,
     change_community_password,
     CommunityPasswordChangeError,
@@ -145,6 +148,7 @@ from community.replies import (
 )
 from community.moderation import ContentModerationError, _report_queryset, create_content_report, get_staff_report, member_visible_reply, moderate_report, staff_report_projection
 from community.permissions import HasCommunityModerationRole
+from community.throttles import CommunityAttendanceReadThrottle, CommunityAttendanceWriteThrottle
 from notifications.exceptions import TransactionalEmailError
 from notifications.services import send_transactional_email
 
@@ -543,6 +547,38 @@ class CommunityProfileView(CommunityAuthenticatedAPIView):
             return Response(error.message_dict if hasattr(error, "message_dict") else {"detail": error.messages}, status=status.HTTP_400_BAD_REQUEST)
         return Response(CommunityProfileSerializer(projection).data, status=status.HTTP_200_OK)
 
+
+class CommunityAttendanceVisibilityView(CommunityAuthenticatedAPIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [CommunityAttendanceReadThrottle]
+    throttle_scope = "community_attendance_read"
+
+    def get_throttles(self):
+        throttle_class = CommunityAttendanceWriteThrottle if self.request.method not in {"GET", "HEAD", "OPTIONS"} else CommunityAttendanceReadThrottle
+        return [throttle_class()]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @extend_schema(operation_id="community_attendance_visibility", request=CommunityAttendanceVisibilitySerializer, responses={200: CommunityAttendanceVisibilitySerializer, 400: OpenApiResponse(description="Invalid attendance visibility preference."), 403: OpenApiResponse(description="Community access is unavailable.")}, tags=["Community"])
+    def get(self, request):
+        if not is_community_eligible_user(request.user):
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        return Response(get_community_attendance_visibility(person_id=request.user.person_id), status=status.HTTP_200_OK)
+
+    def patch(self, request):
+        if not is_community_eligible_user(request.user):
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        serializer = CommunityAttendanceVisibilitySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            payload = update_community_attendance_visibility(person_id=request.user.person_id, user_id=request.user.pk, attendance_visible=serializer.validated_data["attendance_visible"], request=request)
+        except DjangoPermissionDenied:
+            return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        return Response(payload, status=status.HTTP_200_OK)
 
 class CommunityPostListView(CommunityAuthenticatedAPIView):
     permission_classes = [IsAuthenticated]

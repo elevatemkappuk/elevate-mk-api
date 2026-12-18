@@ -1,5 +1,6 @@
 from interests.models import Interest
 from interests.serializers import InterestSummarySerializer
+from django.core.exceptions import ObjectDoesNotExist
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -137,9 +138,10 @@ class PersonDirectoryListSerializer(PersonListSerializer):
     job_title = serializers.SerializerMethodField()
     relationship = serializers.SerializerMethodField()
     community_account_status = serializers.SerializerMethodField()
+    community_profile_exists = serializers.SerializerMethodField()
 
     class Meta(PersonListSerializer.Meta):
-        fields = PersonListSerializer.Meta.fields + ("job_title", "relationship", "community_account_status")
+        fields = PersonListSerializer.Meta.fields + ("job_title", "relationship", "community_account_status", "community_profile_exists")
 
     @extend_schema_field(serializers.CharField(allow_null=True, max_length=255))
     def get_job_title(self, instance):
@@ -161,6 +163,12 @@ class PersonDirectoryListSerializer(PersonListSerializer):
     @extend_schema_field(serializers.ChoiceField(choices=("ACTIVE", "SETUP_PENDING", "NOT_SET_UP", "ACCESS_UNAVAILABLE")))
     def get_community_account_status(self, instance):
         return get_community_account_status(person=instance)
+
+    def get_community_profile_exists(self, instance):
+        try:
+            return instance.community_profile is not None
+        except ObjectDoesNotExist:
+            return False
 
 
 class StrictPersonWriteSerializer(serializers.Serializer):
@@ -314,8 +322,23 @@ class CommunityAccountSerializer(serializers.Serializer):
     )
 
 
+class PersonOverviewPersonSerializer(PersonListSerializer):
+    """The nested overview projection, including Community-profile eligibility."""
+
+    community_profile_exists = serializers.SerializerMethodField()
+
+    class Meta(PersonListSerializer.Meta):
+        fields = PersonListSerializer.Meta.fields + ("community_profile_exists",)
+
+    def get_community_profile_exists(self, instance):
+        try:
+            return instance.community_profile is not None
+        except ObjectDoesNotExist:
+            return False
+
+
 class PersonOverviewSerializer(serializers.Serializer):
-    person = PersonListSerializer(source="*")
+    person = PersonOverviewPersonSerializer(source="*")
     relationship = serializers.SerializerMethodField()
     membership = serializers.SerializerMethodField()
     professional_profile = serializers.SerializerMethodField()
