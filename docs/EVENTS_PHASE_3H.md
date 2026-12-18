@@ -1,15 +1,14 @@
 # Events Phase 3H - Community Attendee Discovery
 
-Status: **Phase 3H functional implementation checkpoint complete.** The API remains authoritative for attendee eligibility,
+Status: **Phase 3H development and technical hardening complete.** The API remains authoritative for attendee eligibility,
 privacy, authorization, counts, projections, auditing and transaction
 behavior. Phase 3F behavior remains unchanged.
 
 The Community attendee preview/list APIs, search and pagination, global and
 per-Event attendance preferences, CRM discovery configuration and CRM Admin
-restriction workflows are implemented. Manual functional acceptance for this
-checkpoint was reported successful. Automated tests have been added but were
-not executed under the repository's pre-Phase-9 testing policy; independent
-security, concurrency/rollback and browser/UAT acceptance remain deferred.
+restriction workflows are implemented. Manual functional acceptance and the
+final local regression/hardening evidence are recorded below. This is not
+production deployment acceptance.
 
 ## 1. Scope
 
@@ -405,8 +404,9 @@ opting the member in.
 - `directory_id` values remain unchanged.
 - No independent feature flag is introduced.
 - Django Admin and AUTH-001 remain unchanged.
-- Automated, concurrency and independent security acceptance remain Phase 9
-  gates until executed and evidenced.
+- Automated regression, PostgreSQL concurrency/rollback verification and
+  independent security review are complete for local development evidence;
+  production deployment acceptance remains a separate gate.
 
 ## 10. Incremental implementation sequence
 
@@ -439,8 +439,43 @@ throttling are implemented in their respective repositories. Manual
 functional acceptance for this checkpoint was reported successful. The local
 development database has `events.0023`, `community.0014` and `community.0015`
 applied; no new Phase 3H migration is outstanding for this checkpoint.
-Automated tests remain unexecuted under the pre-Phase-9 policy, and broader
-concurrency, security and browser acceptance remain deferred.
+All 53 approved decisions remain documented above. Final local hardening
+evidence (2026-12-18) is as follows:
+
+- API: `manage.py test --noinput --timing --durations 25 -v 1` against an
+  isolated PostgreSQL test database: 2,261 discovered/executed/passed, 0
+  failed and 0 skipped; test phase 365.426 seconds and total run 405.302
+  seconds.
+- CRM: `npx ng test --no-watch --no-progress`: 161 spec files and 1,235
+  tests passed, 0 failed and 0 skipped in 20.29 seconds. Application/spec
+  TypeScript checks and the production build passed.
+- Community: `npx ng test --no-watch --no-progress`: 43 spec files and 300
+  tests passed, 0 failed and 0 skipped in 8.40 seconds. Application/spec
+  TypeScript checks and the production build passed.
+- Combined local regression evidence: 3,796 passed, 0 failed and 0 skipped.
+  Test-only corrections covered stale People capability expectations and
+  overview-field assertions in API, and lazy-route/profile-dirty fixtures in
+  Community; no production behavior was weakened.
+- PostgreSQL concurrency and rollback scenarios used independent connections
+  and deterministic synchronization. Revision conflicts, duplicate
+  restriction protection, removal ordering, preference/lifecycle overlap and
+  forced audit-persistence rollback were exercised successfully. Exhaustive
+  load and concurrency testing was not performed.
+- The independent security assessment and remediation re-review completed
+  without an unresolved Phase 3H blocker. Stale preference-state and
+  restriction-removal lock-order findings were remediated; CRM stale-search
+  protection and the intentional generic-404 audit distinction were reviewed.
+
+The local development database has `events.0023`, `community.0014` and
+`community.0015` applied; no new Phase 3H migration is outstanding.
+
+Remaining release acceptance gates are environment-specific deployment
+acceptance; formal browser/E2E and UAT; production shared cache, throttling,
+CSRF, HSTS, gateway and notification-worker/provider verification; existing
+OpenAPI schema-generation warnings; existing Angular bundle and stylesheet
+warnings; Windows-specific test execution limitations; and exhaustive load
+testing. These limitations are not production acceptance. AUTH-001 remains
+an accepted risk, and Django Admin remains unchanged.
 
 Phase 3F remains the authoritative implemented personal participation and
 ticketing baseline. AUTH-001 is an accepted risk; the existing Django
