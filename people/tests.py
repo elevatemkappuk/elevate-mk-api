@@ -596,7 +596,6 @@ class PeopleApiTests(TestCase):
                 "created_at",
                 "updated_at",
                 "privacy",
-                "community_profile_exists",
             },
         )
 
