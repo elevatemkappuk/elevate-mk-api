@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
 from audit.models import AuditEvent
@@ -27,8 +27,6 @@ from people.models import Person
 
 
 class Phase3HConcurrencyAndRollbackTests(TransactionTestCase):
-    reset_sequences = True
-
     def setUp(self):
         self.actor = get_user_model().objects.create_user(
             email="phase3h-concurrency-admin@example.com",
@@ -319,6 +317,7 @@ class Phase3HConcurrencyAndRollbackTests(TransactionTestCase):
         self.assertTrue(AuditEvent.objects.filter(action=AuditEvent.Action.EVENT_REGISTRATION_CANCELLED, entity_id=str(participation.pk)).exists())
 
     @patch("events.registration_services.SecureTicketCredentialService")
+    @override_settings(EVENTS_NATIVE_REGISTRATION_ENABLED=True)
     def test_event_preference_update_overlapping_rejoin_preserves_explicit_override(self, issuer_class):
         issuer_class.return_value.issue.return_value = {
             "credential": "concurrency-test-credential",
