@@ -85,7 +85,7 @@ class CommunityProfilePhotoDeliveryTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "image/jpeg")
-        self.assertEqual(response.content, b"jpeg-bytes")
+        self.assertEqual(b"".join(response.streaming_content), b"jpeg-bytes")
         self.assert_private_headers(response)
         self.assertNotIn("/media/", response.url if hasattr(response, "url") else "")
 
@@ -179,6 +179,14 @@ class CommunityProfilePhotoDeliveryTests(TestCase):
 
 class CommunityProfilePhotoS3CompatibleDeliveryTests(CommunityProfilePhotoDeliveryTests):
     storage_backend = "community.profile_photo_delivery_tests.TestS3CompatibleMemoryStorage"
+
+    def test_authorized_photo_streams_from_s3_compatible_storage(self):
+        response = self.client.get(self.url("profile", user=self.target))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/jpeg")
+        self.assertEqual(b"".join(response.streaming_content), b"jpeg-bytes")
+        self.assert_private_headers(response)
 
 
 class CommunityAttendeeProfilePhotoDeliveryTests(CommunityProfilePhotoDeliveryTests):

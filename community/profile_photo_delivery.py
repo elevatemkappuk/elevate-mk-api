@@ -40,12 +40,13 @@ def _safe_uuid(value):
 
 
 def _eligible_profile(directory_id):
-    return (
+    person = (
         community_eligible_person_queryset(require_community_profile=True)
         .select_related("community_profile")
         .filter(community_profile__directory_id=directory_id)
         .first()
     )
+    return person.community_profile if person is not None else None
 
 
 def _accepted_connection(viewer_person_id, target_person_id):
