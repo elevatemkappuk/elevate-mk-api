@@ -1,10 +1,11 @@
 # Media storage migration
 
-Status: **Phase 2A implemented / runtime and staging acceptance unverified**.
+Status: **Phase 2A and Phase 2B implemented / runtime and staging acceptance unverified**.
 
 This document records the provider-independent storage configuration introduced
-for the Railway migration. It does not authorize object migration, deployment,
-database changes, backup changes, or Community profile-photo contract changes.
+for the Railway migration and the approved Phase 2B Community photo delivery
+contract. It does not authorize object migration, deployment, database changes,
+or backup changes.
 
 ## Architecture
 
@@ -119,16 +120,26 @@ and must be verified in staging before signed retrieval is enabled.
 ## Reserved namespaces
 
 `database-backups/` is reserved for future backup workflows and is rejected as
-the configured media namespace. Phase 2A does not create a backup workflow or
-write backup objects. Existing application object keys are not rewritten.
+the configured media namespace, including leading-slash and nested variants.
+This is a configuration guard. Phase 2A deliberately does not add a storage
+prefix, rewrite existing application object keys, or refactor every feature's
+key builder, because any of those changes could alter the established media
+contract. Existing feature-owned upload paths therefore remain authoritative.
+
+The future backup workflow must use a separate bucket or an explicitly
+non-overlapping, independently validated namespace. A runtime key-level guard
+for that workflow remains a pre-backup acceptance gate; Phase 2A does not
+create or write backup objects.
 
 ## Migration phases
 
 1. **Phase 2A — configuration:** implemented in the API storage abstraction;
    focused configuration tests added; no provider contacted.
-2. **Phase 2B — Community profile delivery:** separate approval required to
-   replace direct `FieldFile.url` exposure with an authorization-checked
-   Community media contract.
+2. **Phase 2B — Community profile delivery:** implemented as an
+   authorization-checked API streaming contract. Existing `photo_url` field
+   names remain, but values are API routes rather than storage URLs. The
+   Community client retrieves them with authenticated `HttpClient` requests and
+   revokes temporary object URLs on replacement or teardown.
 3. **Staging activation:** configure a Railway staging bucket, deploy through
    the normal release process, and verify media behavior and exact-origin CRM
    signed retrieval.
@@ -174,6 +185,6 @@ The following remain unverified and are not claimed as passed by Phase 2A:
 - upload, replace, delete, rollback, and compensation behavior against Railway;
 - PostgreSQL migration-state reconciliation;
 - production configuration and cutover approval;
-- Community profile-photo delivery redesign;
+- Community profile-photo API and authenticated blob-rendering browser checks;
 - automated test execution and final hardening under the workspace Phase 9
   testing policy.
