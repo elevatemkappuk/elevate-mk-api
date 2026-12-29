@@ -33,6 +33,16 @@ def main():
         "remote_size",
         "downloaded_checksum",
         "trap 'rm -f",
+        "retention_dry_run",
+        "Validate and apply backup retention",
+        "if: success()",
+        "list-objects-v2",
+        "--prefix 'database-backups/production/'",
+        "database_backup_retention.py",
+        "delete-objects",
+        "IsTruncated",
+        "latest successful backup",
+        "Retention refused",
     )
     missing = [fragment for fragment in required_fragments if fragment not in source]
     if missing:

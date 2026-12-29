@@ -1,9 +1,10 @@
 # Elevate MK PostgreSQL backup workflow
 
-Status: **Implemented in source; not executed against production.** This
-document describes the proposed GitHub Actions workflow in
-`.github/workflows/database-backup.yaml`. No backup object has been created,
-and no production configuration has been changed.
+Status: **Backup and restoration accepted; retention implemented in source.**
+The first production backup and an isolated PostgreSQL 18 restoration passed:
+115 restored tables, 177 Django migrations, a 20 MB restored database, and
+the verified core business record counts. Retention source changes have not
+performed live deletion or changed production configuration.
 
 ## Architecture
 
@@ -56,10 +57,11 @@ Scheduled execution is every Monday at 02:00 UTC:
 cron: '0 2 * * 1'
 ```
 
-`workflow_dispatch` permits an operator to start a backup manually. GitHub
-Actions concurrency prevents overlapping executions; a running backup is not
-cancelled by a later schedule or manual invocation. The job has a 30-minute
-timeout.
+`workflow_dispatch` permits an operator to start a backup manually. It has a
+`retention_dry_run` input that defaults to `true`; set it to `false` only after
+the planned deletion set has been reviewed. GitHub Actions concurrency
+prevents overlapping executions; a running backup is not cancelled by a later
+schedule or manual invocation. The job has a 30-minute timeout.
 
 ## Backup verification
 
@@ -109,11 +111,25 @@ dump upload alone is not restoration validation.
 
 ## Retention
 
-**Proposed, not enabled:** retain production backups for 30 days, with an
-approved deletion schedule that removes only objects under
-`database-backups/production/` older than 30 days. Automated deletion is
-deliberately excluded from this workflow until a restoration has been
-validated and the retention period has been approved by the data owner.
+The workflow implements a 30-day retention plan after a new backup has
+uploaded and passed all post-upload size and checksum verification. It keeps
+at least the four most recent verified backups, always preserves the latest
+successful backup, and deletes only recognized objects matching
+`database-backups/production/YYYY/MM/elevate-mk-postgres-YYYY-MM-DDTHHMMSSZ.dump`
+that are older than 30 days and outside that four-backup floor.
+
+The workflow validates the exact bucket identity
+`elevate-mk-backups-6vtddo`, the exact `database-backups/production/` prefix,
+object path dates, non-empty sizes, and SHA-256 metadata before planning
+cleanup. Unrecognized objects are ignored and never deleted. Truncated,
+malformed, duplicate, or otherwise unverifiable inventory fails closed. A
+manual dispatch defaults to a dry run; scheduled runs use the cleanup mode.
+No retention step runs after a failed backup because it is gated on job
+success, and the deletion request is never issued when the plan is empty or
+invalid.
+
+No live retention deletion was performed while implementing or validating
+this phase.
 
 ## Failure handling
 
@@ -144,15 +160,17 @@ creates a new UTC-keyed object; it does not overwrite a previous backup.
 ## Focused regression checks and remaining gates
 
 `scripts/test_database_backup_workflow.py` statically checks the workflow
-contract, required controls, and absence of artifact/public-ACL/STS behavior.
-It has been added but not executed under the workspace Phase 9 testing policy.
+contract, retention gate, exact namespace, deletion command, required
+controls, and absence of artifact/public-ACL/STS behavior.
+`scripts/test_database_backup_retention.py` exercises retention boundaries,
+the four-backup minimum, latest-backup protection, unrecognized objects, and
+fail-closed validation. These focused checks are explicitly authorized for
+this phase; no live backup or deletion was executed.
 
 Before enabling scheduled operation, the remaining gates are:
 
 - configure and independently verify the six GitHub Actions values/secrets;
-- run one manually triggered backup in the approved environment;
-- verify the private object with the recorded size and checksum;
-- restore it into an isolated PostgreSQL 18 database;
-- validate Django migration state and representative application queries;
-- approve the 30-day retention policy before adding deletion automation;
+- review the first scheduled retention dry run and its planned deletion set;
+- approve the 30-day retention policy and an operator-controlled first cleanup;
+- perform the first live retention cleanup under the exact-bucket restriction;
 - execute the final security and operational review.

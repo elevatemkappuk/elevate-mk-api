@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '0 2 * * 1'
   workflow_dispatch:
+    inputs:
+      retention_dry_run:
+        description: 'Validate retention without deleting objects'
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: production-database-backup
@@ -30,6 +36,9 @@ jobs:
       AWS_EC2_METADATA_DISABLED: 'true'
 
     steps:
+      - name: Check out workflow helpers
+        uses: actions/checkout@v4
+
       - name: Install S3-compatible client
         shell: bash
         run: |
@@ -141,3 +150,131 @@ jobs:
           [[ "${downloaded_checksum}" == "${checksum}" ]] || { echo 'Downloaded backup checksum does not match.' >&2; exit 1; }
 
           echo "Production database backup verified: ${object_key} (${size} bytes)."
+
+      - name: Validate and apply backup retention
+        if: success()
+        shell: bash
+        env:
+          RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.retention_dry_run || false }}
+        run: |
+          set -Eeuo pipefail
+
+          if [[ "${BACKUP_STORAGE_ENDPOINT_URL}" != 'https://t3.storageapi.dev' \
+            || "${BACKUP_STORAGE_BUCKET_NAME}" != 'elevate-mk-backups-6vtddo' \
+            || "${BACKUP_STORAGE_REGION}" != 'auto' ]]; then
+            echo 'Retention refused: backup storage identity is not approved.' >&2
+            exit 1
+          fi
+
+          retention_dir="${RUNNER_TEMP:-/tmp}/elevate-mk-database-backup-retention"
+          mkdir -p "${retention_dir}"
+          inventory_json="${retention_dir}/inventory.json"
+          keys_file="${retention_dir}/keys.txt"
+          inventory_file="${retention_dir}/verified-inventory.jsonl"
+          plan_file="${retention_dir}/retention-plan.json"
+          delete_file="${retention_dir}/delete.json"
+          trap 'rm -rf "${retention_dir}"' EXIT
+
+          aws s3api list-objects-v2 \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+            --prefix 'database-backups/production/' > "${inventory_json}"
+
+          python3 - "${inventory_json}" "${keys_file}" <<'PY'
+          import json
+          import sys
+
+          source, output = sys.argv[1:]
+          payload = json.load(open(source, encoding="utf-8"))
+          if payload.get("IsTruncated"):
+              raise SystemExit("Retention refused: object inventory is truncated.")
+          prefix = "database-backups/production/"
+          with open(output, "w", encoding="utf-8") as destination:
+              for item in payload.get("Contents", []):
+                  key = item.get("Key")
+                  if not isinstance(key, str) or not key.startswith(prefix):
+                      raise SystemExit("Retention refused: inventory returned an object outside the approved prefix.")
+                  destination.write(key + "\n")
+          PY
+
+          : > "${inventory_file}"
+          backup_key_pattern='^database-backups/production/[0-9]{4}/[0-9]{2}/elevate-mk-postgres-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z\.dump$'
+          while IFS= read -r key; do
+            [[ -n "${key}" ]] || continue
+            if [[ ! "${key}" =~ ${backup_key_pattern} ]]; then
+              python3 - "${inventory_file}" "${key}" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], "a", encoding="utf-8") as output:
+              json.dump({"key": sys.argv[2]}, output)
+              output.write("\n")
+          PY
+              continue
+            fi
+
+            head_values="$(aws s3api head-object \
+              --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+              --region "${BACKUP_STORAGE_REGION}" \
+              --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+              --key "${key}" \
+              --query '[ContentLength,Metadata.sha256]' --output text)"
+            read -r remote_size remote_checksum <<< "${head_values}"
+            if [[ ! "${remote_size:-}" =~ ^[1-9][0-9]*$ \
+              || ! "${remote_checksum:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo 'Retention refused: a recognized backup failed metadata verification.' >&2
+              exit 1
+            fi
+            python3 - "${inventory_file}" "${key}" "${remote_size}" "${remote_checksum}" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], "a", encoding="utf-8") as output:
+              json.dump({"key": sys.argv[2], "size": int(sys.argv[3]), "sha256": sys.argv[4]}, output)
+              output.write("\n")
+          PY
+          done < "${keys_file}"
+
+          python3 scripts/database_backup_retention.py \
+            --inventory "${inventory_file}" \
+            --output "${plan_file}" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          delete_count="$(python3 - "${plan_file}" <<'PY'
+          import json
+          import sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(len(plan["delete_keys"]))
+          PY
+          )"
+          echo "Retention validation complete; planned deletions: ${delete_count}."
+
+          if [[ "${RETENTION_DRY_RUN}" == 'true' ]]; then
+            echo 'Retention dry run requested; no backup objects were deleted.'
+            exit 0
+          fi
+
+          python3 - "${plan_file}" "${delete_file}" <<'PY'
+          import json
+          import sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          if plan["latest_key"] in plan["delete_keys"]:
+              raise SystemExit("Retention refused: latest successful backup is in deletion plan.")
+          json.dump({"Objects": [{"Key": key} for key in plan["delete_keys"]], "Quiet": True}, open(sys.argv[2], "w", encoding="utf-8"))
+          PY
+
+          if [[ "${delete_count}" != '0' ]]; then
+            aws s3api delete-objects \
+              --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+              --region "${BACKUP_STORAGE_REGION}" \
+              --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+              --delete "file://${delete_file}" > "${retention_dir}/delete-result.json"
+            python3 - "${retention_dir}/delete-result.json" <<'PY'
+          import json
+          import sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          if result.get("Errors"):
+              raise SystemExit("Retention deletion returned object errors; failing closed.")
+          PY
+          fi
+
+          echo 'Retention cleanup completed without deleting the four most recent verified backups.'
