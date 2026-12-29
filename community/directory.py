@@ -86,6 +86,14 @@ def build_directory_projection(person, *, include_detail=False, relationship=Non
     profile = person.community_profile
     from community.profile_photo_delivery import profile_photo_delivery_url
 
+    # The protected-photo backport must remain compatible with production
+    # Person instances that are not annotated with optional directory
+    # prefetch attributes. Photo authorization does not depend on skills or
+    # interests, so absent prefetch results are an empty projection rather
+    # than an AttributeError.
+    directory_skills = getattr(person, "directory_skills", ())
+    directory_interests = getattr(person, "directory_interests", ())
+
     photo_url = (
         profile_photo_delivery_url(profile.directory_id, context=photo_context, source_id=photo_source_id)
         if profile.photo and photo_context
@@ -98,8 +106,8 @@ def build_directory_projection(person, *, include_detail=False, relationship=Non
         "last_name": person.last_name,
         "location": person.location,
         "professional": build_directory_professional(person),
-        "skills": [{"slug": item.skill.slug, "label": item.skill.name} for item in person.directory_skills],
-        "interests": [{"slug": item.interest.slug, "label": item.interest.name} for item in person.directory_interests],
+        "skills": [{"slug": item.skill.slug, "label": item.skill.name} for item in directory_skills],
+        "interests": [{"slug": item.interest.slug, "label": item.interest.name} for item in directory_interests],
     }
     if relationship is not None:
         projection["relationship"] = relationship
