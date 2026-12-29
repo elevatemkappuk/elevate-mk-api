@@ -1,11 +1,15 @@
 # Media storage migration
 
-Status: **Phase 2A and Phase 2B implemented / Phase 3 manual storage validation verified / Phase 4 frontend compatibility source-reviewed**.
+Status: **Core Railway media storage, protected delivery, production media
+recovery and database backup implementation operationally complete. Deferred
+reconciliation, final security acceptance and AWS decommissioning remain open.**
 
-This document records the provider-independent storage configuration introduced
-for the Railway migration and the approved Phase 2B Community photo delivery
-contract. It does not authorize object migration, deployment, database changes,
-or backup changes.
+This document records the provider-independent storage configuration, protected
+media delivery contract, completed media recovery, and backup implementation.
+Open follow-up work is tracked in
+[`RAILWAY_MIGRATION_TODO.md`](RAILWAY_MIGRATION_TODO.md). The operationally
+complete status does not mean that full security acceptance or AWS
+decommissioning is complete.
 
 ## Phase 3 staging verification — 2026-12-29
 
@@ -1152,3 +1156,403 @@ the protected image with private/no-store headers and the correct content type,
 and that object URLs are revoked on replacement, failure, logout, and destroy.
 Production photo-reference-to-Railway object verification and an AWS
 post-migration upload check remain unverified read-only acceptance gates.
+
+## Phase 8A — AWS dependency and migration audit (2026-12-29)
+
+Status: **Audit complete; AWS decommissioning NO-GO.** This audit was
+read-only. No AWS objects were deleted, no credentials were revoked, no
+Railway objects were changed, and no database writes or deployments occurred.
+
+### Effective Railway configuration
+
+Authenticated Railway CLI inspection of project `positive-embrace` confirmed
+the following non-secret values. Secret values were not printed.
+
+| Environment | API backend | Railway bucket variable | Endpoint | Region | Addressing | URL expiry | CRM storage origin |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| staging | `railway` | `stored-barrel-uooear2-pbw` | `https://t3.storageapi.dev` | `auto` | `virtual` | `900` | `https://stored-barrel-uooear2-pbw.t3.storageapi.dev` |
+| production | `railway` | `elevate-mk-media-bevvrllj` | `https://t3.storageapi.dev` | `auto` | `virtual` | `900` | `https://elevate-mk-media-bevvrllj.t3.storageapi.dev` |
+
+The legacy AWS variables remain configured in both environments for rollback.
+`USE_S3_STORAGE=True` is retained as a compatibility flag, while the explicit
+`MEDIA_STORAGE_BACKEND=railway` selector is authoritative. Railway reported
+healthy API, CRM, Community and worker deployments with no pending staged
+work in both environments.
+
+The production Railway media resource is named `elevate-mk-media` in the
+Railway resource listing; the effective S3-compatible bucket name remains the
+value above. The dedicated backup resource is `elevate-mk-backups`; the backup
+workflow continues to validate its approved effective bucket name
+`elevate-mk-backups-6vtddo` and the exact `database-backups/production/`
+namespace.
+
+### Repository AWS dependency classification
+
+* API: `boto3==1.37.38` and `django-storages==1.14.6` remain necessary for
+  both the AWS rollback backend and the S3-compatible Railway backend. The
+  API still exposes the legacy `AWS_*` settings intentionally; application
+  storage selection is provider-independent.
+* Backup workflow: `awscli` is used only as an S3-compatible client against
+  the Railway endpoint. It is not an AWS service dependency and does not use
+  STS or AWS-specific backup infrastructure.
+* CRM: protected PDF/document retrieval uses exact-origin signed-storage
+  validation. The development-only environment fixture and browser probe
+  scripts still contain legacy `amazonaws.com` examples. They are not used by
+  the Railway production build, which is generated from `MEDIA_STORAGE_ORIGINS`,
+  but should be removed or explicitly marked legacy before credential and
+  bucket retirement.
+* Community and Mobile: no direct AWS SDK, AWS URL or storage-provider
+  dependency was found in application source. Community profile photos and
+  consumer media use API delivery routes; Mobile retains its JWT boundary and
+  has no direct storage URL consumer.
+* Mailchimp, Brevo, GitHub Actions frontend workflows, deployment files and
+  background-worker code have no separate AWS service integration identified.
+
+### Railway object inventories
+
+Railway bucket listing was read without exposing object keys:
+
+| Bucket | Objects | Bytes | Top-level namespaces |
+| --- | ---: | ---: | --- |
+| staging media | 11 | 1,549,999 | `community/` 2, `events/` 7, `speakers/` 1, `venues/` 1 |
+| production media | 7 | 857,318 | `community/` 1, `events/` 4, `speakers/` 1, `venues/` 1 |
+| production backups | 2 | 1,283,492 | `database-backups/` 2 |
+
+The backup bucket contained no media namespace. The backup workflow source and
+retention planner were statically revalidated previously; the first backup and
+isolated PostgreSQL 18 restoration remain accepted evidence. No live retention
+deletion was performed during this audit.
+
+### Legacy AWS inventory and collision comparison
+
+Read-only AWS inventory used the effective environment-specific legacy
+variables and did not print credentials or object keys.
+
+| Environment | AWS objects | Bytes | AWS namespaces | Railway same-key objects | AWS-only objects | Railway-only objects |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| staging | 6 | 1,127,223 | community 1, events 3, speakers 1, venues 1 | 5 | 1 speaker object | 6 |
+| production | 8 | 12,773,844 | community 1, events 5, speakers 1, venues 1 | 7 | 1 event object | 0 |
+
+The staging AWS-only speaker object and six Railway-only objects require a
+staging database/reference reconciliation before AWS retirement. The staging
+Postgres service did not expose a usable public connection URL to the local
+read-only audit process, and Railway SSH had no registered key; therefore the
+staging database reference check is **BLOCKED**, not passed.
+
+Production AWS inventory had one object modified on or after the migration
+audit date: the recovered PDF. It is present in Railway and was not an
+unresolved dependency. The other seven AWS objects have matching Railway
+objects. AWS source objects were retained.
+
+### Production database media-reference audit
+
+Using a read-only Django query through the production Postgres public
+connection and the production Railway `default_storage`, the audit checked
+Community profile photos, Event media and thumbnails, Venue photos, Space
+photos, Speaker photos, Sponsor branding, Sponsor agreement documents and
+historical recognition branding. Only aggregate results are recorded:
+
+* Community profile-photo references: 1; Railway missing: 0.
+* Event uploaded-media references: 3; Railway missing: 1.
+* Speaker photo references: 1; Railway missing: 0.
+* Venue photo references: 1; Railway missing: 0.
+* Space photos, Sponsor branding, Sponsor agreements and historical branding:
+  no active production references were returned by this audit.
+
+The single missing Railway reference is an uploaded Event `VIDEO` with
+purpose `GALLERY`, MIME type `video/mp4`, and recorded size 11,916,526 bytes.
+Read-only legacy AWS `head_object` confirmed it exists in the approved
+production AWS bucket. It is therefore **referenced and required by the
+existing Event media contract**, not orphaned. The API/Community contract
+supports protected uploaded video through the existing native preview route.
+It was correctly excluded from the JPEG-only Phase 6B migration scope, but it
+must be migrated or otherwise explicitly retained before AWS decommissioning.
+
+The production PDF, six JPEGs, Community profile photo, Speaker photo and
+Venue/Space object references checked by the audit resolve against Railway.
+
+### Decommissioning plan and recommendation
+
+Recommendation: **NO-GO for AWS decommissioning.** The blockers are:
+
+1. The referenced production MP4 remains AWS-only.
+2. Staging has an AWS-only speaker object and Railway-only objects whose
+   database-reference status could not be checked from this workstation.
+3. CRM development fixtures and browser probe scripts retain legacy AWS
+   hostname examples and need an explicit legacy/decommission disposition.
+
+Ordered next steps:
+
+1. Establish an approved read-only staging database path and reconcile every
+   staging-only/destination-only object by opaque key fingerprint, namespace,
+   MIME type and database reference.
+2. Approve a separate production video migration for the referenced MP4, or
+   obtain an explicit product decision to preserve the AWS dependency for
+   protected video. Do not copy or delete it as part of this audit.
+3. Re-run production and staging reference-to-Railway checks, including
+   Event cover/gallery/video, Community photos, PDF documents, Speaker,
+   Venue/Space, Sponsor branding and agreements.
+4. Remove or replace only confirmed legacy CRM development/probe fixtures;
+   preserve exact-origin validation and do not introduce wildcard origins.
+5. Keep AWS credentials and objects available through a tested rollback
+   window. Rollback remains configuration-based: select `aws_s3`, restore the
+   corresponding AWS variables, and redeploy through the normal release
+   process.
+6. After all references resolve to Railway, validate backups/restoration and
+   retention, record an owner-approved hold period, revoke AWS access, and
+   delete legacy buckets only in a separately authorized destructive phase.
+
+No AWS credential revocation, bucket deletion, object deletion, object copy,
+configuration change or deployment was performed in Phase 8A.
+
+## Phase 8B — Media reconciliation and AWS reference cleanup (2026-12-29)
+
+Status: **Production MP4 recovery PASS; staging reconciliation BLOCKED;
+AWS decommissioning remains NO-GO.** This phase performed one authorized,
+non-overwriting production object copy, read-only verification, and CRM fixture
+cleanup. No database writes, migrations, deletions, deployments, credential
+revocations, or cross-environment copies were performed.
+
+### Production MP4 recovery
+
+The active production database was queried read-only through the Railway
+production public Postgres connection. Exactly one active uploaded EventMedia
+record matched the approved criteria: `VIDEO`, `GALLERY`, `video/mp4`, and
+11,916,526 bytes. The source object in the approved production AWS bucket was
+present with matching metadata and SHA-256
+`b0e9bdf0f8b8f589114fc9fcfd574e5233a219e826c97d6f00684079e140bdfc`.
+
+Only that database-referenced object was copied to the production Railway
+media bucket. The destination was verified absent before the write, so no
+overwrite occurred. The destination now has 11,916,526 bytes, content type
+`video/mp4`, and `Cache-Control: private, no-store`. A destination download
+produced the same SHA-256 as the AWS source. The original AWS object remains
+unchanged.
+
+Post-copy checks:
+
+* Signed retrieval: **PASS**, HTTP 200, `video/mp4`, full-body SHA-256 match.
+* Signed expiry: **PASS**, generated URL expiry was 300 seconds.
+* Unsigned retrieval: **PASS**, HTTP 403.
+* HTTP Range: **PASS**, `bytes=0-1023` returned HTTP 206 with a valid
+  `Content-Range` and `video/mp4` response.
+* Production CRM origin: the request used
+  `https://elevate-mk-crm-prod-production.up.railway.app`.
+* CORS: **BLOCKED for exact-origin acceptance**. The bucket’s stored CORS rule
+  is exact-origin and permits only the production CRM origin with GET/HEAD and
+  the required exposed headers. However, the Railway S3-compatible endpoint
+  returned `Access-Control-Allow-Origin: *` for both the trusted and an
+  untrusted Origin header. No wildcard rule was added and no replacement CORS
+  mutation was attempted. Provider behavior must be resolved and reverified
+  before decommissioning AWS.
+
+### Staging reconciliation
+
+The staging AWS-only speaker object and six Railway-only objects were not
+copied, deleted, or overwritten. The staging database did not expose a usable
+public connection URL to the local read-only process, and Railway SSH had no
+registered key. Their ownership/reference status therefore remains
+**BLOCKED**, not inferred from namespace names.
+
+An operator with access to the staging API service can run this read-only
+command inside the Railway service console. It prints only aggregate counts;
+it does not expose object keys or personal filenames:
+
+```python
+from django.core.files.storage import default_storage
+from events.models import SpeakerPhoto
+photos = list(SpeakerPhoto.objects.filter(is_active=True))
+print({
+    "speaker_photo_references": len(photos),
+    "speaker_photo_missing_in_active_storage": sum(
+        not default_storage.exists(p.storage_object_key) for p in photos
+    ),
+})
+```
+
+The six destination-only objects require the same read-only reference check
+across Community profiles, EventMedia, SpeakerPhoto, VenuePhoto,
+VenueSpacePhoto, SponsorBranding, SponsorshipAgreementDocument and historical
+branding before any disposition. Legitimate post-migration uploads must be
+retained; only an owner-approved cleanup phase may remove confirmed orphans.
+
+### CRM AWS reference cleanup
+
+The CRM development environment now defaults to API-mediated delivery with an
+empty trusted storage-origin list. The synthetic PDF browser probe accepts an
+explicit `MEDIA_STORAGE_ORIGIN` and otherwise uses the provider-neutral
+`https://storage.example.test` fixture. The CORS probe requires
+`MEDIA_STORAGE_ORIGIN` rather than embedding a provider hostname. Explicit AWS
+S3-compatible origin cases in `protected-media.service.spec.ts` and
+`write-environment.test.mjs` remain intentional compatibility coverage; exact
+origin validation was not weakened.
+
+Validation evidence: CRM `npm run test:config` passed all 6 tests and the
+production Angular build completed. Existing CSS budget warnings remain
+unrelated. A first sandboxed attempt was blocked by Windows `spawn EPERM` and
+was rerun with the required process permission; no application assertion
+failed.
+
+### Updated decommissioning gates
+
+The production MP4 reference blocker is resolved, but AWS decommissioning is
+still **NO-GO** until all of the following are closed:
+
+1. Obtain staging database access and classify the AWS-only speaker and all
+   six Railway-only objects without exposing personal keys.
+2. Resolve the Railway endpoint’s wildcard CORS response while preserving the
+   stored exact-origin rule; repeat trusted/untrusted browser checks.
+3. Revalidate production and staging media references and confirm no new AWS
+   objects were created during the release window.
+4. Keep AWS credentials and source objects available for the tested rollback
+   window. Decommissioning remains a separately authorized destructive phase.
+
+## Phase 8C — Railway CORS investigation and staging reconciliation (2026-12-29)
+
+Status: **CORS provider investigation complete; staging reconciliation pending;
+AWS decommissioning remains NO-GO.** This phase was read-only. No bucket CORS
+rules, objects, database records, credentials or deployments were changed.
+
+### Railway CORS findings
+
+Railway’s official documentation describes Buckets as private S3-compatible
+storage. Browser access is through presigned URLs or an application proxy; it
+does not describe public buckets. The documented bucket CORS model supports
+explicit origin/method rules. See [Railway Storage Buckets](https://docs.railway.com/storage-buckets),
+[Uploading and Serving Files](https://docs.railway.com/storage-buckets/uploading-serving),
+and the [CORS IaC reference](https://docs.railway.com/infrastructure-as-code/reference).
+
+Read-only `get_bucket_cors` results were exact-origin in both environments:
+
+* Staging: `https://elevate-mk-crm-staging.up.railway.app`, GET/HEAD only,
+  required range/content headers, private response headers exposed, max age
+  300 seconds.
+* Production: `https://elevate-mk-crm-prod-production.up.railway.app`, GET/HEAD
+  only, required range/content headers, private response headers exposed, max
+  age 300 seconds.
+
+Live signed-object checks showed the same behavior for representative JPEG,
+PDF and (production) MP4 objects:
+
+| Check | Staging | Production |
+| --- | --- | --- |
+| Trusted signed GET | 200; correct content type and private/no-store | 200; correct content type and private/no-store |
+| Untrusted signed GET | 200; `Access-Control-Allow-Origin: *` | 200; `Access-Control-Allow-Origin: *` |
+| Trusted signed OPTIONS | 200; wildcard response | 200; wildcard response |
+| Absent Origin signed GET | 200; no browser CORS restriction applies | 200; no browser CORS restriction applies |
+| Unsigned GET | 403 | 403 |
+| Expired signed GET | 403 | 403 |
+| MP4 Range `bytes=0-1023` | not present in staging inventory | 206 with valid range response |
+
+The stored rules therefore do not explain the wildcard response. The
+application does not generate these storage responses; it only generates the
+presigned URL after authorization. The evidence is consistent with a
+Railway/storage-endpoint CORS implementation or edge-layer behavior that
+emits wildcard CORS headers despite the stored exact-origin rule. This is a
+provider-level compatibility blocker, not an approved reason to weaken CRM
+exact-origin validation or make objects public. A sanitized support report
+should include the matrix above, the bucket resource IDs, the exact stored
+rules, timestamps, and request methods/origin classes—never credentials,
+signed URLs or object keys.
+
+### Application authorization and video acceptance
+
+The unauthenticated production request for the verified EventMedia access
+endpoint returned HTTP 401 and no signed URL. The recovered MP4 passed signed
+HTTP 200, `video/mp4`, private/no-store, 300-second expiry, unsigned 403 and
+HTTP Range 206 checks. These establish storage-level seeking/playback
+compatibility while preserving backend authorization. An authenticated browser
+playback/session check remains a Phase 9 acceptance gate because no production
+user credentials were used in this read-only investigation.
+
+### Staging reconciliation command
+
+The following command is prepared for execution inside the **staging API
+service console** only. It is read-only, fails closed on bucket identity
+mismatch, compares both effective AWS and Railway inventories, verifies active
+database references against Railway, and prints only namespace counts,
+classification counts and SHA-256 hashes of opaque keys. It does not print
+keys, filenames, credentials or object contents. It classifies destination-only
+objects as `referenced_active` or `unreferenced_candidate`; the latter is not
+permission to delete anything.
+
+```bash
+python manage.py shell -c 'exec(r"""
+import hashlib, json, os
+import boto3
+from community.models import CommunityProfile
+from events.models import EventMedia, SpeakerPhoto, VenuePhoto, VenueSpacePhoto
+from sponsors.models import SponsorBranding, SponsorshipAgreementDocument, HistoricalEventSponsorRecognition
+from django.core.files.storage import default_storage
+
+assert os.environ["AWS_STORAGE_BUCKET_NAME"] == "elevate-mk-app-staging-754601295167-eu-west-2-an"
+assert os.environ["MEDIA_STORAGE_BUCKET_NAME"] == "stored-barrel-uooear2-pbw"
+
+def key_hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+def namespace(key):
+    return key.split("/", 1)[0] if "/" in key else "unclassified"
+
+refs = set()
+def add(value):
+    if value:
+        refs.add(str(value))
+
+for row in CommunityProfile.objects.filter(photo__isnull=False).only("photo"):
+    add(row.photo.name)
+for row in EventMedia.objects.filter(is_active=True, source_type="UPLOAD").only("storage_object_key", "thumbnail_object_key"):
+    add(row.storage_object_key); add(row.thumbnail_object_key)
+for model in (SpeakerPhoto, VenuePhoto, VenueSpacePhoto, SponsorBranding, SponsorshipAgreementDocument):
+    for row in model.objects.filter(is_active=True).only("storage_object_key"):
+        add(row.storage_object_key)
+for row in HistoricalEventSponsorRecognition.objects.filter(is_active=True).only("historical_branding_storage_object_key"):
+    add(row.historical_branding_storage_object_key)
+
+aws = boto3.client("s3", region_name=os.environ.get("AWS_S3_REGION_NAME", "eu-west-2"))
+rail = boto3.client(
+    "s3", region_name=os.environ.get("MEDIA_STORAGE_REGION", "auto"),
+    endpoint_url=os.environ["MEDIA_STORAGE_ENDPOINT_URL"],
+    aws_access_key_id=os.environ["MEDIA_STORAGE_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["MEDIA_STORAGE_SECRET_ACCESS_KEY"],
+)
+def inventory(client, bucket):
+    result = {}
+    token = None
+    while True:
+        args = {"Bucket": bucket}
+        if token: args["ContinuationToken"] = token
+        page = client.list_objects_v2(**args)
+        for item in page.get("Contents", []):
+            result[item["Key"]] = item.get("Size", 0)
+        if not page.get("IsTruncated"): return result
+        token = page["NextContinuationToken"]
+
+aws_objects = inventory(aws, os.environ["AWS_STORAGE_BUCKET_NAME"])
+rail_objects = inventory(rail, os.environ["MEDIA_STORAGE_BUCKET_NAME"])
+source_only = set(aws_objects) - set(rail_objects)
+destination_only = set(rail_objects) - set(aws_objects)
+missing_refs = [k for k in refs if not default_storage.exists(k)]
+def classify(keys):
+    result = {}
+    for key in keys:
+        label = "referenced_active" if key in refs else "unreferenced_candidate"
+        result.setdefault((namespace(key), label), 0)
+        result[(namespace(key), label)] += 1
+    return [{"namespace": n, "classification": c, "count": count} for (n, c), count in sorted(result.items())]
+print(json.dumps({
+    "database_reference_count": len(refs),
+    "railway_missing_reference_count": len(missing_refs),
+    "aws_object_count": len(aws_objects),
+    "railway_object_count": len(rail_objects),
+    "aws_only_classification": classify(source_only),
+    "railway_only_classification": classify(destination_only),
+    "aws_only_key_hashes": sorted(key_hash(k) for k in source_only),
+    "railway_only_key_hashes": sorted(key_hash(k) for k in destination_only),
+}, sort_keys=True))
+""")'
+```
+
+The expected follow-up is to compare the sanitized output with the Phase 8A
+baseline. In particular, the AWS-only speaker photo must show
+`referenced_active` before any copy is separately authorized. No object
+reconciliation action is approved by this command.
