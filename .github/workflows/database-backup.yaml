@@ -1,0 +1,143 @@
+name: Production database backup
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: production-database-backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: PostgreSQL 18 production backup
+    runs-on: ubuntu-latest
+    container:
+      image: postgres:18
+      options: --user root
+    timeout-minutes: 30
+    env:
+      BACKUP_STORAGE_ENDPOINT_URL: ${{ vars.BACKUP_STORAGE_ENDPOINT_URL }}
+      BACKUP_STORAGE_BUCKET_NAME: ${{ vars.BACKUP_STORAGE_BUCKET_NAME }}
+      BACKUP_STORAGE_REGION: ${{ vars.BACKUP_STORAGE_REGION }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_STORAGE_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_STORAGE_SECRET_ACCESS_KEY }}
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+
+    steps:
+      - name: Install S3-compatible client
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          apt-get update
+          apt-get install --yes --no-install-recommends awscli ca-certificates
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Create and verify PostgreSQL dump
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          required=(
+            BACKUP_STORAGE_ENDPOINT_URL
+            BACKUP_STORAGE_BUCKET_NAME
+            BACKUP_STORAGE_REGION
+            AWS_ACCESS_KEY_ID
+            AWS_SECRET_ACCESS_KEY
+            BACKUP_DATABASE_URL
+          )
+          for name in "${required[@]}"; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Required backup configuration is missing: ${name}" >&2
+              exit 1
+            fi
+          done
+
+          if [[ "${BACKUP_STORAGE_ENDPOINT_URL}" != 'https://t3.storageapi.dev' \
+            || "${BACKUP_STORAGE_BUCKET_NAME}" != 'elevate-mk-backups-6vtddo' \
+            || "${BACKUP_STORAGE_REGION}" != 'auto' ]]; then
+            echo 'Backup storage configuration does not match the approved private production backup bucket.' >&2
+            exit 1
+          fi
+
+          if [[ "${BACKUP_DATABASE_URL}" != postgres://* \
+            && "${BACKUP_DATABASE_URL}" != postgresql://* ]]; then
+            echo 'BACKUP_DATABASE_URL must use a PostgreSQL connection URL.' >&2
+            exit 1
+          fi
+
+          work_dir="${RUNNER_TEMP:-/tmp}/elevate-mk-database-backup"
+          mkdir -p "${work_dir}"
+          dump_file="${work_dir}/database.dump"
+          verify_file="${work_dir}/database.verify.dump"
+          trap 'rm -f "${dump_file}" "${verify_file}"' EXIT
+
+          timestamp="$(date -u +%Y-%m-%dT%H%M%SZ)"
+          year="$(date -u +%Y)"
+          month="$(date -u +%m)"
+          object_key="database-backups/production/${year}/${month}/elevate-mk-postgres-${timestamp}.dump"
+
+          pg_dump --version
+          pg_restore --version
+          pg_dump \
+            --dbname="${BACKUP_DATABASE_URL}" \
+            --format=custom \
+            --file="${dump_file}" \
+            --no-owner \
+            --no-privileges
+
+          [[ -s "${dump_file}" ]] || { echo 'pg_dump produced an empty file.' >&2; exit 1; }
+          pg_restore --list "${dump_file}" > /dev/null
+          checksum="$(sha256sum "${dump_file}" | awk '{print $1}')"
+          size="$(stat --format='%s' "${dump_file}")"
+
+          if aws s3api head-object \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+            --key "${object_key}" > /dev/null 2>&1; then
+            echo 'A backup object already exists for the generated timestamp; refusing to overwrite it.' >&2
+            exit 1
+          fi
+
+          aws s3api put-object \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+            --key "${object_key}" \
+            --body "${dump_file}" \
+            --content-type 'application/octet-stream' \
+            --metadata "sha256=${checksum}"
+
+          remote_size="$(aws s3api head-object \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+            --key "${object_key}" \
+            --query ContentLength --output text)"
+          remote_checksum="$(aws s3api head-object \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            --bucket "${BACKUP_STORAGE_BUCKET_NAME}" \
+            --key "${object_key}" \
+            --query 'Metadata.sha256' --output text)"
+
+          [[ "${remote_size}" == "${size}" ]] || { echo 'Uploaded backup size does not match.' >&2; exit 1; }
+          [[ "${remote_checksum,,}" == "${checksum}" ]] || { echo 'Uploaded backup checksum metadata does not match.' >&2; exit 1; }
+
+          aws s3 cp \
+            --endpoint-url "${BACKUP_STORAGE_ENDPOINT_URL}" \
+            --region "${BACKUP_STORAGE_REGION}" \
+            "s3://${BACKUP_STORAGE_BUCKET_NAME}/${object_key}" "${verify_file}" \
+            --only-show-errors
+          downloaded_checksum="$(sha256sum "${verify_file}" | awk '{print $1}')"
+          downloaded_size="$(stat --format='%s' "${verify_file}")"
+          [[ "${downloaded_size}" == "${size}" ]] || { echo 'Downloaded backup size does not match.' >&2; exit 1; }
+          [[ "${downloaded_checksum}" == "${checksum}" ]] || { echo 'Downloaded backup checksum does not match.' >&2; exit 1; }
+
+          echo "Production database backup verified: ${object_key} (${size} bytes)."
