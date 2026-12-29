@@ -1,6 +1,6 @@
 from django.urls import path
 
-from community.views import CommunityAccountEmailChangeVerificationView, CommunityAccountEmailChangeView, CommunityAccountMarketingPreferenceView, CommunityAccountMobileView, CommunityAccountPasswordView, CommunityAccountView, CommunityActivationView, CommunityAttendanceVisibilityView, CommunityConnectionActionView, CommunityConnectionListView, CommunityConnectionRequestListView, CommunityDirectoryDetailView, CommunityDirectoryListView, CommunityIndustryListView, CommunityJoinView, CommunityLoginView, CommunityMeView, CommunityPasswordResetConfirmView, CommunityPasswordResetRequestView, CommunityPostCreateView, CommunityPostDetailView, CommunityPostReportView, CommunityReplyDetailView, CommunityReplyListCreateView, CommunityReplyReportView, CommunityModerationReportActionView, CommunityModerationReportDetailView, CommunityModerationReportListView, CommunityProfileView, CommunityProfileOptionsView, CommunityProfilePhotoView, CommunityProfileReviewAcknowledgementView
+from community.views import CommunityAccountEmailChangeVerificationView, CommunityAccountEmailChangeView, CommunityAccountMarketingPreferenceView, CommunityAccountMobileView, CommunityAccountPasswordView, CommunityAccountView, CommunityActivationView, CommunityAttendanceVisibilityView, CommunityConnectionActionView, CommunityConnectionListView, CommunityConnectionRequestListView, CommunityDirectoryDetailView, CommunityDirectoryListView, CommunityIndustryListView, CommunityJoinView, CommunityLoginView, CommunityMeView, CommunityPasswordResetConfirmView, CommunityPasswordResetRequestView, CommunityPostCreateView, CommunityPostDetailView, CommunityPostReportView, CommunityReplyDetailView, CommunityReplyListCreateView, CommunityReplyReportView, CommunityModerationReportActionView, CommunityModerationReportDetailView, CommunityModerationReportListView, CommunityProfileView, CommunityProfileOptionsView, CommunityProfilePhotoView, CommunityProfilePhotoDeliveryView, CommunityProfileReviewAcknowledgementView
 
 
 urlpatterns = [
@@ -21,6 +21,7 @@ urlpatterns = [
     path("community/profile/attendance-visibility/", CommunityAttendanceVisibilityView.as_view(), name="community-attendance-visibility"),
     path("community/profile/options/", CommunityProfileOptionsView.as_view(), name="community-profile-options"),
     path("community/profile/photo/", CommunityProfilePhotoView.as_view(), name="community-profile-photo"),
+    path("community/profile-photos/<uuid:directory_id>/", CommunityProfilePhotoDeliveryView.as_view(), name="community-profile-photo-delivery"),
     path("community/profile/review-acknowledgement/", CommunityProfileReviewAcknowledgementView.as_view(), name="community-profile-review-acknowledgement"),
     path("community/directory/", CommunityDirectoryListView.as_view(), name="community-directory-list"),
     path("community/directory/<uuid:directory_id>/", CommunityDirectoryDetailView.as_view(), name="community-directory-detail"),

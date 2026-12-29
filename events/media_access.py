@@ -42,7 +42,14 @@ def private_storage_payload(*, storage_key, preview_url):
             raise Http404("Media file is unavailable.")
         if not getattr(settings, "USE_S3_STORAGE", False):
             return {"delivery": "api-stream", "url": preview_url, "expires_in": None}
-        expiries = (getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300), default_storage.querystring_expire)
+        expiries = (
+            getattr(
+                settings,
+                "MEDIA_STORAGE_QUERYSTRING_EXPIRE_EFFECTIVE",
+                getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300),
+            ),
+            default_storage.querystring_expire,
+        )
         if any(type(value) is not int or value < 1 for value in expiries):
             raise MediaAccessUnavailable()
         if not default_storage.querystring_auth:

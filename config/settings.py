@@ -227,21 +227,46 @@ STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 USE_S3_STORAGE = env.bool("USE_S3_STORAGE", default=False)
+MEDIA_STORAGE_BACKEND = env("MEDIA_STORAGE_BACKEND", default="").strip().lower() or None
+MEDIA_STORAGE_NAMESPACE = env("MEDIA_STORAGE_NAMESPACE", default="")
 AWS_STORAGE_BUCKET_NAME = env("AWS_STORAGE_BUCKET_NAME", default="")
 AWS_S3_REGION_NAME = env("AWS_S3_REGION_NAME", default="")
 AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID", default="")
 AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY", default="")
 AWS_QUERYSTRING_EXPIRE = env.int("AWS_QUERYSTRING_EXPIRE", default=900)
 AWS_S3_ADDRESSING_STYLE = env("AWS_S3_ADDRESSING_STYLE", default="virtual")
+MEDIA_STORAGE_ENDPOINT_URL = env("MEDIA_STORAGE_ENDPOINT_URL", default="")
+MEDIA_STORAGE_BUCKET_NAME = env("MEDIA_STORAGE_BUCKET_NAME", default="")
+MEDIA_STORAGE_REGION = env("MEDIA_STORAGE_REGION", default="")
+MEDIA_STORAGE_ACCESS_KEY_ID = env("MEDIA_STORAGE_ACCESS_KEY_ID", default="")
+MEDIA_STORAGE_SECRET_ACCESS_KEY = env("MEDIA_STORAGE_SECRET_ACCESS_KEY", default="")
+MEDIA_STORAGE_ADDRESSING_STYLE = env("MEDIA_STORAGE_ADDRESSING_STYLE", default="virtual")
+MEDIA_STORAGE_QUERYSTRING_EXPIRE = env.int("MEDIA_STORAGE_QUERYSTRING_EXPIRE", default=900)
+
+# The explicit provider variables are used when MEDIA_STORAGE_BACKEND is set.
+# During rollback, the existing AWS variables remain authoritative when the
+# selector is absent and USE_S3_STORAGE=True.
+_media_storage_backend = MEDIA_STORAGE_BACKEND or ("aws_s3" if USE_S3_STORAGE else "local")
+_media_storage_uses_aws_variables = _media_storage_backend == "aws_s3"
+# Keep this legacy setting as the effective storage-mode signal consumed by
+# protected media delivery. The original AWS variables remain selected for
+# aws_s3; Railway uses the provider-independent variables below.
+USE_S3_STORAGE = _media_storage_backend in {"aws_s3", "railway"}
+MEDIA_STORAGE_QUERYSTRING_EXPIRE_EFFECTIVE = (
+    AWS_QUERYSTRING_EXPIRE if _media_storage_uses_aws_variables else MEDIA_STORAGE_QUERYSTRING_EXPIRE
+)
 
 STORAGES = build_storage_config(
-    use_s3=USE_S3_STORAGE,
-    bucket_name=AWS_STORAGE_BUCKET_NAME,
-    region_name=AWS_S3_REGION_NAME,
-    access_key_id=AWS_ACCESS_KEY_ID,
-    secret_access_key=AWS_SECRET_ACCESS_KEY,
-    querystring_expire=AWS_QUERYSTRING_EXPIRE,
-    addressing_style=AWS_S3_ADDRESSING_STYLE,
+    use_s3=_media_storage_uses_aws_variables,
+    backend=_media_storage_backend,
+    bucket_name=(AWS_STORAGE_BUCKET_NAME if _media_storage_uses_aws_variables else MEDIA_STORAGE_BUCKET_NAME),
+    region_name=(AWS_S3_REGION_NAME if _media_storage_uses_aws_variables else MEDIA_STORAGE_REGION),
+    access_key_id=(AWS_ACCESS_KEY_ID if _media_storage_uses_aws_variables else MEDIA_STORAGE_ACCESS_KEY_ID),
+    secret_access_key=(AWS_SECRET_ACCESS_KEY if _media_storage_uses_aws_variables else MEDIA_STORAGE_SECRET_ACCESS_KEY),
+    endpoint_url=("" if _media_storage_uses_aws_variables else MEDIA_STORAGE_ENDPOINT_URL),
+    querystring_expire=(AWS_QUERYSTRING_EXPIRE if _media_storage_uses_aws_variables else MEDIA_STORAGE_QUERYSTRING_EXPIRE),
+    addressing_style=(AWS_S3_ADDRESSING_STYLE if _media_storage_uses_aws_variables else MEDIA_STORAGE_ADDRESSING_STYLE),
+    media_namespace=MEDIA_STORAGE_NAMESPACE,
 )
 
 CORS_ALLOWED_ORIGINS = env.list(

@@ -348,6 +348,21 @@ class CommunityProfileSerializer(serializers.Serializer):
     completion = CommunityProfileCompletionSerializer()
 
 
+class CommunityProfilePhotoQuerySerializer(serializers.Serializer):
+    context = serializers.ChoiceField(choices=("profile", "directory", "connection", "feed"))
+    source_id = serializers.UUIDField(required=False)
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
+        if unknown_fields:
+            raise serializers.ValidationError({field: ["This query parameter is not supported."] for field in sorted(unknown_fields)})
+        if attrs["context"] == "feed" and "source_id" not in attrs:
+            raise serializers.ValidationError({"source_id": ["This field is required for feed photos."]})
+        if attrs["context"] != "feed" and "source_id" in attrs:
+            raise serializers.ValidationError({"source_id": ["This field is only supported for feed photos."]})
+        return attrs
+
+
 class CommunityWriteSerializer(serializers.Serializer):
     def to_internal_value(self, data):
         unknown_fields = set(data.keys()) - set(self.fields.keys())

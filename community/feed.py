@@ -66,15 +66,21 @@ def visible_community_posts(*, viewer, purpose=None):
     return queryset
 
 
-def build_community_post_author_projection(person):
+def build_community_post_author_projection(person, *, photo_context=None, photo_source_id=None):
     profile = getattr(person, "community_profile", None)
     professional = getattr(person, "professional_profile", None)
     industry = getattr(professional, "industry", None) if professional else None
+    from community.profile_photo_delivery import profile_photo_delivery_url
+
     return {
         "directory_id": profile.directory_id if profile else None,
         "first_name": person.first_name,
         "last_name": person.last_name,
-        "photo_url": profile.photo.url if profile and profile.photo else None,
+        "photo_url": (
+            profile_photo_delivery_url(profile.directory_id, context=photo_context, source_id=photo_source_id)
+            if profile and profile.photo and photo_context
+            else None
+        ),
         "professional": {
             "job_title": professional.job_title if professional else "",
             "industry": {"slug": industry.slug, "label": industry.name} if industry else None,
@@ -96,7 +102,11 @@ def build_community_post_projection(post, *, viewer_person_id):
         "headline": post.headline,
         "body": post.body,
         "audience": post.audience,
-        "author": build_community_post_author_projection(post.author),
+        "author": build_community_post_author_projection(
+            post.author,
+            photo_context="feed",
+            photo_source_id=post.public_id,
+        ),
         "created_at": post.created_at,
         "updated_at": post.updated_at,
         "edited_at": post.edited_at,

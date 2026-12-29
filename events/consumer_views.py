@@ -53,6 +53,7 @@ from events.attendee_services import (
     search_attendee_queryset,
     visible_attendee_queryset,
 )
+from community.profile_photo_delivery import private_photo_error, private_photo_headers, stream_attendee_profile_photo
 from events.consumer_participation_command_serializers import CommunityReconfirmSerializer
 from events.consumer_participation_commands import (
     community_cancel,
@@ -352,6 +353,27 @@ class CommunityEventAttendeeBaseView(ConsumerEventBaseView, generics.GenericAPIV
                 status=status.HTTP_404_NOT_FOUND,
             )
         return (event_id, context), None
+
+
+class CommunityEventAttendeeProfilePhotoView(CommunityEventAttendeeBaseView):
+    """Stream an attendee photo only while attendee visibility still permits it."""
+
+    def get(self, request, event_public_id, directory_id):
+        context, error = self._context(request, event_public_id, "community_event_attendee_photo")
+        if error is not None:
+            return private_photo_error(error.status_code)
+        event_id, (_, discovery_enabled) = context
+        if not discovery_enabled:
+            return private_photo_error()
+        response = stream_attendee_profile_photo(
+            user=request.user,
+            event_id=event_id,
+            directory_id=directory_id,
+        )
+        return response or private_photo_error()
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        return private_photo_headers(super().finalize_response(request, response, *args, **kwargs))
 
 
 class CommunityEventAttendanceVisibilityView(ConsumerEventBaseView, generics.GenericAPIView):

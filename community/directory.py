@@ -82,9 +82,15 @@ def build_directory_professional(person):
     }
 
 
-def build_directory_projection(person, *, include_detail=False, relationship=None):
+def build_directory_projection(person, *, include_detail=False, relationship=None, photo_context=None, photo_source_id=None):
     profile = person.community_profile
-    photo_url = profile.photo.url if profile.photo else None
+    from community.profile_photo_delivery import profile_photo_delivery_url
+
+    photo_url = (
+        profile_photo_delivery_url(profile.directory_id, context=photo_context, source_id=photo_source_id)
+        if profile.photo and photo_context
+        else None
+    )
     projection = {
         "directory_id": profile.directory_id,
         "photo_url": photo_url,

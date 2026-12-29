@@ -80,12 +80,17 @@ Native rendering may use more API bandwidth for S3-backed images because the API
   response is a protected staff projection and is not a public/member media path.
 - CRM Event and Event Series cover/gallery images use native protected preview rendering; uploaded video uses native video playback; external video uses the existing privacy-preserving provider flow.
 - CRM Event and Event Series PDF preview and protected document download use `ProtectedMediaService` and the locally bundled PDF.js worker.
-- Community profile photo URLs are API-generated ephemeral URLs and are inspected-only in this implementation stage; Community source changes are outside scope.
+- Community profile photos use API-only delivery URLs. The API rechecks the
+  current Community context on every request and streams normalized JPEG/PNG
+  bytes; projections never expose storage URLs or signed storage query strings.
+  Profile, directory, accepted-connection, feed, and Event-attendee contexts
+  are bound to their current authorization selectors. Event-attendee delivery
+  retains the existing Community-session-only boundary.
 - Mobile media consumers are inspected-only in this implementation stage; mobile changes are outside scope.
 
 ## Required regression evidence
 
-The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space/Speaker rendering, Event/Event Series media, PDF.js/download behavior, and exact-origin signed retrieval. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
+The affected API and CRM suites must cover authorization, parent isolation, inactive/removed media, capability revocation, local and S3 storage, preview failure/retry, native Venue/Space/Speaker rendering, Event/Event Series media, PDF.js/download behavior, exact-origin signed retrieval, and Community profile-photo context binding. Community profile-photo checks must include own-profile, directory, accepted connection, feed post/reply, Event attendee, deactivation, visibility changes, missing objects, private headers, mobile-JWT header authentication, CRM-session rejection, and absence of direct storage URLs in projections. Source and synthetic browser checks do not prove deployed staging cookie, CORS, or storage behavior; staging acceptance must verify those paths against the deployed origins without disclosing credentials or signed URL query strings.
 
 See [`EVENTS.md`](EVENTS.md), [`DEPLOYMENT.md`](DEPLOYMENT.md), and the CRM [`events-frontend.md`](../../elevate-mk-crm/docs/events-frontend.md) for repository-specific contracts and evidence.
 
