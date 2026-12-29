@@ -102,8 +102,8 @@ class CommunityProfilePhotoDeliveryTests(TestCase):
 
     def test_accepted_connection_allows_photo_and_disconnect_revokes_it(self):
         connection = CommunityConnection.objects.create(
-            person_low=min(self.viewer.person_id, self.target.person_id),
-            person_high=max(self.viewer.person_id, self.target.person_id),
+            person_low=min(self.viewer.person, self.target.person, key=lambda person: person.pk),
+            person_high=max(self.viewer.person, self.target.person, key=lambda person: person.pk),
             requester=self.viewer.person,
             status=CommunityConnection.Status.ACCEPTED,
             accepted_at=timezone.now(),

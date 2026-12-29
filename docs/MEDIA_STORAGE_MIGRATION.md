@@ -660,3 +660,459 @@ Focused cross-user, hidden-directory, missing-photo, and deactivated-account
 tests pass, as does `manage.py check`. The complete legacy photo test module
 still has unrelated fixture failures involving integer assignment to ForeignKey
 fields and missing directory-skill fixtures; those remain outside this fix.
+
+### Phase 5D CRM PDF runtime configuration remediation (2026-12-29)
+
+The signed access response was valid: `delivery` was `signed-url`, the Railway
+hostname was exact, and `expires_in` was 300. The failure occurred in the
+deployed CRM artifact, not in PDF.js or the API access grant. The running
+Angular bundle still contained the legacy AWS hostname because
+`MEDIA_STORAGE_ORIGINS` is build-time configuration and the earlier Railway
+variable update had produced a `SKIPPED` deployment.
+
+The staging CRM was rebuilt from its configured source after the exact Railway
+origin variable was set. Deployment `63fc456b-405e-452f-b9ca-8edbdfe647f1`
+reached `SUCCESS`; the deployed bundle now contains the Railway hostname and
+does not contain the legacy AWS hostname. No wildcard, public object, storage
+credential, or authorization change was introduced.
+
+The staging CRM response exposes no `Content-Security-Policy` header. A bucket
+root preflight returned 200 without ACAO, but that root response is not a
+valid signed-object CORS test; no bucket CORS mutation was made. Focused CRM
+signed-media/revocation tests passed 19/19, exact-origin configuration tests
+passed 6/6, and the production Angular build passed with existing budget
+warnings. Browser-level PDF retrieval remains the final staging acceptance
+check against an authorized document.
+
+### Phase 5D bucket CORS remediation (2026-12-29)
+
+The staging bucket initially returned `NoSuchCORSConfiguration` from
+`boto3.get_bucket_cors`. A process-only signed PDF probe confirmed the object
+was intact before the change: HTTP 200, `Content-Type: application/pdf`,
+185,095 bytes, and the previously verified SHA-256 digest. Trusted and
+untrusted responses both lacked ACAO, confirming bucket CORS—not API access,
+exact-origin validation, CSP, or PDF.js—as the remaining browser failure.
+
+One exact-origin rule was applied with `boto3.put_bucket_cors`:
+
+* Origin: `https://elevate-mk-crm-staging.up.railway.app` only.
+* Methods: `GET`, `HEAD` only.
+* Request headers: `Range`, `Content-Type`, `Accept`, `If-Range`.
+* Exposed response headers: range, length, type, cache, and `ETag` headers.
+* Preflight cache: 300 seconds.
+
+Post-change verification passed. The trusted signed GET returned HTTP 200,
+the exact ACAO value, `application/pdf`, 185,095 bytes, and the matching
+digest. Trusted preflight returned the configured methods and headers. An
+untrusted GET returned no ACAO, and its preflight returned HTTP 403. No
+credentials, signed URLs, object keys, object contents, database records, or
+production resources were disclosed or modified.
+
+## Phase 6A — production migration preparation (2026-12-29)
+
+### Identity and readiness findings
+
+The authorized Railway project is `positive-embrace`, environment
+`production`. The effective production API configuration remains AWS-backed:
+
+* AWS bucket: `elevate-mk-app-prod-754601295167-eu-west-2-an`
+* AWS region: `eu-west-2`
+* `USE_S3_STORAGE`: enabled
+* Railway media variables: not configured on the production API
+
+The production Railway bucket inventory is empty; no newly created production
+media bucket is currently visible in this environment. Therefore no Railway
+destination identity, destination credentials, collision check, destination
+inventory, or Rclone destination remote could be established. No production
+configuration was changed.
+
+The production CRM service domain is
+`https://elevate-mk-crm-prod-production.up.railway.app`, the only active
+Railway CRM domain observed. Its service was reported failed/stopped with zero
+running replicas during this assessment. This is a production readiness blocker
+independent of media migration.
+
+### Read-only source inventory
+
+Rclone `v1.76.1` was found in the Windows WinGet installation directory. The
+source was accessed with a temporary underscore-based, environment-only remote
+using isolated process credentials. Existing Rclone configuration was not
+read or modified.
+
+| Source namespace | Objects | Bytes | Content types |
+| --- | ---: | ---: | --- |
+| `community/profiles/` | 7 | 12,588,749 | 6 `image/jpeg`, 1 `video/mp4` |
+| `events/` | 0 | 0 | — |
+| `venues/` | 0 | 0 | — |
+| `spaces/` | 0 | 0 | — |
+| `speakers/` | 0 | 0 | — |
+| `sponsors/` | 0 | 0 | — |
+| `database-backups/` | 0 / excluded | 0 | — |
+
+The `video/mp4` object is outside the approved Community profile-photo media
+type contract and is treated as unclassified pending ownership/reference
+review. No object names or personal filenames were recorded. Pending markers
+and other unclassified namespaces were not approved for migration. Database
+references and orphan status remain unverified because no production database
+read was performed.
+
+### Dry-run and migration gate
+
+The approved Rclone dry run could not be executed because the destination
+bucket and destination credentials are absent from the production environment.
+Consequently there were no valid collision results, no proposed destination
+transfers, and no metadata comparison. The source remote was removed from the
+process environment after inventory. No objects were copied, deleted, or
+overwritten.
+
+Before Phase 6B, the following gates are required:
+
+1. Provision and verify the production Railway bucket and its S3-compatible
+   credentials in the authorized environment.
+2. Resolve the unclassified `video/mp4` object and perform a read-only
+   reference/orphan review; do not migrate it without approval.
+3. Restore and verify production CRM service health.
+4. Configure production API storage variables and production CRM exact-origin
+   `MEDIA_STORAGE_ORIGINS` only after the bucket identity is verified.
+5. Configure bucket CORS for the exact production CRM origin after confirming
+   the deployed domain; never use a wildcard.
+6. Re-run source/destination collision checks and the approved zero-write
+   Rclone dry run before copying.
+
+Production database-backup readiness remains unchanged: existing GitHub
+Actions workflows use PostgreSQL 16 for CI validation, but no production
+backup destination, retention policy, or restoration validation was changed or
+revalidated in this phase.
+
+### Phase 6A resume — production inventory and dry run (2026-12-29)
+
+Production services were rechecked through the authenticated Railway CLI. The
+API, Community, CRM, and Postgres services reported `SUCCESS`; the Sync-worker
+was stopped/deploying and is not a media-migration dependency.
+
+The destination bucket service is `elevate-mk-media`. Railway credentials
+resolved the exact S3-compatible destination as:
+
+* Bucket: `elevate-mk-media-bevvrllj`
+* Endpoint: `https://t3.storageapi.dev`
+* Region: `auto`
+* Addressing: virtual-host
+
+The AWS source remained `elevate-mk-app-prod-754601295167-eu-west-2-an` in
+`eu-west-2`. A process-only Rclone 1.76.1 source and destination remote were
+used with distinct credentials; inherited AWS and Rclone authentication
+variables were cleared, and the temporary environment was removed after the
+check. Existing Rclone configuration was not read or modified.
+
+The reverified source inventory was 7 objects and 12,588,749 bytes: 6 JPEGs
+and 1 MP4. Aggregate namespace classification was 1 Community object, 4 event
+objects, 1 speaker object, and 1 venue/space object. The MP4 is outside the
+approved image/profile media contract and was excluded from migration. Its
+production database reference could not be verified because Railway SSH has no
+registered key and no database tunnel was opened; it remains in AWS and must
+receive a read-only reference/orphan review before any future disposition.
+
+The destination inventory was empty: 0 objects and 0 collisions. The approved
+zero-write Rclone dry run used an exact temporary list of the 6 JPEG keys with
+`--dry-run --ignore-existing --metadata --metadata-set
+"cache-control=private, no-store"`. It completed successfully with 6 proposed
+transfers, 0 errors, and no copy, delete, or overwrite operation.
+
+The production API already has the Railway backend settings and exact storage
+origin configured, including 900-second default expiry. The CRM service does
+not currently expose a `MEDIA_STORAGE_ORIGINS` variable. The required exact
+CRM build-time value is:
+
+`MEDIA_STORAGE_ORIGINS=https://elevate-mk-media-bevvrllj.t3.storageapi.dev`
+
+The exact production CRM browser origin for bucket CORS is
+`https://elevate-mk-crm-prod-production.up.railway.app`. The API CORS and CSRF
+allowlists already contain that exact origin. The production bucket CORS rule
+has not been inspected or changed in this phase; the prepared rule must retain
+existing legitimate rules and add only that exact origin with `GET` and `HEAD`,
+the required request headers, and the documented exposed response headers.
+Wildcards remain prohibited.
+
+Production backup readiness remains **unverified**: repository workflows use
+PostgreSQL 16 test containers, but no production `pg_dump` destination,
+retention policy, or restoration validation is present in the inspected
+workflow evidence.
+
+Phase 6B remains blocked until the MP4 reference/orphan review is completed,
+the production CRM build-time storage origin is configured and deployed, the
+bucket CORS rule is inspected/applied through the approved change process, and
+backup readiness is independently accepted. No production configuration,
+deployment, database, or storage object was modified during this resume.
+
+### Phase 6B — production media copy (2026-12-29)
+
+The approved six-JPEG copy was completed with isolated, process-only Rclone
+credentials. Source and destination identities were reverified before the
+copy, and the unclassified MP4 was excluded. The source manifest remained 6
+JPEG objects and 672,223 bytes with no pre-copy destination collisions.
+
+The copy used `--ignore-existing`, `--metadata`, and
+`--metadata-set "cache-control=private, no-store"`, preserving every approved
+object key. Post-copy verification passed:
+
+* Destination inventory: 6 objects, 672,223 bytes.
+* Missing objects: 0.
+* Size mismatches: 0.
+* Content-type mismatches: 0; all approved objects are `image/jpeg`.
+* Cache-Control mismatches: 0; all approved objects are `private, no-store`.
+* `rclone check --one-way --download`: exit 0, zero differences.
+* Repeat dry run: exit 0, zero proposed transfers and zero errors.
+* Signed HTTP retrieval: HTTP 200, `image/jpeg`, exact CRM ACAO header.
+* Unsigned HTTP retrieval: HTTP 403.
+
+The destination bucket initially returned no CORS configuration. The validated
+staging policy was applied to production with one exact rule:
+
+* Origin: `https://elevate-mk-crm-prod-production.up.railway.app`
+* Methods: `GET`, `HEAD`
+* Request headers: `Range`, `Content-Type`, `Accept`, `If-Range`
+* Exposed headers: `Accept-Ranges`, `Content-Length`, `Content-Range`,
+  `Content-Type`, `Cache-Control`, `ETag`
+* Preflight cache: 300 seconds
+
+No wildcard origin was used. No existing CORS rules were replaced because the
+bucket had none. No object, database record, AWS source object, or application
+deployment was modified.
+
+The following read-only Django shell command is prepared for production
+execution when the approved database access path is available. It reports
+counts and extensions only, never object keys or filenames, and includes the
+MP4 reference check:
+
+```python
+from community.models import CommunityProfile
+from events.models import EventMedia, VenuePhoto, VenueSpacePhoto, SpeakerPhoto
+from sponsors.models import SponsorBranding, SponsorshipAgreementDocument
+prefix = "community/profiles/"
+checks = [
+    ("community_profile", CommunityProfile.objects.filter(photo__name__startswith=prefix)),
+    ("event_media", EventMedia.objects.filter(storage_object_key__startswith=prefix)),
+    ("venue_photo", VenuePhoto.objects.filter(storage_object_key__startswith=prefix)),
+    ("space_photo", VenueSpacePhoto.objects.filter(storage_object_key__startswith=prefix)),
+    ("speaker_photo", SpeakerPhoto.objects.filter(storage_object_key__startswith=prefix)),
+    ("sponsor_branding", SponsorBranding.objects.filter(storage_object_key__startswith=prefix)),
+    ("sponsor_agreement", SponsorshipAgreementDocument.objects.filter(storage_object_key__startswith=prefix)),
+]
+print("reference_counts=" + ";".join(f"{name}:{query.count()}" for name, query in checks))
+photos = list(CommunityProfile.objects.filter(photo__name__startswith=prefix).values_list("photo", flat=True))
+print("community_photo_extensions=" + ",".join(sorted(
+    str(value).rsplit(".", 1)[-1].lower() if "." in str(value) else "none"
+    for value in photos
+)))
+print("database_read_only=true")
+```
+
+The MP4 database reference remains unverified because Railway SSH has no
+registered key and no production database tunnel was opened. The MP4 remains
+in AWS and was neither copied nor deleted. This does not block the completed
+non-destructive six-JPEG restoration, but it remains a separate cleanup and
+classification gate.
+
+### Phase 6C — production PDF retrieval remediation (2026-12-29)
+
+The initial production CRM failure had two independent findings:
+
+1. The production CRM service had no effective `MEDIA_STORAGE_ORIGINS` value;
+   its deployed assets contained neither the production Railway origin nor the
+   staging origin. Staging had the exact Railway storage origin configured.
+2. The production media migration intentionally copied only six JPEGs. A
+   read-only bucket inventory found one PDF, 185,095 bytes, in the legacy AWS
+   production bucket and zero PDFs in the Railway production bucket.
+
+The confirmed configuration defect was corrected by setting the production CRM
+variable to the exact storage origin:
+
+`MEDIA_STORAGE_ORIGINS=https://elevate-mk-media-bevvrllj.t3.storageapi.dev`
+
+The resulting CRM deployment reached `SUCCESS`. Its public Angular entry bundle
+now contains the exact Railway origin and the production API base URL. No
+wildcard origin or authorization change was introduced.
+
+The production API document access route was probed without credentials and
+correctly returned HTTP 401. No session, signed URL, or database record was
+exposed. A production PDF access response and signed PDF retrieval could not be
+completed because the affected database reference could not be identified
+through the available read-only path: Railway database tunneling requires a
+registered SSH key, and the private database hostname is not resolvable from
+the workspace. No key was registered and no database write was attempted.
+
+The PDF is therefore currently **missing from Railway but present in the
+legacy AWS bucket**. Recovery must first identify the authorized EventMedia
+record and verify its storage key, MIME type, access mode, event authorization,
+and integrity through a read-only database query. Only then may the single
+referenced PDF be copied from AWS to Railway with its exact key, private
+storage, `application/pdf`, and `Cache-Control: private, no-store`. It must not
+be copied from staging, and the AWS source must not be deleted.
+
+Remaining Phase 6C acceptance gates are the read-only EventMedia reference
+check, authorized PDF recovery, production `/access/` response inspection,
+300-second signed URL verification with the exact CRM Origin, HTTP 200 and
+`application/pdf` validation, PDF integrity verification, and browser PDF.js
+acceptance. The six JPEG migration and production CORS configuration remain
+valid and were not repeated or altered.
+
+### Phase 6D — production PDF recovery (2026-12-29, pending reference confirmation)
+
+The approved recovery scope is one existing production PDF of 185,095 bytes
+with MIME type `application/pdf`. The source and destination identities are
+unchanged: the legacy AWS source is
+`elevate-mk-app-prod-754601295167-eu-west-2-an`, and the Railway destination is
+`elevate-mk-media-bevvrllj`. The destination currently has zero PDF objects.
+
+Before copying, the production API console must execute the read-only
+`EventMedia` check below. It is deliberately constrained to the affected
+event/media identifiers and verifies the AWS object with `HeadObject`; it does
+not print the storage key, filename, credentials, or a signed URL. Copying is
+blocked until the sanitized result reports exactly one matching reference.
+
+```python
+import hashlib
+import os
+import boto3
+from events.models import EventMedia
+
+rows = list(EventMedia.objects.filter(
+    pk=11,
+    event_id=9,
+    media_kind=EventMedia.Kind.DOCUMENT,
+    source_type=EventMedia.SourceType.UPLOAD,
+    mime_type="application/pdf",
+    file_size=185095,
+    is_active=True,
+).exclude(storage_object_key="").values(
+    "storage_object_key", "mime_type", "file_size"
+))
+
+s3 = boto3.client(
+    "s3",
+    aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+    region_name=os.environ["AWS_S3_REGION_NAME"],
+)
+matches = []
+for row in rows:
+    try:
+        head = s3.head_object(
+            Bucket=os.environ["AWS_STORAGE_BUCKET_NAME"],
+            Key=row["storage_object_key"],
+        )
+    except Exception:
+        continue
+    if int(head.get("ContentLength", -1)) == 185095 and head.get("ContentType") == "application/pdf":
+        matches.append({
+            "key_sha256": hashlib.sha256(row["storage_object_key"].encode()).hexdigest(),
+            "content_length": int(head["ContentLength"]),
+            "content_type": head["ContentType"],
+        })
+
+print({
+    "candidate_count": len(rows),
+    "matching_count": len(matches),
+    "matches": matches,
+    "database_read_only": True,
+})
+```
+
+No copy, overwrite, deletion, database modification, or staging-to-production
+transfer has occurred in Phase 6D at this checkpoint. After the sanitized
+`matching_count=1` result is supplied, the single key fingerprint will be
+matched against the source PDF manifest before the isolated Rclone copy. The
+post-copy gates are content integrity, exact MIME and cache metadata, signed
+HTTP 200, unsigned HTTP 403, exact production CRM CORS, and the protected
+300-second expiry.
+
+### Phase 6D — production PDF recovery completed (2026-12-29)
+
+The production console returned exactly one matching, read-only `EventMedia`
+reference: one candidate, one AWS object match, 185,095 bytes, and
+`application/pdf`. The supplied storage-key fingerprint matched the sole PDF
+in the approved legacy AWS source. No database record was changed.
+
+Only that PDF was copied from
+`elevate-mk-app-prod-754601295167-eu-west-2-an` to
+`elevate-mk-media-bevvrllj`. The copy used isolated process-only credentials,
+`--ignore-existing`, `--metadata`, and
+`--metadata-set "cache-control=private, no-store"`. The AWS source object was
+not deleted and no destination overwrite occurred.
+
+Post-copy verification passed:
+
+* Source and destination identities matched the approved production buckets.
+* Destination object count for the recovered PDF: 1; size: 185,095 bytes.
+* `rclone check --one-way --download`: PASS, zero differences.
+* Content type: `application/pdf`.
+* Cache-Control: `private, no-store`.
+* Signed retrieval with the exact production CRM origin: HTTP 200.
+* Signed retrieval content type: `application/pdf`.
+* Signed URL encoded expiry: 300 seconds.
+* Access-Control-Allow-Origin: `https://elevate-mk-crm-prod-production.up.railway.app`.
+* Unsigned retrieval: HTTP 403.
+* Repeat dry run: zero proposed transfers.
+
+The recovery did not copy staging objects, modify member or event records,
+change authorization, alter CORS to a wildcard, or touch unrelated media.
+
+### Phase 6E — focused production release preparation (2026-12-29)
+
+The production baseline remains `master` at `cbda5a3`. The release must be a
+focused backport, not a merge of the `railway-migration` branch. The approved
+source commits are:
+
+* `be03a3c` — provider-independent storage configuration.
+* `d29d742` — protected Community profile-photo delivery.
+* `caba1f0` — profile-photo eligibility correction.
+
+The production CI compatibility fixes are currently uncommitted working-tree
+changes and must receive a release commit only after the green validation gate:
+
+* `community/directory.py` treats optional directory prefetch annotations as
+  absent on the production `Person` model; it does not add `directory_skills`,
+  migrations, or directory-skills functionality.
+* `events/media_access.py` resolves the active provider's signing expiry at
+  request time, fails closed for invalid settings, and applies the shorter of
+  the configured/storage expiry and the protected 300-second cap while
+  retaining legacy AWS compatibility.
+* `community/photo_tests.py` and
+  `community/profile_photo_delivery_tests.py` use the protected API delivery
+  contract and production-compatible connection fixtures.
+
+Validation evidence:
+
+* Focused API regression tests: **PASS**, 78 tests.
+* CRM Angular suite: **PASS**, 161 files / 1,235 tests.
+* Community Angular suite: **PASS**, 43 files / 303 tests.
+* Community production build: **PASS**; existing bundle-budget warnings remain
+  non-blocking and are unrelated to media authorization.
+* API system checks and migration drift check: **PASS** (`No changes detected`).
+* Full API suite: **PASS**, 2,299 tests after the obsolete assertion
+  correction.
+
+No Community frontend or CRM source change was required in this remediation:
+the protected Community avatar implementation and the validated CRM protected
+media implementation are already present on their respective migration
+branches. Their commits must be released only with the matching API contract.
+
+Coordinated deployment order after all CI gates are green:
+
+1. Create a focused API release branch from `master/cbda5a3`, selectively
+   apply the three approved commits and the compatibility fixes above, and
+   confirm that no unrelated migrations or staging features are included.
+2. Deploy the API to staging and verify `default_storage`, protected photo
+   authorization, signed media expiry, and the existing event/document media
+   contract.
+3. Deploy the validated Community frontend against that API.
+4. Deploy the validated CRM protected-media compatibility commit, retaining
+   exact-origin storage validation and the existing production origin.
+5. Deploy the focused API to production first, retain legacy AWS variables for
+   rollback, then deploy Community and CRM. Verify health and media access
+   after each step.
+
+Rollback is the inverse order: stop frontend rollout, restore the prior
+frontend deployments, restore the prior API deployment, and retain AWS
+configuration and objects. No database migration, object deletion, overwrite,
+or production data change is part of this release.
