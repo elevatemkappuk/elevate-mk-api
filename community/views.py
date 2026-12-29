@@ -27,6 +27,7 @@ from accounts.authentication import COMMUNITY_AUTHENTICATION_CLASSES, CRM_SESSIO
 from accounts.revocation import revoke_user_credentials
 from accounts.views import INVALID_RESET_TOKEN_DETAIL, build_password_reset_url, record_auth_audit_or_raise
 from audit.models import AuditEvent
+from audit.services import record_authorization_denial
 
 from community.activation import (
     ACCOUNT_SETUP_UNAVAILABLE_CODE,
@@ -50,6 +51,7 @@ from community.serializers import (
     CommunityPasswordChangeSerializer,
     CommunityMobileUpdateSerializer,
     CommunityProfileSerializer,
+    CommunityProfilePhotoQuerySerializer,
     CommunityProfileWriteSerializer,
     CommunityAttendanceVisibilitySerializer,
     CommunityProfileOptionsSerializer,
@@ -76,6 +78,7 @@ from community.serializers import (
     CommunityModerationReportSerializer,
 )
 from community.photo_serializers import CommunityProfilePhotoUploadSerializer
+from community.profile_photo_delivery import authorize_profile_photo, private_photo_error, private_photo_headers, stream_profile_photo
 from community.photos import ProfilePhotoValidationError
 from community.services import (
     CommunityJoinIdempotencyConflict,
@@ -999,7 +1002,14 @@ class CommunityDirectoryListView(CommunityAuthenticatedAPIView):
             viewer_person_id=request.user.person_id,
             target_person_ids=[person.pk for person in page],
         )
-        data = [build_directory_projection(person, relationship=relationships[person.pk]) for person in page]
+        data = [
+            build_directory_projection(
+                person,
+                relationship=relationships[person.pk],
+                photo_context="directory",
+            )
+            for person in page
+        ]
         return paginator.get_paginated_response(CommunityDirectoryListSerializer(data, many=True).data)
 
 
@@ -1054,7 +1064,7 @@ class CommunityConnectionListView(CommunityAuthenticatedAPIView):
         serialized = [
             {
                 "connection_id": connection.public_id,
-                "member": build_connection_projection(members[connection.pk]),
+                "member": build_connection_projection(members[connection.pk], photo_context="connection"),
             }
             for connection in page
         ]
@@ -1173,7 +1183,10 @@ class CommunityConnectionActionView(CommunityAuthenticatedAPIView):
             return Response({"code": error.code, "detail": error.detail}, status=error.status_code)
         payload = {
             "connection_id": connection.public_id,
-            "member": build_connection_projection(member),
+            "member": build_connection_projection(
+                member,
+                photo_context="connection" if connection.status == CommunityConnection.Status.ACCEPTED else None,
+            ),
         }
         return Response(CommunityConnectionSerializer(payload).data, status=status.HTTP_200_OK)
 
@@ -1228,6 +1241,51 @@ class CommunityProfilePhotoView(CommunityAuthenticatedAPIView):
             return Response({"detail": "Community access is unavailable."}, status=status.HTTP_403_FORBIDDEN)
         projection = remove_community_profile_photo(person_id=request.user.person_id, request=request)
         return Response(CommunityProfileSerializer(projection).data, status=status.HTTP_200_OK)
+
+
+class CommunityProfilePhotoDeliveryView(CommunityAuthenticatedAPIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "community_directory"
+
+    @extend_schema(
+        operation_id="community_profile_photo_delivery",
+        summary="Stream an authorized Community profile photo",
+        parameters=[CommunityProfilePhotoQuerySerializer],
+        responses={200: OpenApiResponse(description="Authorized profile photo bytes."), 404: OpenApiResponse(description="Photo unavailable.")},
+        tags=["Community"],
+    )
+    def get(self, request, directory_id):
+        serializer = CommunityProfilePhotoQuerySerializer(data=request.query_params)
+        if not serializer.is_valid():
+            record_authorization_denial(
+                request=request,
+                actor=request.user,
+                entity_type="CommunityProfilePhoto",
+                entity_id=directory_id,
+                operation="community_profile_photo_invalid_request",
+            )
+            return private_photo_error(status.HTTP_400_BAD_REQUEST)
+        values = serializer.validated_data
+        profile = authorize_profile_photo(
+            user=request.user,
+            directory_id=directory_id,
+            context=values["context"],
+            source_id=values.get("source_id"),
+        )
+        if profile is None:
+            record_authorization_denial(
+                request=request,
+                actor=request.user,
+                entity_type="CommunityProfilePhoto",
+                entity_id=directory_id,
+                operation="community_profile_photo_denied",
+            )
+            return private_photo_error()
+        return stream_profile_photo(profile)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        return private_photo_headers(super().finalize_response(request, response, *args, **kwargs))
 
 
 class CommunityProfileReviewAcknowledgementView(CommunityAuthenticatedAPIView):

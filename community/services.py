@@ -679,11 +679,13 @@ def build_community_profile_projection(*, person, community_profile=None):
         "career_stage": professional.career_stage if professional else None,
         "linkedin_url": professional.linkedin_url if professional else "",
     }
-    try:
-        photo_url = community_profile.photo.url if community_profile.photo else None
-    except Exception:
-        logger.exception("Unable to generate Community profile photo URL for profile %s", community_profile.pk)
-        raise
+    from community.profile_photo_delivery import profile_photo_delivery_url
+
+    photo_url = (
+        profile_photo_delivery_url(community_profile.directory_id, context="profile")
+        if community_profile.photo
+        else None
+    )
 
     return {
         "person": {

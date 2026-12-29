@@ -38,6 +38,7 @@ def post_has_replies(post):
 def visible_replies_for_post(post):
     """Return the flat reply conversation with all safe placeholder records."""
     return CommunityPostReply.objects.filter(post_id=post.pk).select_related(
+        "post",
         "author",
         "author__community_profile",
         "author__professional_profile",
@@ -57,7 +58,11 @@ def eligible_reply_author_ids():
 def _reply_author_projection(reply, eligible_author_ids):
     if reply.status != CommunityPostReply.Status.ACTIVE or reply.author_id not in eligible_author_ids:
         return None
-    return build_community_post_author_projection(reply.author)
+    return build_community_post_author_projection(
+        reply.author,
+        photo_context="feed",
+        photo_source_id=reply.post.public_id,
+    )
 
 
 def _replying_to_projection(reply, eligible_author_ids):

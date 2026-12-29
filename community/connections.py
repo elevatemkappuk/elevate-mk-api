@@ -231,8 +231,8 @@ def connection_aware_directory_person(*, viewer_person_id, directory_id):
     )
 
 
-def build_connection_projection(person, *, include_state_for=None):
-    projection = build_directory_projection(person)
+def build_connection_projection(person, *, include_state_for=None, photo_context=None):
+    projection = build_directory_projection(person, photo_context=photo_context)
     if include_state_for is not None:
         projection["relationship"] = connection_relationship_projection(
             viewer_person_id=include_state_for,
@@ -243,7 +243,7 @@ def build_connection_projection(person, *, include_state_for=None):
 
 
 def build_connection_detail_projection(*, viewer_person_id, person):
-    projection = build_directory_projection(person, include_detail=True)
+    projection = build_directory_projection(person, include_detail=True, photo_context="directory")
     connected = currently_connected(viewer_person_id, person.pk)
     profile = person.community_profile
     projection["contact"] = {

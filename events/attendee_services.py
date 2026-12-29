@@ -82,6 +82,7 @@ def confirmed_attendee_queryset(*, event_id):
             "person__professional_profile",
             "person__professional_profile__industry",
             "person__user",
+            "event",
         )
         .order_by("person__first_name", "person__last_name", "person_id", "id")
     )
@@ -166,6 +167,8 @@ def visible_attendee_queryset(*, event_id, user):
 
 def attendee_projection(participation):
     """Build the intentionally limited attendee card projection."""
+    from community.profile_photo_delivery import attendee_profile_photo_delivery_url
+
     person = participation.person
     profile = getattr(person, "community_profile", None)
     professional = getattr(person, "professional_profile", None)
@@ -174,7 +177,7 @@ def attendee_projection(participation):
         "profile_url": f"/api/v1/community/directory/{profile.directory_id}/" if profile else None,
         "first_name": person.first_name,
         "last_name": person.last_name,
-        "photo_url": profile.photo.url if profile and profile.photo else None,
+        "photo_url": attendee_profile_photo_delivery_url(participation.event.public_id, profile.directory_id) if profile and profile.photo else None,
         "professional": {
             "job_title": professional.job_title if professional else "",
             "company": professional.company if professional else "",

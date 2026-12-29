@@ -110,8 +110,11 @@ class CommunityProfilePhotoTests(TestCase):
         response = self.post_photo(self.image_upload())
 
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data["community"]["photo_url"].startswith(f"/media/{COMMUNITY_PROFILE_ASSET_PREFIX}"))
         profile = CommunityProfile.objects.get(person=self.person)
+        self.assertEqual(
+            response.data["community"]["photo_url"],
+            f"/api/v1/community/profile-photos/{profile.directory_id}/?context=profile",
+        )
         self.assertTrue(profile.photo.name.startswith(f"{COMMUNITY_PROFILE_ASSET_PREFIX}{profile.asset_namespace_id}/{PROFILE_PHOTO_ASSET_TYPE}/"))
         self.assertNotIn("avatar", profile.photo.name)
         self.assertEqual(response.data["completion"], before["completion"])

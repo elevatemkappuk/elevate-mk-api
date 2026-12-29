@@ -19,6 +19,16 @@ class MediaAccessUnavailable(APIException):
     default_code = "media_access_unavailable"
 
 
+def _configured_querystring_expire():
+    """Read the active provider's expiry at request time and fail closed later."""
+    backend = getattr(settings, "MEDIA_STORAGE_BACKEND", None)
+    if backend in (None, "", "aws_s3"):
+        return getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300)
+    if backend == "railway":
+        return getattr(settings, "MEDIA_STORAGE_QUERYSTRING_EXPIRE", 900)
+    return getattr(settings, "MEDIA_STORAGE_QUERYSTRING_EXPIRE_EFFECTIVE", None)
+
+
 def can_read_media(*, request):
     # This CRM resource has no technical-superuser exception. Keep the shared
     # evaluator's ordinary eligibility, defaults, grants and restrictions.
@@ -42,7 +52,7 @@ def private_storage_payload(*, storage_key, preview_url):
             raise Http404("Media file is unavailable.")
         if not getattr(settings, "USE_S3_STORAGE", False):
             return {"delivery": "api-stream", "url": preview_url, "expires_in": None}
-        expiries = (getattr(settings, "AWS_QUERYSTRING_EXPIRE", 300), default_storage.querystring_expire)
+        expiries = (_configured_querystring_expire(), default_storage.querystring_expire)
         if any(type(value) is not int or value < 1 for value in expiries):
             raise MediaAccessUnavailable()
         if not default_storage.querystring_auth:
