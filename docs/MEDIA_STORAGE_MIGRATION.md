@@ -1116,3 +1116,39 @@ Rollback is the inverse order: stop frontend rollout, restore the prior
 frontend deployments, restore the prior API deployment, and retain AWS
 configuration and objects. No database migration, object deletion, overwrite,
 or production data change is part of this release.
+
+### Production Community profile-photo incident — 2026-12-29
+
+Production API and all production Railway services were healthy during the
+read-only investigation. The production API deployment was `SUCCESS` on commit
+`89bfe405` (the staging merge containing protected profile-photo delivery).
+The production Community deployment was `SUCCESS` on commit `70573046`, while
+the validated staging Community deployment was `SUCCESS` on `469f1624`.
+
+The deployed production Community source was inspected directly from the
+commit. Its `ProfileAvatarComponent` rendered `photo_url` directly in an
+`<img src>` and did not contain the approved Phase 2B `HttpClient` blob
+retrieval, API-origin route validation, `withCredentials` request, object URL
+creation/revocation, stale-response protection, or cleanup. The staging
+commit contains those controls. This is a frontend deployment-alignment
+failure, not evidence of a public-bucket or authorization defect: the old
+bundle can never request the protected photo endpoint, so initials remain
+visible.
+
+Railway production logs showed authenticated Community profile requests and no
+corresponding `/community/profile-photos/<id>/` request in the inspected
+window, consistent with the old bundle. Production API variables include the
+media backend configuration and the exact Community CORS configuration names;
+values were redacted and not exposed. No production database query was run
+because the authenticated local Railway CLI could not reach Railway's API
+endpoint from this workspace, and no database tunnel or write was attempted.
+
+Required remediation is to deploy the already-validated Community artifact
+containing the Phase 2B implementation, then perform an authenticated browser
+check against the production API. Do not change bucket visibility, add wildcard
+CORS, expose signed profile-photo URLs, or modify member records. The browser
+check must confirm the API photo request carries the Community session, returns
+the protected image with private/no-store headers and the correct content type,
+and that object URLs are revoked on replacement, failure, logout, and destroy.
+Production photo-reference-to-Railway object verification and an AWS
+post-migration upload check remain unverified read-only acceptance gates.
